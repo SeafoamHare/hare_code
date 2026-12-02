@@ -1,0 +1,67 @@
+[project]
+name = "hare-code"
+version = "0.0.1"
+description = "A learning-focused AI coding agent: client -> agent -> LLM -> result."
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.0",       
+    "python-dotenv>=1.0",  
+]
+
+[project.scripts]
+hare = "hare_code.cli.main:main"
+hare-core = "hare_code.core.app:run"
+hare-tui = "hare_code.tui.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hare_code"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.4",            
+    "mypy>=1.10",           
+    "pytest>=8.0",          
+    "pytest-asyncio>=0.23", 
+]
+
+# ---- Ruff：統一程式碼風格 ----
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", # pycodestyle
+    "F",      # pyflakes
+    "I",      # import sorting
+    "UP",     # pyupgrade: modern syntax for the target version
+    "B",      # bugbear: likely bugs
+    "SIM",    # simplifications
+    "RUF",    # ruff's own rules
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["E501"]   # 測試文件的中文註釋允許超過行寬限制
+"scripts/**/*.py" = ["E501"] # 腳本文件的文檔字串允許超過行寬限制
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true # 明確包根，減少隱式命名空間誤判
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: marks tests that call the real Anthropic API (require ANTHROPIC_API_KEY)",
+]
