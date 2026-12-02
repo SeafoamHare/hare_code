@@ -1,0 +1,76 @@
+"""JSON-RPC 2.0 message envelope shared by clients and the agent.
+
+Why JSON-RPC: docs/adr/0001-use-json-rpc-2.md
+Spec: https://www.jsonrpc.org/specification
+
+Encoding and decoding are plain pydantic calls:
+
+    line = request.model_dump_json()
+    request = JsonRpcRequest.model_validate_json(line)   # agent side
+    response = parse_response(line)                       # client side
+
+Framing (how one message is separated from the next on the wire) is the
+transport's job, not this module's: nothing here adds or strips newlines.
+"""
+
+from typing import Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr, TypeAdapter
+
+type RequestId = StrictStr | StrictInt
+type JsonRpcResponse = JsonRpcSuccess | JsonRpcError
+
+PARSE_ERROR: Final = -32700
+INVALID_REQUEST: Final = -32600
+METHOD_NOT_FOUND: Final = -32601
+INVALID_PARAMS: Final = -32602
+INTERNAL_ERROR: Final = -32603
+
+
+class _Message(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    jsonrpc: Literal["2.0"] = "2.0"
+
+
+class JsonRpcRequest(_Message):
+    """A call that expects exactly one response carrying the same `id`."""
+
+    id: RequestId
+    method: str
+    params: dict[str, JsonValue] | list[JsonValue] = Field(default_factory=dict)
+
+
+class ErrorObject(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code: StrictInt
+    message: str
+    data: JsonValue = None
+
+
+class JsonRpcSuccess(_Message):
+    id: RequestId
+    result: JsonValue  # required, but may be null
+
+
+class JsonRpcError(_Message):
+    # null only when the request's id could not be read, e.g. on a parse error.
+    id: RequestId | None
+    error: ErrorObject
+
+
+_response_adapter: TypeAdapter[JsonRpcResponse] = TypeAdapter(JsonRpcResponse)
+
+
+def make_error(
+    request_id: RequestId | None,
+    code: int,
+    message: str,
+    data: JsonValue = None,
+) -> JsonRpcError:
+    return JsonRpcError(id=request_id, error=ErrorObject(code=code, message=message, data=data))
+
+
+def parse_response(raw: str | bytes) -> JsonRpcResponse:
+    return _response_adapter.validate_json(raw)
