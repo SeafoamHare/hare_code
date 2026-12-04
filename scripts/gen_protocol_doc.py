@@ -19,7 +19,13 @@ from pydantic import BaseModel
 
 from hare_code.protocol import envelope
 from hare_code.protocol.commands import METHODS
-from hare_code.protocol.envelope import ErrorObject, JsonRpcError, JsonRpcRequest, JsonRpcSuccess
+from hare_code.protocol.envelope import (
+    ErrorObject,
+    JsonRpcError,
+    JsonRpcNotification,
+    JsonRpcRequest,
+    JsonRpcSuccess,
+)
 from hare_code.protocol.events import Event, event_adapter
 from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
 
@@ -92,8 +98,11 @@ def render() -> str:
         "client 送出 `JsonRpcRequest`；agent 對每一個請求回一行 `JsonRpcSuccess` 或 `JsonRpcError`，"
         "`id` 與請求相同。",
         "",
+        "沒有 `id` 的 `JsonRpcNotification` 是通知：agent 照常執行，但依規格不回任何東西，"
+        "連錯誤也不回，失敗只記在 agent 的 log。沒有 `id` 但格式不合法的訊息仍回 `INVALID_REQUEST`。",
+        "",
     ]
-    for model in (JsonRpcRequest, JsonRpcSuccess, JsonRpcError, ErrorObject):
+    for model in (JsonRpcRequest, JsonRpcNotification, JsonRpcSuccess, JsonRpcError, ErrorObject):
         out += _model_section(model, level=3)
 
     out += [

@@ -1,4 +1,4 @@
-"""Dispatch table and error layering: one raw line in, one response out.
+"""Dispatch table and error layering: one raw line in, at most one response out.
 
 Each layer has its own error code, checked in this order:
 
@@ -11,6 +11,10 @@ Each layer has its own error code, checked in this order:
 Layers 1 and 2 share one pydantic call. Layers 4 and 5 get separate try blocks on
 purpose: a ValidationError raised *inside* a handler is a bug in the agent
 (INTERNAL_ERROR), not bad params from the caller.
+
+A well-formed message without `id` is a notification: layers 3 to 5 run as usual, but
+JSON-RPC 2.0 forbids any reply, so nothing comes back, not even an error; failures are
+logged. A message without `id` that is otherwise invalid still gets INVALID_REQUEST.
 """
 
 import json
@@ -27,6 +31,7 @@ from hare_code.protocol.envelope import (
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
+    JsonRpcNotification,
     JsonRpcRequest,
     JsonRpcResponse,
     JsonRpcSuccess,
@@ -79,43 +84,83 @@ class Dispatcher:
     def __init__(self, table: DispatchTable) -> None:
         self._table = table
 
-    async def handle_line(self, line: bytes) -> bytes:
+    async def handle_line(self, line: bytes) -> bytes | None:
+        """The response line to send back, or None when nothing may be sent (a notification)."""
         response = await self.handle(line)
-        return response.model_dump_json().encode()
+        return None if response is None else response.model_dump_json().encode()
 
-    async def handle(self, line: bytes) -> JsonRpcResponse:
+    async def handle(self, line: bytes) -> JsonRpcResponse | None:
         # Layers 1 and 2: pydantic parses and validates in one call; the error type splits them.
         try:
             request = JsonRpcRequest.model_validate_json(line)
         except ValidationError as exc:
             if any(err["type"] == "json_invalid" for err in exc.errors()):
                 return make_error(None, PARSE_ERROR, "Parse error")
-            return make_error(_salvage_id(line), INVALID_REQUEST, "Invalid Request", _details(exc))
+            notification = _as_notification(line)
+            if notification is None:
+                return make_error(
+                    _salvage_id(line), INVALID_REQUEST, "Invalid Request", _details(exc)
+                )
+            await self._notify(notification)
+            return None
 
-        # Layer 3
-        route = self._table.lookup(request.method)
-        if route is None:
-            return make_error(
-                request.id, METHOD_NOT_FOUND, "Method not found", {"method": request.method}
+        try:
+            result = await self._call(request.method, request.params)
+        except RpcError as exc:
+            return make_error(request.id, exc.code, exc.message, exc.data)
+        return JsonRpcSuccess(id=request.id, result=result)
+
+    async def _notify(self, notification: JsonRpcNotification) -> None:
+        """Run a notification. JSON-RPC 2.0 forbids any reply, so a failure only reaches the log."""
+        try:
+            await self._call(notification.method, notification.params)
+        except RpcError as exc:
+            log.warning(
+                "notification %s failed: %s",
+                notification.method,
+                exc.message,
+                extra={"code": exc.code},
             )
+
+    async def _call(
+        self, method: str, raw_params: dict[str, JsonValue] | list[JsonValue]
+    ) -> JsonValue:
+        """Layers 3 to 5, shared by requests and notifications.
+
+        Returns the result already dumped to JSON values. Every failure is raised as an
+        RpcError carrying its layer's code.
+        """
+        # Layer 3
+        route = self._table.lookup(method)
+        if route is None:
+            raise RpcError(METHOD_NOT_FOUND, "Method not found", {"method": method})
 
         # Layer 4
         try:
-            params = route.params_model.model_validate(request.params)
+            params = route.params_model.model_validate(raw_params)
         except ValidationError as exc:
-            return make_error(request.id, INVALID_PARAMS, "Invalid params", _details(exc))
+            raise RpcError(INVALID_PARAMS, "Invalid params", _details(exc)) from exc
 
         # Layer 5: running the handler and turning its result into JSON. Serializing can
         # fail too (e.g. non-UTF-8 bytes); that is the agent's bug just like a crash.
         try:
             result = await route.handler(params)
-            return JsonRpcSuccess(id=request.id, result=result.model_dump(mode="json"))
-        except RpcError as exc:
-            return make_error(request.id, exc.code, exc.message, exc.data)
-        except Exception:
+            dumped: JsonValue = result.model_dump(mode="json")
+            return dumped
+        except RpcError:
+            raise
+        except Exception as exc:
             # Full traceback goes to the agent's log; the caller only learns that it failed.
-            log.exception("handler for %s failed", request.method)
-            return make_error(request.id, INTERNAL_ERROR, "Internal error")
+            log.exception("handler for %s failed", method)
+            raise RpcError(INTERNAL_ERROR, "Internal error") from exc
+
+
+def _as_notification(line: bytes) -> JsonRpcNotification | None:
+    """The message as a notification if it is a well-formed one (no `id` member), else None."""
+    try:
+        return JsonRpcNotification.model_validate_json(line)
+    except ValidationError:
+        return None
 
 
 def _salvage_id(line: bytes) -> RequestId | None:

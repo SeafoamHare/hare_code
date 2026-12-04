@@ -1,7 +1,8 @@
 """TCP server speaking newline-delimited JSON-RPC (docs/adr/0002-tcp-ndjson-transport.md).
 
 Owns connections and framing only. It never looks inside a message: every complete
-line goes to the Dispatcher, and whatever comes back is written out as one line.
+line goes to the Dispatcher, and whatever comes back is written out as one line
+(nothing, for a notification).
 
 Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
 request already being handled finish and send its reply (up to `grace` seconds), then
@@ -92,8 +93,9 @@ class SocketServer:
                 self._busy.add(task)
                 try:
                     response = await self._dispatcher.handle_line(line)
-                    writer.write(response + b"\n")
-                    await writer.drain()
+                    if response is not None:  # None: a notification, which gets no reply
+                        writer.write(response + b"\n")
+                        await writer.drain()
                 finally:
                     self._busy.discard(task)
         except ConnectionError:

@@ -41,6 +41,25 @@ async def test_one_line_per_message_in_order(agent_server: SocketServer) -> None
     assert "result" in third
 
 
+async def test_notification_writes_no_line(agent_server: SocketServer) -> None:
+    reader, writer = await asyncio.open_connection("127.0.0.1", agent_server.port)
+    try:
+        writer.write(
+            b'{"jsonrpc": "2.0", "method": "core.ping"}\n'  # notification: no reply at all
+            b'{"jsonrpc": "2.0", "id": 1, "method": "core.ping"}\n'
+        )
+        await writer.drain()
+
+        first = await read_message(reader)
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+    # Had the notification been answered, its reply would have come first.
+    assert first["id"] == 1
+    assert "result" in first
+
+
 async def test_client_disconnect_closes_cleanly(agent_server: SocketServer) -> None:
     reader, writer = await asyncio.open_connection("127.0.0.1", agent_server.port)
     writer.write_eof()

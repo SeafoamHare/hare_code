@@ -16,6 +16,8 @@ client（`hare`）與 agent（`hare-core`）之間的契約。每個段落的 JS
 
 client 送出 `JsonRpcRequest`；agent 對每一個請求回一行 `JsonRpcSuccess` 或 `JsonRpcError`，`id` 與請求相同。
 
+沒有 `id` 的 `JsonRpcNotification` 是通知：agent 照常執行，但依規格不回任何東西，連錯誤也不回，失敗只記在 agent 的 log。沒有 `id` 但格式不合法的訊息仍回 `INVALID_REQUEST`。
+
 ### `JsonRpcRequest`
 
 A call that expects exactly one response carrying the same `id`.
@@ -83,6 +85,67 @@ A call that expects exactly one response carrying the same `id`.
     "method"
   ],
   "title": "JsonRpcRequest",
+  "type": "object"
+}
+```
+
+</details>
+
+### `JsonRpcNotification`
+
+A call without `id`. The agent runs it but never replies, not even with an error.
+
+Only a well-formed notification counts: a message that has no `id` and is otherwise
+invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `jsonrpc` | `"2.0"` | 否 | `"2.0"` |  |
+| `method` | `string` | 是 |  |  |
+| `params` | object[string → 任意 JSON] \| array[任意 JSON] | 否 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "JsonValue": {}
+  },
+  "additionalProperties": false,
+  "description": "A call without `id`. The agent runs it but never replies, not even with an error.\n\nOnly a well-formed notification counts: a message that has no `id` and is otherwise\ninvalid (say, `method` is not a string) is still answered with INVALID_REQUEST.",
+  "properties": {
+    "jsonrpc": {
+      "const": "2.0",
+      "default": "2.0",
+      "title": "Jsonrpc",
+      "type": "string"
+    },
+    "method": {
+      "title": "Method",
+      "type": "string"
+    },
+    "params": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "array"
+        }
+      ],
+      "title": "Params"
+    }
+  },
+  "required": [
+    "method"
+  ],
+  "title": "JsonRpcNotification",
   "type": "object"
 }
 ```

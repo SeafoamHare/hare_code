@@ -41,6 +41,17 @@ class JsonRpcRequest(_Message):
     params: dict[str, JsonValue] | list[JsonValue] = Field(default_factory=dict)
 
 
+class JsonRpcNotification(_Message):
+    """A call without `id`. The agent runs it but never replies, not even with an error.
+
+    Only a well-formed notification counts: a message that has no `id` and is otherwise
+    invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
+    """
+
+    method: str
+    params: dict[str, JsonValue] | list[JsonValue] = Field(default_factory=dict)
+
+
 class ErrorObject(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

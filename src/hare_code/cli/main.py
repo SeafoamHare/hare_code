@@ -1,6 +1,7 @@
 """Entry point for the `hare` command."""
 
 import argparse
+import math
 import sys
 
 from hare_code.cli.commands import ping, version
@@ -43,11 +44,18 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
 
 
 def _apply_connection_flags(config: Config, args: argparse.Namespace) -> None:
-    """Validate --host / --port on top of `config` and store the results back on `args`.
+    """Validate --host / --port / --timeout on top of `config`; store the results on `args`.
 
-    Raises ConfigError naming the flag, e.g. "--port 99999: ...".
+    Raises ConfigError naming the flag or variable, e.g. "--port 99999: ...".
     """
     resolved = with_overrides(config, host=args.host, port=args.port)
+    if resolved.port == 0:
+        # Config allows 0 because hare-core binds "any free port" with it; a client cannot
+        # connect to that, it needs the port the agent actually listens on.
+        source = f"--port {args.port}" if args.port is not None else "HARE_PORT='0'"
+        raise ConfigError(f"{source}: hare needs the port the agent listens on, not 0")
+    if not (math.isfinite(args.timeout) and args.timeout > 0):
+        raise ConfigError(f"--timeout {args.timeout}: must be a number of seconds greater than 0")
     args.host, args.port = resolved.host, resolved.port
 
 

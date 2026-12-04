@@ -127,7 +127,9 @@ class RpcClient:
             self._writer.write(request.model_dump_json().encode() + b"\n")
             await self._writer.drain()
             line = await self._reader.readline()
-        except (ConnectionError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
+            # OSError, not just ConnectionError: EHOSTUNREACH or a socket-level ETIMEDOUT
+            # (a TimeoutError) is a broken connection too, not the call's own timeout.
             raise AgentUnavailable(f"{request.method}: connection lost") from exc
         if not line:
             raise AgentUnavailable(f"{request.method}: agent closed the connection")

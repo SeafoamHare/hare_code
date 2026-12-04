@@ -39,12 +39,28 @@ def _to_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _text_value(value: Any) -> str:
+    """An extra's value for `key=value`: bare when unambiguous, otherwise JSON.
+
+    A bare string with a space, '=', a quote or a newline would make the line
+    unparseable, or let the value forge a second log entry; JSON quotes and escapes it.
+    """
+    if isinstance(value, bool | int | float):
+        return str(value)
+    if isinstance(value, str) and value and not any(_needs_quoting(c) for c in value):
+        return value
+    return _to_json(value)
+
+
+def _needs_quoting(char: str) -> bool:
+    return char.isspace() or char in '="\\' or not char.isprintable()
+
+
 class TextFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         line = f"{_timestamp(record)} {record.levelname} {record.name}: {record.getMessage()}"
         for key, value in _extras(record).items():
-            rendered = value if isinstance(value, str | int | float | bool) else _to_json(value)
-            line += f" {key}={rendered}"
+            line += f" {key}={_text_value(value)}"
         if record.exc_info:
             line += "\n" + self.formatException(record.exc_info)
         if record.stack_info:

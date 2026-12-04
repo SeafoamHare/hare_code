@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import errno
 from collections.abc import AsyncIterator, Callable
 
 import pytest
@@ -136,6 +137,24 @@ async def test_agent_hangs_up_without_reply() -> None:
     async with fake_agent(None) as port:
         with pytest.raises(AgentUnavailable, match="closed the connection"):
             await ping(port)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OSError(errno.EHOSTUNREACH, "No route to host"), id="ehostunreach"),
+        # A TimeoutError subclass: must not be mistaken for the call's own timeout.
+        pytest.param(TimeoutError(errno.ETIMEDOUT, "Operation timed out"), id="etimedout"),
+    ],
+)
+async def test_socket_error_mid_call_is_agent_unavailable(error: OSError) -> None:
+    async with fake_agent(None, hang=True) as port:
+        _, writer = await asyncio.open_connection("127.0.0.1", port)
+        reader = asyncio.StreamReader()
+        reader.set_exception(error)
+        async with RpcClient(reader, writer) as client:
+            with pytest.raises(AgentUnavailable, match="connection lost"):
+                await client.call(PingCommand.METHOD, PingCommand(), PongResult)
 
 
 async def test_agent_never_replies() -> None:

@@ -11,7 +11,6 @@ dependencies = [
 [project.scripts]
 hare = "hare_code.cli.main:main"
 hare-core = "hare_code.core.app:run"
-hare-tui = "hare_code.tui.__main__:main"
 
 [build-system]
 requires = ["hatchling"]

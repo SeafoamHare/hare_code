@@ -52,7 +52,9 @@ def dispatcher() -> Dispatcher:
 
 async def call(dispatcher: Dispatcher, line: str | bytes) -> dict[str, Any]:
     raw = line.encode() if isinstance(line, str) else line
-    response: dict[str, Any] = json.loads(await dispatcher.handle_line(raw))
+    reply = await dispatcher.handle_line(raw)
+    assert reply is not None, "expected a response, got none (handled as a notification?)"
+    response: dict[str, Any] = json.loads(reply)
     return response
 
 
@@ -84,7 +86,7 @@ async def test_ping_echoes_string_id(dispatcher: Dispatcher) -> None:
         pytest.param(b"\xff\xfe", PARSE_ERROR, None, id="parse-error-bad-utf8"),
         # Layer 2: JSON, but not a valid request
         pytest.param(
-            '{"jsonrpc": "2.0", "method": "core.ping"}', INVALID_REQUEST, None, id="no-id"
+            '{"jsonrpc": "2.0", "method": 1}', INVALID_REQUEST, None, id="no-id-and-bad-method"
         ),
         pytest.param(
             '{"jsonrpc": "1.0", "id": 5, "method": "core.ping"}',
@@ -183,6 +185,43 @@ async def test_unserializable_result_is_internal_error(
 async def test_rpc_error_passes_through(dispatcher: Dispatcher) -> None:
     resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "test.refuse"}')
     assert resp["error"] == {"code": -32001, "message": "Busy", "data": {"retry_after_ms": 100}}
+
+
+# ---- notifications: no id, so the handler runs and nothing is ever sent back
+
+
+async def test_notification_runs_its_handler_and_gets_no_reply() -> None:
+    seen: list[PingCommand] = []
+
+    async def record(params: PingCommand) -> PongResult:
+        seen.append(params)
+        return PongResult(server_version="x", uptime_ms=0)
+
+    table = DispatchTable()
+    table.register("test.record", PingCommand, record)
+
+    reply = await Dispatcher(table).handle_line(b'{"jsonrpc": "2.0", "method": "test.record"}')
+
+    assert reply is None
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    "notification",
+    [
+        pytest.param({"method": "core.nope"}, id="unknown-method"),
+        pytest.param({"method": "core.ping", "params": {"force": True}}, id="bad-params"),
+        pytest.param({"method": "test.crash"}, id="crash"),
+        pytest.param({"method": "test.refuse"}, id="rpc-error"),
+    ],
+)
+async def test_failed_notification_is_logged_not_answered(
+    dispatcher: Dispatcher, caplog: pytest.LogCaptureFixture, notification: dict[str, Any]
+) -> None:
+    line = json.dumps({"jsonrpc": "2.0", **notification}).encode()
+
+    assert await dispatcher.handle_line(line) is None
+    assert f"notification {notification['method']} failed" in caplog.text
 
 
 def test_register_rejects_duplicate_method() -> None:

@@ -36,6 +36,27 @@ def test_text_appends_extras_as_key_value() -> None:
     assert line.endswith(' port=7437 config={"host": "127.0.0.1"}')
 
 
+@pytest.mark.parametrize(
+    ("value", "rendered"),
+    [
+        pytest.param("plain", "plain", id="plain-stays-bare"),
+        pytest.param("/tmp/檔案.log", "/tmp/檔案.log", id="non-ascii-stays-bare"),
+        pytest.param("/a b", '"/a b"', id="space"),
+        pytest.param("x\nERROR fake: injected", '"x\\nERROR fake: injected"', id="newline"),
+        pytest.param("a=b", '"a=b"', id="equals"),
+        pytest.param('say"hi"', '"say\\"hi\\""', id="quote"),
+        pytest.param("", '""', id="empty"),
+    ],
+)
+def test_text_quotes_string_extras_only_when_bare_would_be_ambiguous(
+    value: str, rendered: str
+) -> None:
+    line = TextFormatter().format(make_record(path=value))
+
+    assert line.endswith(f" path={rendered}")
+    assert "\n" not in line  # one record, one line: an extra cannot forge another entry
+
+
 def test_json_is_one_object_with_fixed_keys_and_extras() -> None:
     entry = json.loads(JsonFormatter().format(make_record(port=7437)))
 

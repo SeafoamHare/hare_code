@@ -5,6 +5,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +21,27 @@ def isolated_env(overrides: dict[str, str] | None = None) -> dict[str, str]:
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("HARE_")}
     return {**env, **(overrides or {})}
+
+
+class AgentProcess(subprocess.Popen[str]):
+    """A `hare-core` whose stderr goes to a file instead of a pipe.
+
+    Nothing reads a pipe while the agent runs, so a chatty agent would block on its next
+    log line once the ~64 KiB pipe buffer filled. A file never fills. communicate() still
+    returns (stdout, stderr) like a piped Popen, so tests read stderr the same way.
+    """
+
+    def __init__(self, args: list[str], stderr_path: Path, **kwargs: Any) -> None:
+        self.stderr_path = stderr_path
+        # The child gets its own copy of the descriptor, so ours can close right away.
+        with stderr_path.open("w", encoding="utf-8") as stderr:
+            super().__init__(args, stdout=subprocess.DEVNULL, stderr=stderr, text=True, **kwargs)
+
+    def communicate(
+        self, input: str | None = None, timeout: float | None = None
+    ) -> tuple[str, str]:
+        self.wait(timeout)
+        return "", self.stderr_path.read_text(encoding="utf-8")  # stdout went to DEVNULL
 
 
 def _wait_until_listening(agent: subprocess.Popen[str], port: int, timeout: float = 5.0) -> None:
@@ -49,11 +71,9 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
         *args: str, env: dict[str, str] | None = None, port: int | None = None
     ) -> subprocess.Popen[str]:
         port_args = ["--port", str(port)] if port is not None else []
-        agent = subprocess.Popen(
+        agent = AgentProcess(
             [sys.executable, "-m", "hare_code.core", *port_args, *args],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
+            tmp_path / f"hare-core-{len(agents)}.stderr",
             cwd=tmp_path,
             env=isolated_env({"HARE_LOG_DIR": str(tmp_path / "logs"), **(env or {})}),
         )
