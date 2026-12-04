@@ -6,7 +6,7 @@ Each layer has its own error code, checked in this order:
     2. JSON   -> JsonRpcRequest   INVALID_REQUEST   -32600
     3. method -> route            METHOD_NOT_FOUND  -32601
     4. params -> params model     INVALID_PARAMS    -32602
-    5. handler runs               RpcError's code, otherwise INTERNAL_ERROR -32603
+    5. handler runs, result dumps RpcError's code, otherwise INTERNAL_ERROR -32603
 
 Layers 1 and 2 share one pydantic call. Layers 4 and 5 get separate try blocks on
 purpose: a ValidationError raised *inside* a handler is a bug in the agent
@@ -105,17 +105,17 @@ class Dispatcher:
         except ValidationError as exc:
             return make_error(request.id, INVALID_PARAMS, "Invalid params", _details(exc))
 
-        # Layer 5
+        # Layer 5: running the handler and turning its result into JSON. Serializing can
+        # fail too (e.g. non-UTF-8 bytes); that is the agent's bug just like a crash.
         try:
             result = await route.handler(params)
+            return JsonRpcSuccess(id=request.id, result=result.model_dump(mode="json"))
         except RpcError as exc:
             return make_error(request.id, exc.code, exc.message, exc.data)
         except Exception:
             # Full traceback goes to the agent's log; the caller only learns that it failed.
             log.exception("handler for %s failed", request.method)
             return make_error(request.id, INTERNAL_ERROR, "Internal error")
-
-        return JsonRpcSuccess(id=request.id, result=result.model_dump(mode="json"))
 
 
 def _salvage_id(line: bytes) -> RequestId | None:

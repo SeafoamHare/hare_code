@@ -7,6 +7,10 @@ from the caller's side: each way a call can fail raises its own ClientError subc
     connect or reply times out         AgentTimeout
     reply breaks the protocol          ProtocolError   (bad JSON, wrong id, result shape)
     agent answered with an error       RpcCallError    (carries the JSON-RPC ErrorObject)
+
+After a timeout, a cancellation, a lost connection or an out-of-sync reply, the client
+closes the connection and every later call raises AgentUnavailable: open a new one.
+An RpcCallError or a result-shape ProtocolError leaves the connection usable.
 """
 
 import asyncio
@@ -50,6 +54,18 @@ class RpcClient:
         self._writer = writer
         self._ids = itertools.count(1)
         self._lock = asyncio.Lock()
+        # Why the connection can no longer be trusted, or None while it can.
+        self._broken: str | None = None
+
+    def _abandon(self, reason: str) -> None:
+        """Close the connection: replies can no longer be matched to calls.
+
+        A call that gave up before its reply arrived leaves that reply in the stream, and
+        the next call would read it as its own. Closing turns every later call into a
+        clear AgentUnavailable instead of an endless run of wrong-id ProtocolErrors.
+        """
+        self._broken = reason
+        self._writer.close()
 
     @classmethod
     async def connect(cls, host: str, port: int, timeout: float = 5.0) -> Self:
@@ -68,6 +84,10 @@ class RpcClient:
         self, method: str, params: BaseModel, result_model: type[R], timeout: float = 5.0
     ) -> R:
         async with self._lock:
+            if self._broken is not None:
+                raise AgentUnavailable(
+                    f"{method}: connection closed after an earlier call {self._broken}; reconnect"
+                )
             request_id = next(self._ids)
             request = JsonRpcRequest(
                 id=request_id, method=method, params=params.model_dump(mode="json")
@@ -76,14 +96,24 @@ class RpcClient:
                 async with asyncio.timeout(timeout):
                     line = await self._send_and_receive(request)
             except TimeoutError as exc:
+                self._abandon("timed out")
                 raise AgentTimeout(f"{method}: no reply within {timeout}s") from exc
+            except BaseException:
+                # Cancelled, or the connection broke: a reply may still be on its way.
+                self._abandon("was cancelled or lost the connection")
+                raise
 
-        try:
-            response = parse_response(line)
-        except ValidationError as exc:
-            raise ProtocolError(f"{method}: reply is not a JSON-RPC response") from exc
-        if response.id != request_id:
-            raise ProtocolError(f"{method}: reply id {response.id!r}, expected {request_id!r}")
+            # Checked under the lock: once the reply stream is out of sync, no other
+            # call may slip in and read from it.
+            try:
+                response = parse_response(line)
+            except ValidationError as exc:
+                self._abandon("got a reply that is not JSON-RPC")
+                raise ProtocolError(f"{method}: reply is not a JSON-RPC response") from exc
+            if response.id != request_id:
+                self._abandon("got a reply with the wrong id")
+                raise ProtocolError(f"{method}: reply id {response.id!r}, expected {request_id!r}")
+
         if isinstance(response, JsonRpcError):
             raise RpcCallError(response.error)
         try:

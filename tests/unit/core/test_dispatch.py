@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from hare_code.core.dispatch import Dispatcher, DispatchTable, RpcError
 from hare_code.core.handlers import make_ping_handler
@@ -29,6 +30,15 @@ async def _bad_result(_: PingCommand) -> PongResult:
     return PongResult(server_version="x", uptime_ms=-1)
 
 
+class _BinaryResult(BaseModel):
+    content: bytes
+
+
+async def _unserializable_result(_: PingCommand) -> _BinaryResult:
+    # A valid model whose non-UTF-8 bytes cannot become JSON: it fails only when serialized.
+    return _BinaryResult(content=b"\xff\xfe")
+
+
 @pytest.fixture
 def dispatcher() -> Dispatcher:
     table = DispatchTable()
@@ -36,6 +46,7 @@ def dispatcher() -> Dispatcher:
     table.register("test.crash", PingCommand, _crash)
     table.register("test.refuse", PingCommand, _refuse)
     table.register("test.bad_result", PingCommand, _bad_result)
+    table.register("test.unserializable", PingCommand, _unserializable_result)
     return Dispatcher(table)
 
 
@@ -156,6 +167,17 @@ async def test_handler_validation_error_is_internal_not_invalid_params(
     # The handler built a bad result: the agent's bug, not the caller's bad params.
     resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "test.bad_result"}')
     assert resp["error"]["code"] == INTERNAL_ERROR
+
+
+async def test_unserializable_result_is_internal_error(
+    dispatcher: Dispatcher, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Serializing the result is part of the handler's job: a failure there must still be
+    # answered (with the caller's id), not escape and drop the connection.
+    resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 7, "method": "test.unserializable"}')
+    assert resp["id"] == 7
+    assert resp["error"]["code"] == INTERNAL_ERROR
+    assert "handler for test.unserializable failed" in caplog.text
 
 
 async def test_rpc_error_passes_through(dispatcher: Dispatcher) -> None:
