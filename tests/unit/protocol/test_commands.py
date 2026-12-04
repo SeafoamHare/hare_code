@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.protocol.envelope import JsonRpcRequest, JsonRpcSuccess, parse_response
 
-# ---------------------------------------------------------------- PingCommand
+# ---- PingCommand ----
 
 
 def test_ping_method_name() -> None:
@@ -40,7 +40,7 @@ def test_ping_rejects_positional_params() -> None:
         PingCommand.model_validate(req.params)
 
 
-# ---------------------------------------------------------------- PongResult
+# ---- PongResult ----
 
 
 def test_pong_wire_format() -> None:

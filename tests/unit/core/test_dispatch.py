@@ -1,0 +1,170 @@
+"""Dispatcher: one raw line in, one JSON-RPC response out, with the right error code per layer."""
+
+import json
+from typing import Any
+
+import pytest
+
+from hare_code.core.dispatch import Dispatcher, DispatchTable, RpcError
+from hare_code.core.handlers import make_ping_handler
+from hare_code.protocol.commands import PingCommand, PongResult
+from hare_code.protocol.envelope import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    PARSE_ERROR,
+)
+
+
+async def _crash(_: PingCommand) -> PongResult:
+    raise RuntimeError("secret detail")
+
+
+async def _refuse(_: PingCommand) -> PongResult:
+    raise RpcError(-32001, "Busy", {"retry_after_ms": 100})
+
+
+async def _bad_result(_: PingCommand) -> PongResult:
+    return PongResult(server_version="x", uptime_ms=-1)
+
+
+@pytest.fixture
+def dispatcher() -> Dispatcher:
+    table = DispatchTable()
+    table.register("core.ping", PingCommand, make_ping_handler("9.9.9", clock=lambda: 0.0))
+    table.register("test.crash", PingCommand, _crash)
+    table.register("test.refuse", PingCommand, _refuse)
+    table.register("test.bad_result", PingCommand, _bad_result)
+    return Dispatcher(table)
+
+
+async def call(dispatcher: Dispatcher, line: str | bytes) -> dict[str, Any]:
+    raw = line.encode() if isinstance(line, str) else line
+    response: dict[str, Any] = json.loads(await dispatcher.handle_line(raw))
+    return response
+
+
+# ---- success
+
+
+async def test_ping_returns_pong(dispatcher: Dispatcher) -> None:
+    resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "core.ping"}')
+    assert resp == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {"server_version": "9.9.9", "uptime_ms": 0},
+    }
+
+
+async def test_ping_echoes_string_id(dispatcher: Dispatcher) -> None:
+    resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": "abc", "method": "core.ping"}')
+    assert resp["id"] == "abc"
+
+
+# ---- one error code per layer
+
+
+@pytest.mark.parametrize(
+    ("line", "code", "expected_id"),
+    [
+        # Layer 1: not JSON
+        pytest.param("{not json", PARSE_ERROR, None, id="parse-error"),
+        pytest.param(b"\xff\xfe", PARSE_ERROR, None, id="parse-error-bad-utf8"),
+        # Layer 2: JSON, but not a valid request
+        pytest.param(
+            '{"jsonrpc": "2.0", "method": "core.ping"}', INVALID_REQUEST, None, id="no-id"
+        ),
+        pytest.param(
+            '{"jsonrpc": "1.0", "id": 5, "method": "core.ping"}',
+            INVALID_REQUEST,
+            5,
+            id="bad-version",
+        ),
+        pytest.param(
+            '{"jsonrpc": "2.0", "id": true, "method": "core.ping"}',
+            INVALID_REQUEST,
+            None,
+            id="bool-id",
+        ),
+        pytest.param('{"jsonrpc": "2.0", "id": 7}', INVALID_REQUEST, 7, id="missing-method"),
+        pytest.param(
+            '[{"jsonrpc": "2.0", "id": 1, "method": "core.ping"}]',
+            INVALID_REQUEST,
+            None,
+            id="batch",
+        ),
+        pytest.param("42", INVALID_REQUEST, None, id="not-an-object"),
+        # Layer 3: unknown method
+        pytest.param(
+            '{"jsonrpc": "2.0", "id": 2, "method": "core.nope"}',
+            METHOD_NOT_FOUND,
+            2,
+            id="unknown-method",
+        ),
+        # Layer 4: params do not fit the method
+        pytest.param(
+            '{"jsonrpc": "2.0", "id": 3, "method": "core.ping", "params": {"force": true}}',
+            INVALID_PARAMS,
+            3,
+            id="unknown-param",
+        ),
+        pytest.param(
+            '{"jsonrpc": "2.0", "id": 4, "method": "core.ping", "params": []}',
+            INVALID_PARAMS,
+            4,
+            id="positional-params",
+        ),
+        # Layer 5: the handler itself fails
+        pytest.param(
+            '{"jsonrpc": "2.0", "id": 6, "method": "test.crash"}', INTERNAL_ERROR, 6, id="crash"
+        ),
+    ],
+)
+async def test_error_codes(
+    dispatcher: Dispatcher, line: str | bytes, code: int, expected_id: int | None
+) -> None:
+    resp = await call(dispatcher, line)
+    assert "result" not in resp
+    assert resp["error"]["code"] == code
+    assert resp["id"] == expected_id
+
+
+async def test_method_not_found_names_the_method(dispatcher: Dispatcher) -> None:
+    resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "core.nope"}')
+    assert resp["error"]["data"] == {"method": "core.nope"}
+
+
+async def test_invalid_params_points_at_the_field(dispatcher: Dispatcher) -> None:
+    resp = await call(
+        dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "core.ping", "params": {"force": true}}'
+    )
+    assert [d["loc"] for d in resp["error"]["data"]] == [["force"]]
+
+
+async def test_internal_error_hides_details(
+    dispatcher: Dispatcher, caplog: pytest.LogCaptureFixture
+) -> None:
+    resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "test.crash"}')
+    assert "secret detail" not in json.dumps(resp)
+    assert "secret detail" in caplog.text
+
+
+async def test_handler_validation_error_is_internal_not_invalid_params(
+    dispatcher: Dispatcher,
+) -> None:
+    # The handler built a bad result: the agent's bug, not the caller's bad params.
+    resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "test.bad_result"}')
+    assert resp["error"]["code"] == INTERNAL_ERROR
+
+
+async def test_rpc_error_passes_through(dispatcher: Dispatcher) -> None:
+    resp = await call(dispatcher, '{"jsonrpc": "2.0", "id": 1, "method": "test.refuse"}')
+    assert resp["error"] == {"code": -32001, "message": "Busy", "data": {"retry_after_ms": 100}}
+
+
+def test_register_rejects_duplicate_method() -> None:
+    table = DispatchTable()
+    table.register("core.ping", PingCommand, make_ping_handler("9.9.9"))
+    with pytest.raises(ValueError, match=r"core\.ping"):
+        table.register("core.ping", PingCommand, make_ping_handler("9.9.9"))

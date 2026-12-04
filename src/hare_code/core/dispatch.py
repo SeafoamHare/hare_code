@@ -1,0 +1,135 @@
+"""Dispatch table and error layering: one raw line in, one response out.
+
+Each layer owns exactly one error code, checked in this order:
+
+    1. bytes  -> JSON             PARSE_ERROR       -32700
+    2. JSON   -> JsonRpcRequest   INVALID_REQUEST   -32600
+    3. method -> route            METHOD_NOT_FOUND  -32601
+    4. params -> params model     INVALID_PARAMS    -32602
+    5. handler runs               RpcError's code, otherwise INTERNAL_ERROR -32603
+
+The try blocks wrap one layer each on purpose: a ValidationError raised *inside* a
+handler is a bug in the agent (INTERNAL_ERROR), not bad params from the caller.
+"""
+
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel, JsonValue, ValidationError
+
+from hare_code.protocol.envelope import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    PARSE_ERROR,
+    JsonRpcRequest,
+    JsonRpcResponse,
+    JsonRpcSuccess,
+    RequestId,
+    make_error,
+)
+
+log = logging.getLogger(__name__)
+
+type Handler[P: BaseModel, R: BaseModel] = Callable[[P], Awaitable[R]]
+
+
+class RpcError(Exception):
+    """Raised by a handler to answer with a specific JSON-RPC error."""
+
+    def __init__(self, code: int, message: str, data: JsonValue = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+@dataclass(frozen=True, slots=True)
+class Route[P: BaseModel, R: BaseModel]:
+    params_model: type[P]
+    handler: Handler[P, R]
+
+
+class DispatchTable:
+    """method name -> (params model, handler)."""
+
+    def __init__(self) -> None:
+        self._routes: dict[str, Route[Any, Any]] = {}
+
+    def register[P: BaseModel, R: BaseModel](
+        self, method: str, params_model: type[P], handler: Handler[P, R]
+    ) -> None:
+        if method in self._routes:
+            raise ValueError(f"method already registered: {method}")
+        self._routes[method] = Route(params_model, handler)
+
+    def lookup(self, method: str) -> Route[Any, Any] | None:
+        return self._routes.get(method)
+
+
+class Dispatcher:
+    def __init__(self, table: DispatchTable) -> None:
+        self._table = table
+
+    async def handle_line(self, line: bytes) -> bytes:
+        response = await self.handle(line)
+        return response.model_dump_json().encode()
+
+    async def handle(self, line: bytes) -> JsonRpcResponse:
+        # Layers 1 and 2: pydantic parses and validates in one call; the error type splits them.
+        try:
+            request = JsonRpcRequest.model_validate_json(line)
+        except ValidationError as exc:
+            if any(err["type"] == "json_invalid" for err in exc.errors()):
+                return make_error(None, PARSE_ERROR, "Parse error")
+            return make_error(_salvage_id(line), INVALID_REQUEST, "Invalid Request", _details(exc))
+
+        # Layer 3
+        route = self._table.lookup(request.method)
+        if route is None:
+            return make_error(
+                request.id, METHOD_NOT_FOUND, "Method not found", {"method": request.method}
+            )
+
+        # Layer 4
+        try:
+            params = route.params_model.model_validate(request.params)
+        except ValidationError as exc:
+            return make_error(request.id, INVALID_PARAMS, "Invalid params", _details(exc))
+
+        # Layer 5
+        try:
+            result = await route.handler(params)
+        except RpcError as exc:
+            return make_error(request.id, exc.code, exc.message, exc.data)
+        except Exception:
+            # Full traceback goes to the agent's log; the caller only learns that it failed.
+            log.exception("handler for %s failed", request.method)
+            return make_error(request.id, INTERNAL_ERROR, "Internal error")
+
+        return JsonRpcSuccess(id=request.id, result=result.model_dump(mode="json"))
+
+
+def _salvage_id(line: bytes) -> RequestId | None:
+    """Echo back the caller's id when the request is invalid but its id is readable."""
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    candidate = obj.get("id")
+    if isinstance(candidate, bool):
+        return None
+    if isinstance(candidate, str | int):
+        return candidate
+    return None
+
+
+def _details(exc: ValidationError) -> JsonValue:
+    """Which fields failed and why, without echoing the caller's input back."""
+    return [{"loc": list(err["loc"]), "msg": err["msg"]} for err in exc.errors()]

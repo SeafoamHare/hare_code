@@ -60,9 +60,14 @@ explicit_package_bases = true # 明確包根，減少隱式命名空間誤判
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers"]
+# importlib: test files in different folders may share a basename (e.g. unit/cli/test_ping.py and e2e/test_ping.py)
+addopts = ["-ra", "--strict-markers", "--import-mode=importlib"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# unit / integration / e2e are added from the test's folder by tests/conftest.py; do not mark them by hand
 markers = [
-    "integration: marks tests that call the real Anthropic API (require ANTHROPIC_API_KEY)",
+    "unit: pure logic, no sockets or subprocesses (tests/unit/)",
+    "integration: real TCP inside the test process (tests/integration/)",
+    "e2e: real hare-core and hare subprocesses (tests/e2e/)",
+    "live_api: calls the real Anthropic API (requires ANTHROPIC_API_KEY); skipped unless -m names live_api",
 ]

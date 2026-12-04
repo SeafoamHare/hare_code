@@ -17,15 +17,13 @@ from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
 
 class _Payload(BaseModel):
-
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
 
 class PingCommand(_Payload):
-    
     METHOD: ClassVar[str] = "core.ping"
 
 
 class PongResult(_Payload):
     server_version: str
-    uptime_ms: NonNegativeInt 
+    uptime_ms: NonNegativeInt
