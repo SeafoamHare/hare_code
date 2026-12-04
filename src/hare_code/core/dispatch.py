@@ -1,6 +1,6 @@
 """Dispatch table and error layering: one raw line in, one response out.
 
-Each layer owns exactly one error code, checked in this order:
+Each layer has its own error code, checked in this order:
 
     1. bytes  -> JSON             PARSE_ERROR       -32700
     2. JSON   -> JsonRpcRequest   INVALID_REQUEST   -32600
@@ -8,8 +8,9 @@ Each layer owns exactly one error code, checked in this order:
     4. params -> params model     INVALID_PARAMS    -32602
     5. handler runs               RpcError's code, otherwise INTERNAL_ERROR -32603
 
-The try blocks wrap one layer each on purpose: a ValidationError raised *inside* a
-handler is a bug in the agent (INTERNAL_ERROR), not bad params from the caller.
+Layers 1 and 2 share one pydantic call. Layers 4 and 5 get separate try blocks on
+purpose: a ValidationError raised *inside* a handler is a bug in the agent
+(INTERNAL_ERROR), not bad params from the caller.
 """
 
 import json
@@ -123,6 +124,7 @@ def _salvage_id(line: bytes) -> RequestId | None:
     if not isinstance(obj, dict):
         return None
     candidate = obj.get("id")
+    # bool is a subclass of int, but JSON true/false is not a valid JSON-RPC id.
     if isinstance(candidate, bool):
         return None
     if isinstance(candidate, str | int):

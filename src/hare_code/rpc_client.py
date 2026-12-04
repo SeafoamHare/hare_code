@@ -4,7 +4,7 @@ Shared by every client (CLI now, TUI later). Mirrors the agent's error layering,
 from the caller's side: each way a call can fail raises its own ClientError subclass.
 
     connect fails / connection drops   AgentUnavailable
-    no reply in time                   AgentTimeout
+    connect or reply times out         AgentTimeout
     reply breaks the protocol          ProtocolError   (bad JSON, wrong id, result shape)
     agent answered with an error       RpcCallError    (carries the JSON-RPC ErrorObject)
 """

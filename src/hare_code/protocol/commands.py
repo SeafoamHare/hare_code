@@ -3,11 +3,10 @@
 envelope.py defines the outer shape shared by every message; this module defines
 what goes inside `params` and `result` for each method.
 
-    # client
-    params = PingCommand().model_dump(mode="json")
-    request = JsonRpcRequest(id=1, method=PingCommand.METHOD, params=params)
+    # client (rpc_client.RpcClient builds the envelope and checks the reply)
+    pong = await client.call(PingCommand.METHOD, PingCommand(), PongResult)
 
-    # agent
+    # agent (core.dispatch does this for every registered method)
     command = PingCommand.model_validate(request.params)  # ValidationError -> INVALID_PARAMS
 """
 

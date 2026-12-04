@@ -1,8 +1,9 @@
 """Runtime settings shared by `hare` and `hare-core`.
 
-Precedence, highest first: command-line flag > environment variable > `.env` in the
-current directory > the defaults in `protocol.transport`. Flags are applied by the
-callers (argparse defaults come from here), so this module only knows the last three.
+Precedence, highest first: command-line flag > environment variable > the nearest
+`.env` in the current directory or a parent > the defaults in `protocol.transport`.
+Flags are applied by the callers (argparse defaults come from here), so this module
+only knows the last three.
 
 Lives at the package top level, not in protocol: reading the environment is I/O.
 """
