@@ -30,4 +30,6 @@ verify-s0:
 	uv run --frozen mypy
 	uv run --frozen pytest tests/unit
 	uv run --frozen pytest tests/integration
+	# Only e2e starts real hare-core / hare processes: signals, exit codes, entry points.
+	uv run --frozen pytest tests/e2e
 	uv run --frozen python scripts/gen_protocol_doc.py --check

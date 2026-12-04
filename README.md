@@ -56,7 +56,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 | `make check` | ruff、mypy、全部測試（日常用） |
 | `make fmt` | 自動修正 lint 並排版 |
 | `make docs` | 從協議模型重新產生 [`docs/WIRE_PROTOCOL.md`](docs/WIRE_PROTOCOL.md) |
-| `make verify-s0` | S0 驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → 文件檢查 |
+| `make verify-s0` | S0 驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
 否則 `make verify-s0` 的文件檢查會失敗。

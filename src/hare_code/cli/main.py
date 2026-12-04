@@ -4,16 +4,19 @@ import argparse
 import sys
 
 from hare_code.cli.commands import ping, version
-from hare_code.config import Config, ConfigError, get_config
+from hare_code.config import Config, ConfigError, get_config, with_overrides
 
 
 def _connection_options(config: Config) -> argparse.ArgumentParser:
-    """Options shared by every subcommand that talks to the agent."""
+    """Options shared by every subcommand that talks to the agent.
+
+    --host and --port default to None so `_apply_connection_flags` can tell "given" from
+    "not given", and so a given value is validated by Config exactly like HARE_HOST /
+    HARE_PORT (and like hare-core's own flags) instead of reaching the socket unchecked.
+    """
     options = argparse.ArgumentParser(add_help=False)
-    options.add_argument("--host", default=config.host, help="agent host (default: %(default)s)")
-    options.add_argument(
-        "--port", type=int, default=config.port, help="agent port (default: %(default)s)"
-    )
+    options.add_argument("--host", help=f"agent host (default: {config.host})")
+    options.add_argument("--port", type=int, help=f"agent port (default: {config.port})")
     options.add_argument(
         "--timeout", type=float, default=5.0, help="seconds to wait (default: %(default)s)"
     )
@@ -39,12 +42,24 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
     return parser
 
 
+def _apply_connection_flags(config: Config, args: argparse.Namespace) -> None:
+    """Validate --host / --port on top of `config` and store the results back on `args`.
+
+    Raises ConfigError naming the flag, e.g. "--port 99999: ...".
+    """
+    resolved = with_overrides(config, host=args.host, port=args.port)
+    args.host, args.port = resolved.host, resolved.port
+
+
 def main(argv: list[str] | None = None) -> int:
+    # A broken config is reported only once a command needs it: --version and --help
+    # must keep working, since they are the first things you run when something is off.
+    # Until then the parser shows the built-in defaults.
+    config_error: ConfigError | None = None
     try:
         config = get_config()
     except ConfigError as exc:
-        print(f"hare: invalid config: {exc}", file=sys.stderr)
-        return 2
+        config, config_error = Config(), exc
 
     parser = build_parser(config)
     args = parser.parse_args(argv)
@@ -52,8 +67,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.version:
         return version.run(args)
 
+    if config_error is not None:
+        print(f"hare: invalid config: {config_error}", file=sys.stderr)
+        return 2
+
     match args.command:
         case "ping":
+            try:
+                _apply_connection_flags(config, args)
+            except ConfigError as exc:
+                print(f"hare: invalid config: {exc}", file=sys.stderr)
+                return 2
             return ping.run(args)
         case _:
             parser.print_help()

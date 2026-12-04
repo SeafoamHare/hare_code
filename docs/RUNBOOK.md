@@ -168,6 +168,7 @@ agent 沒有回應就斷線了。
 | `ruff check` / `ruff format --check` | 執行 `make fmt`。剩下修不掉的照訊息手動改。 |
 | `mypy` | 型別錯誤。strict 模式，`src`、`tests`、`scripts` 全都會檢查。 |
 | `pytest tests/unit` / `tests/integration` | 看失敗的測試。改了協議模型時，wire format 測試通常會先抓到。 |
+| `pytest tests/e2e` | 真的啟動 `hare-core` 和 `hare` 子行程。子行程不會繼承你 shell 裡的 `HARE_*` 變數，也不會讀 repo 的 `.env`（`tests/e2e/conftest.py` 的 `isolated_env`），所以失敗不會是你本機設定造成的；看 stderr 裡的訊息。 |
 | `gen_protocol_doc.py --check` | 協議模型改了，但 `docs/WIRE_PROTOCOL.md` 沒有更新。印出的 diff 就是差異。執行 `make docs`，然後連同模型一起 commit。 |
 
 新增 JSON-RPC 方法時，要在 `protocol/commands.py` 的 `METHODS` 登記。

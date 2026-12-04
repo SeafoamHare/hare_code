@@ -8,6 +8,19 @@ from pathlib import Path
 
 import pytest
 
+type RunHare = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def isolated_env(overrides: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment for a hare / hare-core subprocess: this one's, minus every HARE_*.
+
+    Without this, a developer's own HARE_LOG_LEVEL, HARE_LOG_FORMAT or HARE_HOST leaks
+    into the agent and the tests fail on their machine only. Subprocesses also run with
+    cwd=tmp_path, so the repo's .env (found by searching upward from cwd) is not read.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HARE_")}
+    return {**env, **(overrides or {})}
+
 
 def _wait_until_listening(agent: subprocess.Popen[str], port: int, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
@@ -41,7 +54,8 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
-            env={**os.environ, "HARE_LOG_DIR": str(tmp_path / "logs"), **(env or {})},
+            cwd=tmp_path,
+            env=isolated_env({"HARE_LOG_DIR": str(tmp_path / "logs"), **(env or {})}),
         )
         agents.append(agent)
         if port is not None:
@@ -53,6 +67,24 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
         if agent.poll() is None:
             agent.kill()
         agent.communicate(timeout=5)
+
+
+@pytest.fixture
+def run_hare(tmp_path: Path) -> RunHare:
+    """Returns `hare(*args, env=None)`, which runs the real `hare` CLI and waits for it."""
+
+    def hare(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "hare_code.cli", *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            cwd=tmp_path,
+            env=isolated_env(env),
+        )
+
+    return hare
 
 
 @pytest.fixture
