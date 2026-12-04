@@ -1,6 +1,8 @@
 """hare-core's dispatch table against the protocol's method registry."""
 
-from hare_code.core.app import build_dispatch_table
+import pytest
+
+from hare_code.core.app import build_dispatch_table, format_uptime
 from hare_code.protocol.commands import METHODS
 
 
@@ -16,3 +18,11 @@ def test_served_params_model_matches_the_registry() -> None:
         route = table.lookup(method)
         assert route is not None
         assert route.params_model is params_model
+
+
+@pytest.mark.parametrize(
+    ("ms", "text"),
+    [(0, "0s"), (59_999, "59s"), (61_000, "1m 1s"), (3_600_000, "1h 0m"), (7_265_000, "2h 1m")],
+)
+def test_format_uptime(ms: int, text: str) -> None:
+    assert format_uptime(ms) == text

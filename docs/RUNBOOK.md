@@ -6,10 +6,16 @@
 |---|---|---|
 | `HARE_HOST` | `127.0.0.1` | `hare-core` 監聽、`hare` 連線的位址 |
 | `HARE_PORT` | `7437` | 同上的 port，0–65535 |
+| `HARE_LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR`，大小寫不拘 |
+| `HARE_LOG_FORMAT` | `text` | `text` 給人看，`json` 一行一個物件給機器讀；stderr 和檔案用同一種 |
+| `HARE_LOG_DIR` | `~/.hare/logs` | 滾動 log 檔放這裡（`hare-core.log`）；設成空字串就只寫 stderr |
+| `HARE_LOG_MAX_BYTES` | `10485760` | 單一 log 檔的上限（bytes，至少 1024），超過就滾動 |
+| `HARE_LOG_BACKUP_COUNT` | `5` | 保留幾個舊檔（`hare-core.log.1` … `.5`），0 表示不保留 |
 
 優先順序，高的先：
 
-1. 命令列參數：`--host`、`--port`（`hare ping` 另有 `--timeout`，預設 5 秒）
+1. 命令列參數：`--host`、`--port`（`hare ping` 另有 `--timeout`，預設 5 秒；
+   `hare-core` 另有 `--log-level`、`--log-format`、`--log-dir`）
 2. 真正的環境變數
 3. `.env`：從目前目錄往上找到的第一個
 4. 內建預設（`src/hare_code/protocol/transport.py`）
@@ -27,14 +33,49 @@ cp .env.example .env
 
 | 結束碼 | `hare ping` | `hare-core` |
 |---|---|---|
-| 0 | 收到 pong | 正常結束（含 Ctrl-C） |
-| 1 | ping 失敗（見下方各種錯誤） | 無法監聽 |
-| 2 | 設定無效，或命令列參數錯誤 | 同左 |
+| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 |
+| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 |
+| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 |
+| 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 |
+
+### 生命週期
+
+| 階段 | 做什麼 |
+|---|---|
+| 啟動 | 讀設定、設定 log，先印出版本、PID、用到的 `.env`、log 檔路徑，再印出**完整的生效設定**（命令列參數已套用） |
+| 監聽 | 位址被占用時，先對那個 port 送一次 `core.ping`，判斷占用者是不是另一個 `hare-core`，再印出對應的訊息，結束碼 1 |
+| 執行 | 直到收到 SIGINT（Ctrl+C）或 SIGTERM（`kill <pid>`） |
+| 關閉 | 停止接受新連線，閒置的連線立刻關閉，處理到一半的請求最多等 5 秒讓它回完，結束碼 0 |
+
+關閉途中再送一次訊號就不等了：Ctrl+C 結束碼 130，SIGTERM 則由系統直接結束。
+PID 印在 `listening` 那一行，`kill` 時用得到。
 
 ### log
 
-`hare-core` 的 log 寫到 stderr，等級 INFO，每條連線的開啟與關閉都會記一筆。
-handler 失敗時，完整 traceback 只會出現在這裡；client 只會收到 `-32603 Internal error`。
+每一筆 log 同時寫到 stderr 和 `$HARE_LOG_DIR/hare-core.log`，格式相同。檔案超過 `HARE_LOG_MAX_BYTES` 就滾動成
+`hare-core.log.1`，最多保留 `HARE_LOG_BACKUP_COUNT` 個舊檔。
+
+text 格式：
+
+```text
+2026-12-04T18:26:21.395+08:00 INFO hare_code.core.app: listening host=127.0.0.1 port=7437 pid=49718
+```
+
+json 格式（`HARE_LOG_FORMAT=json`），固定欄位是 `ts`、`level`、`logger`、`msg`，其他欄位直接放在最上層，
+例外時多一個 `exc`：
+
+```json
+{"host": "127.0.0.1", "port": 7437, "pid": 49718, "ts": "2026-12-04T18:26:21.395+08:00", "level": "INFO", "logger": "hare_code.core.app", "msg": "listening"}
+```
+
+用 jq 找出啟動時的完整設定：
+
+```bash
+jq -c 'select(.msg == "effective config") | .config' ~/.hare/logs/hare-core.log
+```
+
+每條連線的開啟與關閉都會記一筆。handler 失敗時，完整 traceback 只會出現在 log 裡；client 只會收到 `-32603 Internal error`。
+日後加入 API key 這類祕密時，要宣告成 `SecretStr`，啟動時印出設定才會顯示成 `**********`。
 
 ## 故障排查
 
@@ -60,12 +101,27 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 - 還沒啟動：`uv run hare-core`。
 - 兩邊的 port 不一樣：檢查 `HARE_PORT`、`.env`、`--port`。兩個指令是在不同目錄執行的話，可能各自讀到不同的 `.env`。
 
-### `hare-core` 印出 `cannot listen on 127.0.0.1:7437: ... address already in use`
+### `hare-core` 印出 `cannot start: hare-core 0.0.1 is already running on 127.0.0.1:7437 (up 3m 12s) ...`
 
-port 已經被占用，通常是另一個 `hare-core` 還在跑。
+已經有一個 `hare-core` 在那個位址上，而且有回 ping。結束碼 1。
 
-- 用上面的 `lsof` 找出 PID。如果是舊的 agent，結束它。
-- 或者換一個 port，client 那邊也要一起改：`HARE_PORT=7438`。
+- 直接用正在跑的那一個就好。
+- 要換掉它：用上面的 `lsof` 找出 PID（它啟動時的 `listening` 那一行也有），`kill <pid>`，等它印出 `stopped` 再重新啟動。
+- 要兩個同時跑：換一個 port，client 那邊也要一起改：`HARE_PORT=7438`。
+
+### `hare-core` 印出 `cannot start: 127.0.0.1:7437 is already in use by another program ...`
+
+port 被別的程式占用，而且它不回 `core.ping`。訊息裡附了查詢指令：
+
+```bash
+lsof -nP -iTCP:7437 -sTCP:LISTEN
+```
+
+結束那個程式，或者讓 `hare-core` 和 client 一起換 port。
+
+### `hare-core: cannot open the log file in ...`
+
+`HARE_LOG_DIR` 無法建立或沒有寫入權限，結束碼 2。改成可以寫的目錄，或者設成空字串，只寫 stderr。
 
 ### `hare: invalid config: HARE_PORT='abc': Input should be a valid integer, ...`
 

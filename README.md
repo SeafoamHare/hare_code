@@ -20,8 +20,12 @@ uv run hare-core
 ```
 
 ```text
-2026-12-04 18:08:54,114 INFO hare_code.core.app: hare-core 0.0.1 listening on 127.0.0.1:7437
+2026-12-04T18:26:21.395+08:00 INFO hare_code.core.app: starting hare-core 0.0.1 pid=49718 python=3.12.8 env_file=null log_file=/Users/you/.hare/logs/hare-core.log
+2026-12-04T18:26:21.395+08:00 INFO hare_code.core.app: effective config config={"host": "127.0.0.1", "port": 7437, "log_level": "INFO", "log_format": "text", "log_dir": "/Users/you/.hare/logs", "log_max_bytes": 10485760, "log_backup_count": 5}
+2026-12-04T18:26:21.395+08:00 INFO hare_code.core.app: listening host=127.0.0.1 port=7437 pid=49718
 ```
+
+用 Ctrl+C 或 `kill <pid>` 停止，它會等處理到一半的請求回完才結束。log 同時寫到 `~/.hare/logs/hare-core.log`。
 
 在另一個終端機送出 ping：
 
@@ -43,7 +47,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 {"jsonrpc":"2.0","id":1,"result":{"server_version":"0.0.1","uptime_ms":388}}
 ```
 
-位址、port、`.env` 的設定方式，以及常見錯誤的處理，見 [RUNBOOK](docs/RUNBOOK.md)。
+位址、port、log 格式與位置、`.env` 的設定方式，以及常見錯誤的處理，見 [RUNBOOK](docs/RUNBOOK.md)。
 
 ## 開發
 
@@ -78,6 +82,7 @@ src/hare_code/
   cli/          hare 指令
   rpc_client.py 所有 client 共用的連線與呼叫
   config.py     環境變數與 .env
+  logs.py       log 格式（text／json）與輸出（stderr＋滾動檔案）
 scripts/
   gen_protocol_doc.py  產生 docs/WIRE_PROTOCOL.md
 ```

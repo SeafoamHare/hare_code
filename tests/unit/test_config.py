@@ -3,7 +3,15 @@ from pathlib import Path
 
 import pytest
 
-from hare_code.config import Config, ConfigError, get_config, load_config
+from hare_code.config import (
+    ENV_VARS,
+    Config,
+    ConfigError,
+    find_env_file,
+    get_config,
+    load_config,
+    with_overrides,
+)
 from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
 
 
@@ -29,6 +37,12 @@ def test_unrelated_variables_are_ignored() -> None:
         pytest.param({"HARE_PORT": "70000"}, "HARE_PORT", id="port-too-big"),
         pytest.param({"HARE_PORT": "-1"}, "HARE_PORT", id="port-negative"),
         pytest.param({"HARE_HOST": ""}, "HARE_HOST", id="host-empty"),
+        pytest.param({"HARE_LOG_LEVEL": "LOUD"}, "HARE_LOG_LEVEL", id="level-unknown"),
+        pytest.param({"HARE_LOG_FORMAT": "xml"}, "HARE_LOG_FORMAT", id="format-unknown"),
+        pytest.param({"HARE_LOG_MAX_BYTES": "10"}, "HARE_LOG_MAX_BYTES", id="max-bytes-tiny"),
+        pytest.param(
+            {"HARE_LOG_BACKUP_COUNT": "-1"}, "HARE_LOG_BACKUP_COUNT", id="backups-negative"
+        ),
     ],
 )
 def test_bad_value_names_the_variable(environ: dict[str, str], variable: str) -> None:
@@ -43,12 +57,14 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]
     delenv records the variables as absent, so whatever load_dotenv writes into
     os.environ is removed again on teardown.
     """
-    monkeypatch.delenv("HARE_HOST", raising=False)
-    monkeypatch.delenv("HARE_PORT", raising=False)
+    for variable in ENV_VARS.values():
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.chdir(tmp_path)
     get_config.cache_clear()
+    find_env_file.cache_clear()
     yield tmp_path
     get_config.cache_clear()
+    find_env_file.cache_clear()
 
 
 def test_get_config_reads_the_environment(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,3 +91,58 @@ def test_get_config_is_read_once(clean_env: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("HARE_PORT", "7504")
 
     assert get_config() is first
+
+
+def test_get_config_reports_which_dotenv_it_read(clean_env: Path) -> None:
+    (clean_env / ".env").write_text("HARE_PORT=7505\n")
+
+    get_config()
+
+    assert Path(find_env_file()) == clean_env / ".env"
+
+
+# ---------------------------------------------------------------- logging settings
+
+
+def test_log_defaults() -> None:
+    config = Config()
+
+    assert config.log_level == "INFO"
+    assert config.log_format == "text"
+    assert config.log_dir == Path.home() / ".hare" / "logs"
+
+
+def test_log_level_and_format_ignore_case() -> None:
+    config = load_config({"HARE_LOG_LEVEL": "debug", "HARE_LOG_FORMAT": "JSON"})
+
+    assert config.log_level == "DEBUG"
+    assert config.log_format == "json"
+
+
+def test_empty_log_dir_disables_the_file() -> None:
+    assert load_config({"HARE_LOG_DIR": ""}).log_dir is None
+
+
+def test_log_dir_expands_home() -> None:
+    assert load_config({"HARE_LOG_DIR": "~/x"}).log_dir == Path.home() / "x"
+
+
+# ---------------------------------------------------------------- command-line flags
+
+
+def test_flags_override_and_none_means_not_given() -> None:
+    base = load_config({"HARE_PORT": "7500", "HARE_LOG_FORMAT": "json"})
+
+    config = with_overrides(base, port=7600, log_format=None)
+
+    assert config.port == 7600
+    assert config.log_format == "json"
+
+
+def test_flag_can_disable_the_log_file() -> None:
+    assert with_overrides(Config(), log_dir="").log_dir is None
+
+
+def test_bad_flag_names_the_flag() -> None:
+    with pytest.raises(ConfigError, match="--log-level"):
+        with_overrides(Config(), log_level="LOUD")
