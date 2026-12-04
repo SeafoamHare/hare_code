@@ -48,12 +48,15 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["E501"]   # 測試文件的中文註釋允許超過行寬限制
-"scripts/**/*.py" = ["E501"] # 腳本文件的文檔字串允許超過行寬限制
+"scripts/**/*.py" = [
+    "E501",   # 腳本文件的文檔字串允許超過行寬限制
+    "RUF001", # 產生的中文文件需要全形標點
+]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
 mypy_path = "src"
 explicit_package_bases = true # 明確包根，減少隱式命名空間誤判
 

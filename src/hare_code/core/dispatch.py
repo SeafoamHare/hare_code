@@ -71,6 +71,9 @@ class DispatchTable:
     def lookup(self, method: str) -> Route[Any, Any] | None:
         return self._routes.get(method)
 
+    def methods(self) -> frozenset[str]:
+        return frozenset(self._routes)
+
 
 class Dispatcher:
     def __init__(self, table: DispatchTable) -> None:

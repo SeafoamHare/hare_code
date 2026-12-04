@@ -15,10 +15,14 @@ from hare_code.protocol.commands import PingCommand
 log = logging.getLogger(__name__)
 
 
-def build_dispatcher() -> Dispatcher:
+def build_dispatch_table() -> DispatchTable:
     table = DispatchTable()
     table.register(PingCommand.METHOD, PingCommand, make_ping_handler(hare_code.__version__))
-    return Dispatcher(table)
+    return table
+
+
+def build_dispatcher() -> Dispatcher:
+    return Dispatcher(build_dispatch_table())
 
 
 async def serve(host: str, port: int) -> None:

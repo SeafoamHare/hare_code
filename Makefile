@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test
+.PHONY: check lint fmt type test docs verify-s0
 
 # Run everything CI would run. Stops at the first failure.
 check: lint type test
@@ -17,3 +17,17 @@ type:
 
 test:
 	uv run pytest
+
+# Regenerate docs/WIRE_PROTOCOL.md after changing anything in src/hare_code/protocol.
+docs:
+	uv run python scripts/gen_protocol_doc.py
+
+# S0 acceptance gate. --frozen everywhere: install exactly what uv.lock pins, never rewrite it.
+verify-s0:
+	uv sync --frozen
+	uv run --frozen ruff check .
+	uv run --frozen ruff format --check .
+	uv run --frozen mypy
+	uv run --frozen pytest tests/unit
+	uv run --frozen pytest tests/integration
+	uv run --frozen python scripts/gen_protocol_doc.py --check

@@ -10,7 +10,7 @@ what goes inside `params` and `result` for each method.
     command = PingCommand.model_validate(request.params)  # ValidationError -> INVALID_PARAMS
 """
 
-from typing import ClassVar
+from typing import ClassVar, Final
 
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
@@ -26,3 +26,10 @@ class PingCommand(_Payload):
 class PongResult(_Payload):
     server_version: str
     uptime_ms: NonNegativeInt
+
+
+# method -> (params model, result model). WIRE_PROTOCOL.md is generated from this, and a
+# unit test fails if hare-core registers a method that is missing here.
+METHODS: Final[dict[str, tuple[type[BaseModel], type[BaseModel]]]] = {
+    PingCommand.METHOD: (PingCommand, PongResult),
+}
