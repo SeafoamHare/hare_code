@@ -1,0 +1,85 @@
+"""TerminalRenderer: agent events as plain lines of text.
+
+The same renderer serves the live display and the replay of a session file, so it reads
+only what is in the Record and prints nothing that changes between the two (no clock).
+
+    > How many lines in README?
+    I'll read it.
+      -> read_file path=README.md
+      ok read_file  12ms
+    README has 3 lines.
+
+    > Read missing.md
+      -> read_file path=missing.md
+      error read_file  0ms  file not found: missing.md
+
+llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
+uses it for a "thinking" indicator instead.
+"""
+
+from typing import TextIO
+
+from hare_code.agent.events import (
+    LLMReplied,
+    LLMRequested,
+    Record,
+    ToolFinished,
+    ToolStarted,
+    TurnCancelled,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
+from hare_code.agent.messages import ToolUseBlock
+
+MAX_SUMMARY_CHARS = 100
+
+
+class TerminalRenderer:
+    """An EventBus handler that prints each event to `out`."""
+
+    def __init__(self, out: TextIO) -> None:
+        self._out = out
+
+    def __call__(self, record: Record) -> None:
+        match record.event:
+            case TurnStarted(text=text):
+                self._line(f"> {text}")
+            case LLMRequested():
+                pass
+            case LLMReplied(message=message):
+                if message.text:
+                    self._line(message.text)
+            case ToolStarted(call=call):
+                self._line(f"  -> {_describe(call)}")
+            case ToolFinished(name=name, result=result, duration_ms=ms):
+                if result.is_error:
+                    self._line(f"  error {name}  {ms}ms  {_shorten(result.content)}")
+                else:
+                    self._line(f"  ok {name}  {ms}ms")
+            case TurnFinished():
+                self._line("")
+            case TurnFailed(error=error):
+                self._line(f"! turn failed: {error}")
+                self._line("")
+            case TurnCancelled():
+                self._line("! cancelled")
+                self._line("")
+
+    def _line(self, text: str) -> None:
+        print(text, file=self._out, flush=True)
+
+
+def _describe(call: ToolUseBlock) -> str:
+    """`read_file path=README.md limit=3`: the name and its arguments, cut to one line."""
+    args = " ".join(f"{key}={value}" for key, value in call.input.items())
+    return _shorten(f"{call.name} {args}".rstrip())
+
+
+def _shorten(text: str) -> str:
+    """The first line, at most MAX_SUMMARY_CHARS; "..." marks anything left out."""
+    lines = text.splitlines()
+    first = lines[0] if lines else ""
+    if len(first) > MAX_SUMMARY_CHARS or len(lines) > 1:
+        return f"{first[:MAX_SUMMARY_CHARS]}..."
+    return first

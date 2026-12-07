@@ -1,0 +1,195 @@
+"""Agent events: what happened during a turn, for whoever is watching.
+
+The loop calls `events.emit(event)` and knows nothing else. Observers (the terminal, the
+session file, in S2 one forwarder per TUI connection) subscribe to an EventBus, so adding
+one never touches the loop.
+
+    bus = EventBus()
+    bus.subscribe(TerminalRenderer(sys.stdout))
+    bus.subscribe(recorder)
+    await run_turn(history, text, llm=llm, tools=tools, system=SYSTEM, events=bus)
+
+Events are not the history. The history is what the model sees next; events say what
+happened, when, and how long it took (tool.started, duration_ms, turn.cancelled). The
+loop changes the history first and emits after, so an observer that gets llm.replied can
+rely on the message already being in the history. tool.finished is the exception: see
+ToolFinished.
+
+These are internal events, free to change. hare_code.protocol.events is the wire format;
+in S2, core translates one into the other.
+"""
+
+import logging
+from collections.abc import Callable
+from datetime import datetime
+from typing import Annotated, Literal, Protocol
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
+
+from hare_code.agent.llm import StopReason
+from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock
+
+log = logging.getLogger(__name__)
+
+
+class _Event(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    turn: PositiveInt  # 1 for the first turn of a session
+
+
+class TurnStarted(_Event):
+    """The user's text is in the history."""
+
+    type: Literal["turn.started"] = "turn.started"
+    text: str
+
+
+class LLMRequested(_Event):
+    """About to call the LLM; `step` counts calls within the turn, from 1."""
+
+    type: Literal["llm.requested"] = "llm.requested"
+    step: PositiveInt
+
+
+class LLMReplied(_Event):
+    """The reply is in the history."""
+
+    type: Literal["llm.replied"] = "llm.replied"
+    step: PositiveInt
+    message: Message
+    stop_reason: StopReason
+
+
+class ToolStarted(_Event):
+    type: Literal["tool.started"] = "tool.started"
+    call: ToolUseBlock
+
+
+class ToolFinished(_Event):
+    """Pairs with the ToolStarted whose call.id is result.tool_use_id. Every started tool
+    finishes, even when cancelled midway; tools that never started emit neither.
+
+    Emitted as soon as the tool returns, so the display does not wait for the slowest
+    tool of the step. The result is not in the history yet: all of a step's results join
+    it together, as one user message, after the step's last tool.finished.
+    """
+
+    type: Literal["tool.finished"] = "tool.finished"
+    name: str
+    result: ToolResultBlock
+    duration_ms: NonNegativeInt
+
+
+class TurnFinished(_Event):
+    """The LLM gave a final answer (the last llm.replied) after `steps` calls."""
+
+    type: Literal["turn.finished"] = "turn.finished"
+    steps: PositiveInt
+
+
+class TurnFailed(_Event):
+    """The step limit or an error ended the turn; run_turn raises right after."""
+
+    type: Literal["turn.failed"] = "turn.failed"
+    error: str
+
+
+class TurnCancelled(_Event):
+    type: Literal["turn.cancelled"] = "turn.cancelled"
+
+
+type AgentEvent = Annotated[
+    TurnStarted
+    | LLMRequested
+    | LLMReplied
+    | ToolStarted
+    | ToolFinished
+    | TurnFinished
+    | TurnFailed
+    | TurnCancelled,
+    Field(discriminator="type"),
+]
+
+
+class Record(BaseModel):
+    """An event as observers get it: numbered and timestamped by the bus."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    seq: PositiveInt  # 1, 2, 3, ... per bus; a gap means something was lost
+    at: AwareDatetime
+    event: AgentEvent
+
+
+class EventSink(Protocol):
+    """What the loop emits to.
+
+    emit is synchronous on purpose: the loop never waits for an observer, and it can emit
+    from `except CancelledError`, where awaiting would be cut short. It must not raise.
+    """
+
+    def emit(self, event: AgentEvent) -> None: ...
+
+
+type Handler = Callable[[Record], None]
+"""Must be quick and must not block. One that is slow (a network client) puts the record
+on its own queue and does the slow part in its own task."""
+
+
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
+class EventBus:
+    """Fans each event out to every subscriber, in the order they subscribed.
+
+    A subscriber that raises is logged and skipped: a broken display must never break
+    the agent.
+    """
+
+    def __init__(self, clock: Callable[[], datetime] = _now) -> None:
+        # Checked here, not in emit: a naive time would make every emit raise.
+        if clock().tzinfo is None:
+            raise ValueError("clock must return timezone-aware datetimes")
+        self._clock = clock
+        self._handlers: list[Handler] = []
+        self._seq = 0
+
+    def subscribe(self, handler: Handler) -> Callable[[], None]:
+        """Returns a function that unsubscribes; calling it twice is harmless."""
+        self._handlers.append(handler)
+
+        def unsubscribe() -> None:
+            if handler in self._handlers:
+                self._handlers.remove(handler)
+
+        return unsubscribe
+
+    def emit(self, event: AgentEvent) -> None:
+        self._seq += 1
+        record = Record(seq=self._seq, at=self._clock(), event=event)
+        for handler in tuple(self._handlers):  # a copy: handlers may unsubscribe meanwhile
+            try:
+                handler(record)
+            except Exception:
+                log.exception("event handler failed", extra={"event": event.type, "seq": self._seq})
+
+
+class _NullSink:
+    def emit(self, event: AgentEvent) -> None:
+        pass
+
+
+NULL_SINK: EventSink = _NullSink()
+"""The default: emit and forget, for callers that watch nothing."""
+
+
+class RecordingSink:
+    """Keeps every event in a list, for tests."""
+
+    def __init__(self) -> None:
+        self.events: list[AgentEvent] = []
+
+    def emit(self, event: AgentEvent) -> None:
+        self.events.append(event)

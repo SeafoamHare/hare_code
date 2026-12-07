@@ -12,8 +12,31 @@ history is left valid to send, so the next turn can go on from it:
   reads INTERRUPTED, the ones after it NOT_STARTED.
 - If the previous turn stopped on a user message, the new text joins that message instead
   of starting a second user message in a row.
+
+Progress goes to `events` (see hare_code.agent.events); the loop never prints or writes.
+A turn emits, in order:
+
+    turn.started
+    llm.requested, llm.replied                     once per step
+    tool.started, tool.finished                    per tool, after an llm.replied with tool_use
+    turn.finished | turn.failed | turn.cancelled   exactly one, last
 """
 
+import asyncio
+import time
+
+from hare_code.agent.events import (
+    NULL_SINK,
+    EventSink,
+    LLMReplied,
+    LLMRequested,
+    ToolFinished,
+    ToolStarted,
+    TurnCancelled,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
 from hare_code.agent.llm import LLM
 from hare_code.agent.messages import (
     Message,
@@ -42,20 +65,37 @@ async def run_turn(
     tools: ToolRegistry,
     system: str,
     max_steps: int = DEFAULT_MAX_STEPS,
+    events: EventSink = NULL_SINK,
 ) -> Message:
     """Run one turn and return the final assistant message (also the last entry of history)."""
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
     _add_user_text(history, user_text)
-    for _ in range(max_steps):
-        # A tuple: no LLM implementation can change or keep a live reference to our list.
-        reply = await llm.complete(system=system, messages=tuple(history), tools=tools.specs())
-        history.append(reply.message)
-        calls = reply.message.tool_uses
-        if not calls:
-            return reply.message
-        await _answer(history, calls, tools)
-    raise MaxStepsExceededError(f"no final answer after {max_steps} LLM calls")
+    turn = _turn_number(history)
+    events.emit(TurnStarted(turn=turn, text=user_text))
+    try:
+        for step in range(1, max_steps + 1):
+            events.emit(LLMRequested(turn=turn, step=step))
+            # A tuple: no LLM implementation can change or keep a live reference to our list.
+            reply = await llm.complete(system=system, messages=tuple(history), tools=tools.specs())
+            history.append(reply.message)
+            events.emit(
+                LLMReplied(
+                    turn=turn, step=step, message=reply.message, stop_reason=reply.stop_reason
+                )
+            )
+            calls = reply.message.tool_uses
+            if not calls:
+                events.emit(TurnFinished(turn=turn, steps=step))
+                return reply.message
+            await _answer(history, calls, tools, events, turn)
+        raise MaxStepsExceededError(f"no final answer after {max_steps} LLM calls")
+    except asyncio.CancelledError:
+        events.emit(TurnCancelled(turn=turn))
+        raise
+    except Exception as exc:
+        events.emit(TurnFailed(turn=turn, error=f"{type(exc).__name__}: {exc}"))
+        raise
 
 
 def _add_user_text(history: list[Message], text: str) -> None:
@@ -66,17 +106,37 @@ def _add_user_text(history: list[Message], text: str) -> None:
         history.append(user(block))
 
 
+def _turn_number(history: list[Message]) -> int:
+    """Each turn adds exactly one text block to a user message, and tool results are never
+    text, so counting those blocks numbers the turns without keeping any other state."""
+    return sum(
+        isinstance(block, TextBlock)
+        for message in history
+        if message.role == "user"
+        for block in message.content
+    )
+
+
 async def _answer(
-    history: list[Message], calls: tuple[ToolUseBlock, ...], tools: ToolRegistry
+    history: list[Message],
+    calls: tuple[ToolUseBlock, ...],
+    tools: ToolRegistry,
+    events: EventSink,
+    turn: int,
 ) -> None:
     """Run the calls in order and append one user message with every result."""
     results: list[ToolResultBlock] = []
+    started = 0.0
     try:
         for call in calls:
-            results.append(await tools.run(call))
+            events.emit(ToolStarted(turn=turn, call=call))
+            started = time.monotonic()
+            result = await tools.run(call)
+            results.append(result)
+            events.emit(_finished(turn, call, result, started))
     finally:
         # tools.run raises only when cancelled, so the first call without a result is the
-        # one that was running; the ones after it never started.
+        # one that was running (it emitted tool.started); the ones after it never started.
         unanswered = calls[len(results) :]
         results += [
             ToolResultBlock(
@@ -85,3 +145,13 @@ async def _answer(
             for i, call in enumerate(unanswered)
         ]
         history.append(user(*results))
+        if unanswered:
+            interrupted = results[len(calls) - len(unanswered)]
+            events.emit(_finished(turn, unanswered[0], interrupted, started))
+
+
+def _finished(
+    turn: int, call: ToolUseBlock, result: ToolResultBlock, started: float
+) -> ToolFinished:
+    duration_ms = max(0, int((time.monotonic() - started) * 1000))
+    return ToolFinished(turn=turn, name=call.name, result=result, duration_ms=duration_ms)

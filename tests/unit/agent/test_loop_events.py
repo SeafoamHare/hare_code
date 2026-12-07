@@ -1,0 +1,276 @@
+"""The exact events run_turn emits, however the turn ends."""
+
+import asyncio
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+from pydantic import BaseModel
+
+from hare_code.agent.events import (
+    AgentEvent,
+    EventBus,
+    LLMReplied,
+    LLMRequested,
+    Record,
+    RecordingSink,
+    ToolFinished,
+    ToolStarted,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
+from hare_code.agent.llm import LLMReply, ScriptedLLM, ScriptExhaustedError
+from hare_code.agent.loop import INTERRUPTED, MaxStepsExceededError, run_turn
+from hare_code.agent.messages import (
+    Message,
+    ToolResultBlock,
+    ToolUseBlock,
+    assistant,
+)
+from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
+
+SYSTEM = "You are hare."
+README = "     1\ta\n     2\tb\n     3\tc"
+
+
+def read(tool_use_id: str, path: str) -> ToolUseBlock:
+    return ToolUseBlock(id=tool_use_id, name="read_file", input={"path": path})
+
+
+def untimed(events: Sequence[AgentEvent]) -> list[AgentEvent]:
+    """duration_ms depends on the machine; set it to 0 to compare events exactly."""
+    return [
+        event.model_copy(update={"duration_ms": 0}) if isinstance(event, ToolFinished) else event
+        for event in events
+    ]
+
+
+def kinds(sink: RecordingSink) -> list[str]:
+    return [event.type for event in sink.events]
+
+
+@pytest.fixture
+def tools(tmp_path: Path) -> ToolRegistry:
+    (tmp_path / "README.md").write_text("a\nb\nc\n")
+    return ToolRegistry(default_tools(), ToolContext(tmp_path))
+
+
+async def test_answer_without_tools(tools: ToolRegistry) -> None:
+    sink = RecordingSink()
+    await run_turn(
+        [], "hi", llm=ScriptedLLM([assistant("hello")]), tools=tools, system=SYSTEM, events=sink
+    )
+    assert sink.events == [
+        TurnStarted(turn=1, text="hi"),
+        LLMRequested(turn=1, step=1),
+        LLMReplied(turn=1, step=1, message=assistant("hello"), stop_reason="end_turn"),
+        TurnFinished(turn=1, steps=1),
+    ]
+
+
+async def test_tool_round(tools: ToolRegistry) -> None:
+    ask = assistant("Reading", read("t1", "README.md"))
+    llm = ScriptedLLM([ask, assistant("3 lines")])
+    sink = RecordingSink()
+
+    await run_turn([], "README?", llm=llm, tools=tools, system=SYSTEM, events=sink)
+
+    assert untimed(sink.events) == [
+        TurnStarted(turn=1, text="README?"),
+        LLMRequested(turn=1, step=1),
+        LLMReplied(turn=1, step=1, message=ask, stop_reason="tool_use"),
+        ToolStarted(turn=1, call=read("t1", "README.md")),
+        ToolFinished(
+            turn=1,
+            name="read_file",
+            result=ToolResultBlock(tool_use_id="t1", content=README),
+            duration_ms=0,
+        ),
+        LLMRequested(turn=1, step=2),
+        LLMReplied(turn=1, step=2, message=assistant("3 lines"), stop_reason="end_turn"),
+        TurnFinished(turn=1, steps=2),
+    ]
+
+
+async def test_tool_error_is_a_finished_tool_not_a_failed_turn(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant(read("t1", "missing.md")), assistant("No such file")])
+    sink = RecordingSink()
+
+    await run_turn([], "read it", llm=llm, tools=tools, system=SYSTEM, events=sink)
+
+    (finished,) = [e for e in sink.events if isinstance(e, ToolFinished)]
+    assert finished.result.is_error
+    assert finished.result.content == "file not found: missing.md"
+    assert sink.events[-1] == TurnFinished(turn=1, steps=2)
+
+
+async def test_turns_are_numbered(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant("one"), assistant("two")])
+    history: list[Message] = []
+    sink = RecordingSink()
+
+    await run_turn(history, "first", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn(history, "second", llm=llm, tools=tools, system=SYSTEM, events=sink)
+
+    assert [e.turn for e in sink.events] == [1] * 4 + [2] * 4
+
+
+async def test_step_limit_fails_the_turn_and_the_next_turn_is_numbered_on(
+    tools: ToolRegistry,
+) -> None:
+    llm = ScriptedLLM([assistant(read("t1", "README.md")), assistant("done")])
+    history: list[Message] = []
+    sink = RecordingSink()
+
+    with pytest.raises(MaxStepsExceededError):
+        await run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM, events=sink, max_steps=1)
+    assert sink.events[-1] == TurnFailed(
+        turn=1, error="MaxStepsExceededError: no final answer after 1 LLM calls"
+    )
+    assert "turn.finished" not in kinds(sink)
+
+    # the next turn's text joins the leftover user message; it is still turn 2
+    await run_turn(history, "stop", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    assert sink.events[-1:] == [TurnFinished(turn=2, steps=1)]
+
+
+async def test_llm_error_fails_the_turn(tools: ToolRegistry) -> None:
+    sink = RecordingSink()
+    with pytest.raises(ScriptExhaustedError):
+        await run_turn([], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, events=sink)
+    assert kinds(sink) == ["turn.started", "llm.requested", "turn.failed"]
+
+
+async def test_bad_max_steps_emits_nothing(tools: ToolRegistry) -> None:
+    sink = RecordingSink()
+    with pytest.raises(ValueError, match="max_steps"):
+        await run_turn(
+            [], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, events=sink, max_steps=0
+        )
+    assert sink.events == []
+
+
+async def test_cancel_mid_tool(tmp_path: Path) -> None:
+    started = asyncio.Event()
+
+    class NoInput(BaseModel):
+        pass
+
+    async def hang(_: NoInput, __: ToolContext) -> str:
+        started.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    async def quick(_: NoInput, __: ToolContext) -> str:
+        return "fast"
+
+    tools = ToolRegistry(
+        [Tool("quick", "quick", NoInput, quick), Tool("hang", "hang", NoInput, hang)],
+        ToolContext(tmp_path),
+    )
+    calls = [
+        ToolUseBlock(id="t1", name="quick", input={}),
+        ToolUseBlock(id="t2", name="hang", input={}),
+        ToolUseBlock(id="t3", name="quick", input={}),
+    ]
+    sink = RecordingSink()
+    task = asyncio.create_task(
+        run_turn(
+            [], "go", llm=ScriptedLLM([assistant(*calls)]), tools=tools, system=SYSTEM, events=sink
+        )
+    )
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert kinds(sink) == [
+        "turn.started",
+        "llm.requested",
+        "llm.replied",
+        "tool.started",
+        "tool.finished",
+        "tool.started",
+        "tool.finished",
+        "turn.cancelled",
+    ]
+    interrupted = sink.events[6]
+    assert isinstance(interrupted, ToolFinished)
+    assert interrupted.name == "hang"
+    assert interrupted.result == ToolResultBlock(
+        tool_use_id="t2", content=INTERRUPTED, is_error=True
+    )
+    # t3 never started, so it has no events (its NOT_STARTED result is only in the history)
+    assert all(e.call.id != "t3" for e in sink.events if isinstance(e, ToolStarted))
+
+
+async def test_cancel_while_waiting_for_the_llm(tools: ToolRegistry) -> None:
+    waiting = asyncio.Event()
+
+    class HangingLLM:
+        async def complete(
+            self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+        ) -> LLMReply:
+            waiting.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    sink = RecordingSink()
+    task = asyncio.create_task(
+        run_turn([], "hi", llm=HangingLLM(), tools=tools, system=SYSTEM, events=sink)
+    )
+    await waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert kinds(sink) == ["turn.started", "llm.requested", "turn.cancelled"]
+
+
+async def test_what_the_history_holds_when_each_event_arrives(tools: ToolRegistry) -> None:
+    history: list[Message] = []
+    seen: list[tuple[str, bool]] = []
+
+    class Checker:
+        def emit(self, event: AgentEvent) -> None:
+            if isinstance(event, LLMReplied):
+                seen.append(("reply in history", history[-1] == event.message))
+            if isinstance(event, ToolFinished):
+                seen.append(("result in history", event.result in history[-1].tool_results))
+            if isinstance(event, LLMRequested) and event.step > 1:
+                seen.append(("results in history", len(history[-1].tool_results) == 2))
+
+    llm = ScriptedLLM(
+        [
+            assistant(read("t1", "README.md"), read("t2", "README.md")),
+            assistant("3 lines"),
+        ]
+    )
+    await run_turn(history, "README?", llm=llm, tools=tools, system=SYSTEM, events=Checker())
+
+    assert seen == [
+        ("reply in history", True),
+        ("result in history", False),  # emitted at once; the step's results join together
+        ("result in history", False),
+        ("results in history", True),  # in by the next LLM call
+        ("reply in history", True),
+    ]
+
+
+async def test_a_broken_observer_does_not_break_the_turn(tools: ToolRegistry) -> None:
+    bus = EventBus()
+    got: list[Record] = []
+
+    def broken(_: Record) -> None:
+        raise RuntimeError("display bug")
+
+    bus.subscribe(broken)
+    bus.subscribe(got.append)
+
+    final = await run_turn(
+        [], "hi", llm=ScriptedLLM([assistant("hello")]), tools=tools, system=SYSTEM, events=bus
+    )
+
+    assert final == assistant("hello")
+    assert [r.seq for r in got] == [1, 2, 3, 4]
