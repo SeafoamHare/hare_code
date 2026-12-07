@@ -7,7 +7,8 @@ sees what went wrong and can try again:
 2. validate the input                  invalid input for read_file: offset: Input should be ...
 3. run it under the tool's timeout     read_file timed out after 30s
 4. ToolError                           its message, verbatim
-5. any other exception                 internal error in read_file: TypeError (traceback to the log)
+5. any other exception                 internal error in read_file: TypeError. NO_RETRY_HINT
+                                       (the traceback goes to the log, not to the model)
 6. cap the output at max_result_chars  ...[output truncated: 1234 more characters not shown]
 
 Step 6 is a last line of defence; tools should page their own output (read_file does).
@@ -27,6 +28,7 @@ from hare_code.agent.tools.base import Tool, ToolContext, ToolError, ToolSpec
 log = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 50_000
+NO_RETRY_HINT = "This is a bug in the tool, not in your input; retrying will not help."
 
 
 class ToolRegistry:
@@ -97,8 +99,9 @@ def _error(call: ToolUseBlock, message: str) -> ToolResultBlock:
 
 def _crashed(call: ToolUseBlock, tool: Tool[Any], exc: Exception) -> ToolResultBlock:
     # A bug, not something the model can fix: details go to the log, not to the model.
+    # The hint keeps the model from repeating the same call until the step limit.
     log.error("tool crashed", extra={"tool": tool.name, "id": call.id}, exc_info=exc)
-    return _error(call, f"internal error in {tool.name}: {type(exc).__name__}")
+    return _error(call, f"internal error in {tool.name}: {type(exc).__name__}. {NO_RETRY_HINT}")
 
 
 def _describe(exc: ValidationError) -> str:

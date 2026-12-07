@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
 from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
+from hare_code.agent.tools.registry import NO_RETRY_HINT
 
 
 class EchoInput(BaseModel):
@@ -141,7 +142,7 @@ async def test_timeout(registry: ToolRegistry) -> None:
 
 async def test_a_tool_raising_timeout_itself_is_a_crash(registry: ToolRegistry) -> None:
     assert await registry.run(call("own_timeout")) == error(
-        "internal error in own_timeout: TimeoutError"
+        f"internal error in own_timeout: TimeoutError. {NO_RETRY_HINT}"
     )
 
 
@@ -150,7 +151,7 @@ async def test_a_tool_raising_timeout_itself_is_a_crash(registry: ToolRegistry) 
 
 async def test_tool_error_message_goes_through_verbatim(registry: ToolRegistry) -> None:
     got = await registry.run(call("refuse"))
-    assert got == error("cannot echo 'hi': try something else")
+    assert got == error("cannot echo 'hi': try something else")  # no NO_RETRY_HINT: fixable
 
 
 async def test_crash_hides_details_from_the_model_and_logs_them(
@@ -159,7 +160,7 @@ async def test_crash_hides_details_from_the_model_and_logs_them(
     with caplog.at_level(logging.ERROR, logger="hare_code.agent.tools.registry"):
         got = await registry.run(call("crash"))
 
-    assert got == error("internal error in crash: KeyError")
+    assert got == error(f"internal error in crash: KeyError. {NO_RETRY_HINT}")
     (record,) = caplog.records
     assert record.getMessage() == "tool crashed"
     assert record.exc_info is not None

@@ -8,7 +8,8 @@ The caller owns `history` and passes the same list to every turn; run_turn appen
 However the turn ends (a final answer, the step limit, an LLM error, cancellation), the
 history is left valid to send, so the next turn can go on from it:
 
-- Every tool_use gets a tool_result, even when cancelled midway (the rest read CANCELLED).
+- Every tool_use gets a tool_result, even when cancelled midway: the tool that was running
+  reads INTERRUPTED, the ones after it NOT_STARTED.
 - If the previous turn stopped on a user message, the new text joins that message instead
   of starting a second user message in a row.
 """
@@ -24,7 +25,9 @@ from hare_code.agent.messages import (
 from hare_code.agent.tools import ToolRegistry
 
 DEFAULT_MAX_STEPS = 20
-CANCELLED = "cancelled before this tool ran"
+# Kept apart: a tool stopped midway may have changed something (a half-written file).
+INTERRUPTED = "cancelled while running; it may have partly completed"
+NOT_STARTED = "cancelled before this tool ran"
 
 
 class MaxStepsExceededError(RuntimeError):
@@ -72,8 +75,13 @@ async def _answer(
         for call in calls:
             results.append(await tools.run(call))
     finally:
+        # tools.run raises only when cancelled, so the first call without a result is the
+        # one that was running; the ones after it never started.
+        unanswered = calls[len(results) :]
         results += [
-            ToolResultBlock(tool_use_id=call.id, content=CANCELLED, is_error=True)
-            for call in calls[len(results) :]
+            ToolResultBlock(
+                tool_use_id=call.id, content=INTERRUPTED if i == 0 else NOT_STARTED, is_error=True
+            )
+            for i, call in enumerate(unanswered)
         ]
         history.append(user(*results))

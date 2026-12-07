@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from hare_code.agent.llm import ScriptedLLM
-from hare_code.agent.loop import CANCELLED, MaxStepsExceededError, run_turn
+from hare_code.agent.loop import INTERRUPTED, NOT_STARTED, MaxStepsExceededError, run_turn
 from hare_code.agent.messages import (
     Message,
     ToolResultBlock,
@@ -162,8 +162,8 @@ async def test_cancel_mid_tool_answers_every_tool_use(tmp_path: Path) -> None:
     validate_history(history)
     assert history[-1] == user(
         ok("t1", "fast"),
-        ToolResultBlock(tool_use_id="t2", content=CANCELLED, is_error=True),
-        ToolResultBlock(tool_use_id="t3", content=CANCELLED, is_error=True),
+        ToolResultBlock(tool_use_id="t2", content=INTERRUPTED, is_error=True),  # was running
+        ToolResultBlock(tool_use_id="t3", content=NOT_STARTED, is_error=True),
     )
 
 
