@@ -8,7 +8,7 @@ client（`hare`）與 agent（`hare-core`）之間的契約。每個段落的 JS
 ## 傳輸
 
 - TCP，預設 `127.0.0.1:7437`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。
-- 一則訊息 = 一行單行 JSON，以 `\n` 結尾；空白行忽略；單行上限 64 KiB，超過就斷線。
+- 一則訊息 = 一行單行 JSON，以 `\n` 結尾；空白行忽略；單行上限 64 KiB（含換行，`MAX_LINE_BYTES`），超過就斷線。
 - 同一條連線上的請求依序處理，回應順序與請求相同。
 - 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)。
 
@@ -24,7 +24,7 @@ A call that expects exactly one response carrying the same `id`.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
-| `jsonrpc` | `"2.0"` | 否 | `"2.0"` |  |
+| `jsonrpc` | `"2.0"` | 是 |  |  |
 | `id` | `string` \| `integer` | 是 |  |  |
 | `method` | `string` | 是 |  |  |
 | `params` | object[string → 任意 JSON] \| array[任意 JSON] | 否 |  |  |
@@ -51,7 +51,6 @@ A call that expects exactly one response carrying the same `id`.
   "properties": {
     "jsonrpc": {
       "const": "2.0",
-      "default": "2.0",
       "title": "Jsonrpc",
       "type": "string"
     },
@@ -81,6 +80,7 @@ A call that expects exactly one response carrying the same `id`.
     }
   },
   "required": [
+    "jsonrpc",
     "id",
     "method"
   ],
@@ -100,7 +100,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
-| `jsonrpc` | `"2.0"` | 否 | `"2.0"` |  |
+| `jsonrpc` | `"2.0"` | 是 |  |  |
 | `method` | `string` | 是 |  |  |
 | `params` | object[string → 任意 JSON] \| array[任意 JSON] | 否 |  |  |
 
@@ -116,7 +116,6 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
   "properties": {
     "jsonrpc": {
       "const": "2.0",
-      "default": "2.0",
       "title": "Jsonrpc",
       "type": "string"
     },
@@ -143,6 +142,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
     }
   },
   "required": [
+    "jsonrpc",
     "method"
   ],
   "title": "JsonRpcNotification",
@@ -156,7 +156,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
-| `jsonrpc` | `"2.0"` | 否 | `"2.0"` |  |
+| `jsonrpc` | `"2.0"` | 是 |  |  |
 | `id` | `string` \| `integer` | 是 |  |  |
 | `result` | 任意 JSON | 是 |  |  |
 
@@ -181,7 +181,6 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
   "properties": {
     "jsonrpc": {
       "const": "2.0",
-      "default": "2.0",
       "title": "Jsonrpc",
       "type": "string"
     },
@@ -193,6 +192,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
     }
   },
   "required": [
+    "jsonrpc",
     "id",
     "result"
   ],
@@ -207,7 +207,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
-| `jsonrpc` | `"2.0"` | 否 | `"2.0"` |  |
+| `jsonrpc` | `"2.0"` | 是 |  |  |
 | `id` | `string` \| `integer` \| `null` | 是 |  |  |
 | `error` | `ErrorObject` | 是 |  |  |
 
@@ -255,7 +255,6 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
   "properties": {
     "jsonrpc": {
       "const": "2.0",
-      "default": "2.0",
       "title": "Jsonrpc",
       "type": "string"
     },
@@ -274,6 +273,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
     }
   },
   "required": [
+    "jsonrpc",
     "id",
     "error"
   ],

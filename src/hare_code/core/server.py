@@ -14,7 +14,7 @@ import contextlib
 import logging
 
 from hare_code.core.dispatch import Dispatcher
-from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
+from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +34,9 @@ class SocketServer:
 
     async def start(self) -> None:
         """Bind and start accepting. Raises OSError (e.g. EADDRINUSE) if the address is taken."""
-        self._server = await asyncio.start_server(self._handle_connection, self._host, self._port)
+        self._server = await asyncio.start_server(
+            self._handle_connection, self._host, self._port, limit=MAX_LINE_BYTES
+        )
 
     @property
     def port(self) -> int:

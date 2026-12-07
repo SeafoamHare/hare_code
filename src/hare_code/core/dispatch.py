@@ -108,7 +108,7 @@ class Dispatcher:
             result = await self._call(request.method, request.params)
         except RpcError as exc:
             return make_error(request.id, exc.code, exc.message, exc.data)
-        return JsonRpcSuccess(id=request.id, result=result)
+        return JsonRpcSuccess(jsonrpc="2.0", id=request.id, result=result)
 
     async def _notify(self, notification: JsonRpcNotification) -> None:
         """Run a notification. JSON-RPC 2.0 forbids any reply, so a failure only reaches the log."""

@@ -22,6 +22,7 @@ from typing import Self
 from pydantic import BaseModel, ValidationError
 
 from hare_code.protocol.envelope import ErrorObject, JsonRpcError, JsonRpcRequest, parse_response
+from hare_code.protocol.transport import MAX_LINE_BYTES
 
 
 class ClientError(Exception):
@@ -71,7 +72,7 @@ class RpcClient:
     async def connect(cls, host: str, port: int, timeout: float = 5.0) -> Self:
         try:
             async with asyncio.timeout(timeout):
-                reader, writer = await asyncio.open_connection(host, port)
+                reader, writer = await asyncio.open_connection(host, port, limit=MAX_LINE_BYTES)
         except TimeoutError as exc:
             raise AgentTimeout(f"connecting to {host}:{port} timed out") from exc
         except OSError as exc:
@@ -90,7 +91,7 @@ class RpcClient:
                 )
             request_id = next(self._ids)
             request = JsonRpcRequest(
-                id=request_id, method=method, params=params.model_dump(mode="json")
+                jsonrpc="2.0", id=request_id, method=method, params=params.model_dump(mode="json")
             )
             try:
                 async with asyncio.timeout(timeout):

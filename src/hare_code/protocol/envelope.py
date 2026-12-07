@@ -30,7 +30,9 @@ INTERNAL_ERROR: Final = -32603
 class _Message(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    jsonrpc: Literal["2.0"] = "2.0"
+    # Required, no default: the spec says every message MUST carry it. A default would let
+    # a message that omits it through, and mark it optional in WIRE_PROTOCOL.md.
+    jsonrpc: Literal["2.0"]
 
 
 class JsonRpcRequest(_Message):
@@ -80,7 +82,11 @@ def make_error(
     message: str,
     data: JsonValue = None,
 ) -> JsonRpcError:
-    return JsonRpcError(id=request_id, error=ErrorObject(code=code, message=message, data=data))
+    return JsonRpcError(
+        jsonrpc="2.0",
+        id=request_id,
+        error=ErrorObject(code=code, message=message, data=data),
+    )
 
 
 def parse_response(raw: str | bytes) -> JsonRpcResponse:

@@ -16,7 +16,7 @@ from hare_code.protocol.envelope import (
 
 
 def test_request_wire_format() -> None:
-    req = JsonRpcRequest(id=1, method="core.ping")
+    req = JsonRpcRequest(jsonrpc="2.0", id=1, method="core.ping")
     assert json.loads(req.model_dump_json()) == {
         "jsonrpc": "2.0",
         "id": 1,
@@ -27,8 +27,23 @@ def test_request_wire_format() -> None:
 
 def test_request_id_keeps_its_type() -> None:
     # "1" and 1 are different ids; the response must echo back exactly what was sent.
-    assert JsonRpcRequest.model_validate_json('{"id": "1", "method": "x"}').id == "1"
-    assert JsonRpcRequest.model_validate_json('{"id": 1, "method": "x"}').id == 1
+    assert (
+        JsonRpcRequest.model_validate_json('{"jsonrpc": "2.0", "id": "1", "method": "x"}').id == "1"
+    )
+    assert JsonRpcRequest.model_validate_json('{"jsonrpc": "2.0", "id": 1, "method": "x"}').id == 1
+
+
+def test_request_requires_jsonrpc() -> None:
+    # The spec says every message MUST carry "jsonrpc": "2.0"; leaving it out is not a
+    # shorthand for it.
+    with pytest.raises(ValidationError) as missing:
+        JsonRpcRequest.model_validate_json('{"id": 1, "method": "x"}')
+    assert missing.value.errors()[0]["loc"] == ("jsonrpc",)
+
+
+def test_response_requires_jsonrpc() -> None:
+    with pytest.raises(ValidationError):
+        parse_response('{"id": 1, "result": "pong"}')
 
 
 def test_request_rejects_bool_id() -> None:
@@ -56,7 +71,7 @@ def test_invalid_json_is_distinguishable_from_invalid_request() -> None:
 
 def test_parse_response_returns_success() -> None:
     resp = parse_response('{"jsonrpc": "2.0", "id": 7, "result": "pong"}')
-    assert resp == JsonRpcSuccess(id=7, result="pong")
+    assert resp == JsonRpcSuccess(jsonrpc="2.0", id=7, result="pong")
 
 
 def test_parse_response_returns_error() -> None:
@@ -94,6 +109,6 @@ def test_success_response_may_not_have_null_id() -> None:
 
 
 def test_messages_are_immutable() -> None:
-    req = JsonRpcRequest(id=1, method="x")
+    req = JsonRpcRequest(jsonrpc="2.0", id=1, method="x")
     with pytest.raises(ValidationError):
         req.method = "y"

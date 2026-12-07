@@ -100,6 +100,10 @@ async def test_ping_echoes_string_id(dispatcher: Dispatcher) -> None:
             None,
             id="bool-id",
         ),
+        pytest.param('{"id": 8, "method": "core.ping"}', INVALID_REQUEST, 8, id="missing-version"),
+        # Without "jsonrpc" a message lacking `id` is not a well-formed notification, so it
+        # gets INVALID_REQUEST instead of the silence a notification would get.
+        pytest.param('{"method": "core.ping"}', INVALID_REQUEST, None, id="missing-version-and-id"),
         pytest.param('{"jsonrpc": "2.0", "id": 7}', INVALID_REQUEST, 7, id="missing-method"),
         pytest.param(
             '[{"jsonrpc": "2.0", "id": 1, "method": "core.ping"}]',

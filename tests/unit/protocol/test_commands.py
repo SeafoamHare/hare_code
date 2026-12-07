@@ -50,7 +50,9 @@ def test_pong_wire_format() -> None:
 
 def test_pong_round_trip_through_envelope() -> None:
     sent = PongResult(server_version="0.0.1", uptime_ms=1500)
-    line = JsonRpcSuccess(id=1, result=sent.model_dump(mode="json")).model_dump_json()
+    line = JsonRpcSuccess(
+        jsonrpc="2.0", id=1, result=sent.model_dump(mode="json")
+    ).model_dump_json()
 
     resp = parse_response(line)
 

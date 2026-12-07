@@ -27,7 +27,7 @@ from hare_code.protocol.envelope import (
     JsonRpcSuccess,
 )
 from hare_code.protocol.events import Event, event_adapter
-from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
+from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_PATH = ROOT / "docs" / "WIRE_PROTOCOL.md"
@@ -89,7 +89,8 @@ def render() -> str:
         "## 傳輸",
         "",
         f"- TCP，預設 `{DEFAULT_HOST}:{DEFAULT_PORT}`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。",
-        "- 一則訊息 = 一行單行 JSON，以 `\\n` 結尾；空白行忽略；單行上限 64 KiB，超過就斷線。",
+        "- 一則訊息 = 一行單行 JSON，以 `\\n` 結尾；空白行忽略；"
+        f"單行上限 {_size(MAX_LINE_BYTES)}（含換行，`MAX_LINE_BYTES`），超過就斷線。",
         "- 同一條連線上的請求依序處理，回應順序與請求相同。",
         "- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)。",
         "",
@@ -140,6 +141,14 @@ def render() -> str:
     out += ["### `Event` 聯合的 JSON Schema", "", *_json_block(event_adapter.json_schema())]
 
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _size(n: int) -> str:
+    """A byte count as people read it: 65536 -> '64 KiB'."""
+    for unit, factor in (("MiB", 1024 * 1024), ("KiB", 1024)):
+        if n >= factor and n % factor == 0:
+            return f"{n // factor} {unit}"
+    return f"{n} bytes"
 
 
 def _event_models() -> list[type[BaseModel]]:
