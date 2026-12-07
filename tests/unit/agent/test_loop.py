@@ -1,0 +1,170 @@
+"""run_turn with a ScriptedLLM: the exact history it builds, and that it stays valid when a turn fails."""
+
+import asyncio
+
+import pytest
+from pydantic import JsonValue
+
+from hare_code.agent.llm import ScriptedLLM
+from hare_code.agent.loop import CANCELLED, MaxStepsExceededError, run_turn
+from hare_code.agent.messages import (
+    Message,
+    ToolResultBlock,
+    ToolUseBlock,
+    assistant,
+    user,
+    validate_history,
+)
+from hare_code.agent.tools import Tool, ToolRegistry, ToolSpec
+
+SYSTEM = "You are hare."
+FILES = {"README.md": "a\nb\nc\n", "docs/RUNBOOK.md": "x\ny\n"}
+
+
+async def read_file(args: dict[str, JsonValue]) -> str:
+    path = args["path"]
+    assert isinstance(path, str)
+    return FILES[path]  # KeyError for a missing file -> an is_error result
+
+
+def read(tool_use_id: str, path: str) -> ToolUseBlock:
+    return ToolUseBlock(id=tool_use_id, name="read_file", input={"path": path})
+
+
+def ok(tool_use_id: str, content: str) -> ToolResultBlock:
+    return ToolResultBlock(tool_use_id=tool_use_id, content=content)
+
+
+@pytest.fixture
+def tools() -> ToolRegistry:
+    spec = ToolSpec(name="read_file", description="Read a file", input_schema={"type": "object"})
+    return ToolRegistry([Tool(spec, read_file)])
+
+
+async def test_no_tools_is_one_call(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant("hello")])
+    history: list[Message] = []
+
+    final = await run_turn(history, "hi", llm=llm, tools=tools, system=SYSTEM)
+
+    assert final == assistant("hello")
+    assert history == [user("hi"), assistant("hello")]
+    assert llm.calls[0].system == SYSTEM
+    assert llm.calls[0].tools == tools.specs()
+
+
+async def test_tool_round_builds_the_designed_history(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant("Reading", read("t1", "README.md")), assistant("3 lines")])
+    history: list[Message] = []
+
+    await run_turn(history, "How many lines in README?", llm=llm, tools=tools, system=SYSTEM)
+
+    assert history == [
+        user("How many lines in README?"),
+        assistant("Reading", read("t1", "README.md")),
+        user(ok("t1", "a\nb\nc\n")),
+        assistant("3 lines"),
+    ]
+    # the second call saw the tool result as its last message
+    assert llm.calls[1].messages == tuple(history[:3])
+
+
+async def test_parallel_calls_share_one_result_message(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM(
+        [assistant(read("t1", "README.md"), read("t2", "docs/RUNBOOK.md")), assistant("3 and 2")]
+    )
+    history: list[Message] = []
+
+    await run_turn(history, "Both?", llm=llm, tools=tools, system=SYSTEM)
+
+    assert history[2] == user(ok("t1", "a\nb\nc\n"), ok("t2", "x\ny\n"))
+
+
+async def test_tool_error_goes_back_to_the_model(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant(read("t1", "missing.md")), assistant("That file does not exist")])
+    history: list[Message] = []
+
+    await run_turn(history, "Read missing.md", llm=llm, tools=tools, system=SYSTEM)
+
+    (error,) = history[2].tool_results
+    assert error.is_error
+    assert error.content.startswith("KeyError")
+    assert history[-1] == assistant("That file does not exist")
+
+
+async def test_next_turn_appends_to_the_same_history(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM(
+        [
+            assistant(read("t1", "README.md")),
+            assistant("3 lines"),
+            assistant(read("t2", "docs/RUNBOOK.md")),
+            assistant("2 lines"),
+        ]
+    )
+    history: list[Message] = []
+
+    await run_turn(history, "README?", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(history, "RUNBOOK?", llm=llm, tools=tools, system=SYSTEM)
+
+    assert [m.role for m in history] == ["user", "assistant"] * 4
+    assert history[4] == user("RUNBOOK?")
+    assert llm.calls[2].messages == tuple(history[:5])  # the model saw the whole first turn
+
+
+async def test_step_limit_leaves_a_valid_history(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM(
+        [assistant(read("t1", "README.md")), assistant(read("t2", "README.md")), assistant("ok")]
+    )
+    history: list[Message] = []
+
+    with pytest.raises(MaxStepsExceededError, match="2 LLM calls"):
+        await run_turn(history, "loop forever", llm=llm, tools=tools, system=SYSTEM, max_steps=2)
+    validate_history(history)
+    assert history[-1] == user(ok("t2", "a\nb\nc\n"))
+
+    # the next turn's text joins the leftover user message instead of making a second one
+    await run_turn(history, "stop now", llm=llm, tools=tools, system=SYSTEM)
+    assert history[-2] == user(ok("t2", "a\nb\nc\n"), "stop now")
+    assert history[-1] == assistant("ok")
+
+
+async def test_cancel_mid_tool_answers_every_tool_use() -> None:
+    started = asyncio.Event()
+
+    async def hang(_: dict[str, JsonValue]) -> str:
+        started.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    async def quick(_: dict[str, JsonValue]) -> str:
+        return "fast"
+
+    def spec(name: str) -> ToolSpec:
+        return ToolSpec(name=name, description=name, input_schema={"type": "object"})
+
+    tools = ToolRegistry([Tool(spec("quick"), quick), Tool(spec("hang"), hang)])
+    calls = [
+        ToolUseBlock(id="t1", name="quick", input={}),
+        ToolUseBlock(id="t2", name="hang", input={}),
+        ToolUseBlock(id="t3", name="quick", input={}),
+    ]
+    llm = ScriptedLLM([assistant(*calls)])
+    history: list[Message] = []
+
+    task = asyncio.create_task(run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    validate_history(history)
+    assert history[-1] == user(
+        ok("t1", "fast"),
+        ToolResultBlock(tool_use_id="t2", content=CANCELLED, is_error=True),
+        ToolResultBlock(tool_use_id="t3", content=CANCELLED, is_error=True),
+    )
+
+
+async def test_max_steps_must_be_positive(tools: ToolRegistry) -> None:
+    with pytest.raises(ValueError, match="max_steps"):
+        await run_turn([], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, max_steps=0)
