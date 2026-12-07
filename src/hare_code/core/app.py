@@ -1,0 +1,198 @@
+"""`hare-core`: build the dispatch table and serve it over TCP until told to stop.
+
+Lifecycle:
+
+    start     read config, set up logging, log the banner and the full effective config
+    bind      address taken -> ping whoever holds it, say who that is, exit 1
+    serve     until SIGINT (Ctrl+C) or SIGTERM (kill)
+    shutdown  stop accepting, let in-flight requests finish (SHUTDOWN_GRACE_S), exit 0;
+              a second signal skips the wait (Ctrl+C: exit 130, SIGTERM: killed)
+"""
+
+import argparse
+import asyncio
+import errno
+import logging
+import os
+import signal
+import sys
+
+import hare_code
+from hare_code.config import (
+    LOG_FORMATS,
+    LOG_LEVELS,
+    Config,
+    ConfigError,
+    find_env_file,
+    get_config,
+    with_overrides,
+)
+from hare_code.core.dispatch import Dispatcher, DispatchTable
+from hare_code.core.handlers import make_ping_handler
+from hare_code.core.server import SocketServer
+from hare_code.logs import configure_logging
+from hare_code.protocol.commands import PingCommand, PongResult
+from hare_code.rpc_client import ClientError, RpcClient
+
+log = logging.getLogger(__name__)
+
+LOG_FILE_NAME = "hare-core.log"
+SHUTDOWN_GRACE_S = 5.0
+PROBE_TIMEOUT_S = 1.0
+
+
+class AlreadyRunning(Exception):
+    """The address is taken. The message says by what and what to do about it."""
+
+
+def build_dispatch_table() -> DispatchTable:
+    table = DispatchTable()
+    table.register(PingCommand.METHOD, PingCommand, make_ping_handler(hare_code.__version__))
+    return table
+
+
+def build_dispatcher() -> Dispatcher:
+    return Dispatcher(build_dispatch_table())
+
+
+def format_uptime(ms: int) -> str:
+    seconds = ms // 1000
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
+
+
+async def describe_occupant(host: str, port: int) -> str:
+    """Say who holds host:port by pinging it: another hare-core, or something else."""
+    try:
+        async with await RpcClient.connect(host, port, PROBE_TIMEOUT_S) as client:
+            pong = await client.call(PingCommand.METHOD, PingCommand(), PongResult, PROBE_TIMEOUT_S)
+    except ClientError:
+        return (
+            f"{host}:{port} is already in use by another program (it does not answer "
+            f"core.ping). Find it with: lsof -nP -iTCP:{port} -sTCP:LISTEN"
+        )
+    return (
+        f"hare-core {pong.server_version} is already running on {host}:{port} "
+        f"(up {format_uptime(pong.uptime_ms)}). Use that one, stop it first, "
+        f"or start this one on another port with --port or HARE_PORT."
+    )
+
+
+async def serve(config: Config, stop: asyncio.Event, grace: float = SHUTDOWN_GRACE_S) -> None:
+    """Listen on config.host:config.port until `stop` is set, then shut down gracefully.
+
+    Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
+    """
+    server = SocketServer(build_dispatcher(), config.host, config.port)
+    try:
+        await server.start()
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            raise AlreadyRunning(await describe_occupant(config.host, config.port)) from exc
+        raise
+
+    log.info("listening", extra={"host": config.host, "port": server.port, "pid": os.getpid()})
+    try:
+        await stop.wait()
+    finally:
+        log.info("shutting down", extra={"grace_s": grace})
+        await server.close(grace)
+        log.info("stopped")
+
+
+def install_signal_handlers(stop: asyncio.Event) -> None:
+    """First SIGINT/SIGTERM sets `stop`. A second one gets the default behavior.
+
+    Removing the handlers puts SIGINT back to KeyboardInterrupt and SIGTERM back to
+    "terminate now", so a stuck shutdown can always be forced.
+    """
+    loop = asyncio.get_running_loop()
+    signals = (signal.SIGINT, signal.SIGTERM)
+
+    def on_signal(sig: signal.Signals) -> None:
+        log.info("received %s; send it again to stop immediately", sig.name)
+        for s in signals:
+            loop.remove_signal_handler(s)
+        stop.set()
+
+    for sig in signals:
+        try:
+            loop.add_signal_handler(sig, on_signal, sig)
+        except NotImplementedError:  # Windows: asyncio.run still turns Ctrl+C into a cancel.
+            return
+
+
+async def _main(config: Config) -> None:
+    stop = asyncio.Event()
+    install_signal_handlers(stop)
+    await serve(config, stop)
+
+
+def _parser(base: Config) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="hare-core", description="Run the hare_code agent.")
+    # Defaults stay None so with_overrides can tell "given" from "not given".
+    log_dir_default = base.log_dir if base.log_dir is not None else "'' (stderr only)"
+    parser.add_argument("--host", help=f"(default: {base.host})")
+    parser.add_argument("--port", type=int, help=f"(default: {base.port})")
+    parser.add_argument("--log-level", help=f"{', '.join(LOG_LEVELS)} (default: {base.log_level})")
+    parser.add_argument(
+        "--log-format", help=f"{', '.join(LOG_FORMATS)} (default: {base.log_format})"
+    )
+    parser.add_argument(
+        "--log-dir",
+        help=f"rotating log files go here; '' for stderr only (default: {log_dir_default})",
+    )
+    return parser
+
+
+def run(argv: list[str] | None = None) -> int:
+    try:
+        base = get_config()
+        args = _parser(base).parse_args(argv)
+        config = with_overrides(
+            base,
+            host=args.host,
+            port=args.port,
+            log_level=args.log_level,
+            log_format=args.log_format,
+            log_dir=args.log_dir,
+        )
+    except ConfigError as exc:
+        print(f"hare-core: invalid config: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        log_file = configure_logging(config, LOG_FILE_NAME)
+    except OSError as exc:
+        print(f"hare-core: cannot open the log file in {config.log_dir}: {exc}", file=sys.stderr)
+        return 2
+
+    log.info(
+        "starting hare-core %s",
+        hare_code.__version__,
+        extra={
+            "pid": os.getpid(),
+            "python": sys.version.split()[0],
+            "env_file": find_env_file() or None,
+            "log_file": str(log_file) if log_file else None,
+        },
+    )
+    log.info("effective config", extra={"config": config.model_dump(mode="json")})
+
+    try:
+        asyncio.run(_main(config))
+    except AlreadyRunning as exc:
+        log.error("cannot start: %s", exc)
+        return 1
+    except OSError as exc:
+        log.error("cannot listen on %s:%d: %s", config.host, config.port, exc)
+        return 1
+    except KeyboardInterrupt:
+        log.warning("stopped without finishing in-flight requests")
+        return 130
+    return 0

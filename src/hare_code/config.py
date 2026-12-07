@@ -1,0 +1,125 @@
+"""Runtime settings shared by `hare` and `hare-core`.
+
+Precedence, highest first: command-line flag > environment variable > the nearest
+`.env` in the current directory or a parent > the defaults below and in `protocol.transport`.
+Flags are applied by the callers (`with_overrides`), so loading only knows the last three.
+
+Lives at the package top level, not in protocol: reading the environment is I/O.
+"""
+
+import functools
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Literal, get_args
+
+from dotenv import find_dotenv, load_dotenv
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+LogFormat = Literal["text", "json"]
+LOG_LEVELS: tuple[str, ...] = get_args(LogLevel)
+LOG_FORMATS: tuple[str, ...] = get_args(LogFormat)
+
+# field name -> environment variable
+ENV_VARS = {
+    "host": "HARE_HOST",
+    "port": "HARE_PORT",
+    "log_level": "HARE_LOG_LEVEL",
+    "log_format": "HARE_LOG_FORMAT",
+    "log_dir": "HARE_LOG_DIR",
+    "log_max_bytes": "HARE_LOG_MAX_BYTES",
+    "log_backup_count": "HARE_LOG_BACKUP_COUNT",
+}
+
+
+class ConfigError(ValueError):
+    """A setting is present but unusable; the message names the variable or flag."""
+
+
+class Config(BaseModel):
+    """Every setting. The startup log prints all of it.
+
+    A future secret (an API key) must be typed `SecretStr`: model_dump(mode="json")
+    then shows '**********' instead of the value, so the startup log never leaks it.
+    """
+
+    # Not strict: environment values are always strings, "7437" must become 7437.
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    host: str = Field(default=DEFAULT_HOST, min_length=1)
+    port: int = Field(default=DEFAULT_PORT, ge=0, le=65535)
+
+    log_level: LogLevel = "INFO"
+    log_format: LogFormat = "text"
+    # Where rotating log files go. None (HARE_LOG_DIR set to empty): stderr only.
+    log_dir: Path | None = Path("~/.hare/logs").expanduser()
+    log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
+    log_backup_count: int = Field(default=5, ge=0)
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _upper(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _lower(cls, value: object) -> object:
+        return value.lower() if isinstance(value, str) else value
+
+    @field_validator("log_dir", mode="before")
+    @classmethod
+    def _expand_or_disable(cls, value: object) -> object:
+        if isinstance(value, str | Path):
+            text = str(value).strip()
+            return Path(text).expanduser() if text else None
+        return value
+
+
+def _first_error(exc: ValidationError) -> tuple[str, str]:
+    error = exc.errors()[0]
+    return str(error["loc"][0]), error["msg"]
+
+
+def load_config(environ: Mapping[str, str]) -> Config:
+    """Build a Config from an environment mapping. Pure: no files, no os.environ."""
+    values = {field: environ[var] for field, var in ENV_VARS.items() if var in environ}
+    try:
+        return Config.model_validate(values)
+    except ValidationError as exc:
+        field, msg = _first_error(exc)
+        raise ConfigError(f"{ENV_VARS[field]}={values[field]!r}: {msg}") from exc
+
+
+def with_overrides(config: Config, **flags: object) -> Config:
+    """Apply command-line flags on top of `config`. A flag left as None was not given.
+
+    Validated again, so a bad flag fails the same way a bad environment variable does.
+    """
+    given = {field: value for field, value in flags.items() if value is not None}
+    try:
+        return Config.model_validate({**config.model_dump(), **given})
+    except ValidationError as exc:
+        field, msg = _first_error(exc)
+        flag = "--" + field.replace("_", "-")
+        raise ConfigError(f"{flag} {given[field]!r}: {msg}") from exc
+
+
+@functools.cache
+def find_env_file() -> str:
+    """Path of the `.env` get_config reads, or "" when there is none."""
+    return find_dotenv(usecwd=True)
+
+
+@functools.cache
+def get_config() -> Config:
+    """The process-wide config, read once.
+
+    `.env` never overrides a variable already set in the real environment.
+    Tests that change the environment or cwd must clear both caches:
+    `get_config.cache_clear()` and `find_env_file.cache_clear()`.
+    """
+    load_dotenv(find_env_file())
+    return load_config(os.environ)

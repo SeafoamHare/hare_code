@@ -1,0 +1,92 @@
+"""Entry point for the `hare` command."""
+
+import argparse
+import math
+import sys
+
+from hare_code.cli.commands import ping, version
+from hare_code.config import Config, ConfigError, get_config, with_overrides
+
+
+def _connection_options(config: Config) -> argparse.ArgumentParser:
+    """Options shared by every subcommand that talks to the agent.
+
+    --host and --port default to None so `_apply_connection_flags` can tell "given" from
+    "not given", and so a given value is validated by Config exactly like HARE_HOST /
+    HARE_PORT (and like hare-core's own flags) instead of reaching the socket unchecked.
+    """
+    options = argparse.ArgumentParser(add_help=False)
+    options.add_argument("--host", help=f"agent host (default: {config.host})")
+    options.add_argument("--port", type=int, help=f"agent port (default: {config.port})")
+    options.add_argument(
+        "--timeout", type=float, default=5.0, help="seconds to wait (default: %(default)s)"
+    )
+    return options
+
+
+def build_parser(config: Config) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="hare",
+        description="hare_code: a learning-focused AI coding agent.",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="print the installed version",
+    )
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser(
+        "ping",
+        parents=[_connection_options(config)],
+        help="send ping through every layer and expect pong back",
+    )
+    return parser
+
+
+def _apply_connection_flags(config: Config, args: argparse.Namespace) -> None:
+    """Validate --host / --port / --timeout on top of `config`; store the results on `args`.
+
+    Raises ConfigError naming the flag or variable, e.g. "--port 99999: ...".
+    """
+    resolved = with_overrides(config, host=args.host, port=args.port)
+    if resolved.port == 0:
+        # Config allows 0 because hare-core binds "any free port" with it; a client cannot
+        # connect to that, it needs the port the agent actually listens on.
+        source = f"--port {args.port}" if args.port is not None else "HARE_PORT='0'"
+        raise ConfigError(f"{source}: hare needs the port the agent listens on, not 0")
+    if not (math.isfinite(args.timeout) and args.timeout > 0):
+        raise ConfigError(f"--timeout {args.timeout}: must be a number of seconds greater than 0")
+    args.host, args.port = resolved.host, resolved.port
+
+
+def main(argv: list[str] | None = None) -> int:
+    # A broken config is reported only once a command needs it: --version and --help
+    # must keep working, since they are the first things you run when something is off.
+    # Until then the parser shows the built-in defaults.
+    config_error: ConfigError | None = None
+    try:
+        config = get_config()
+    except ConfigError as exc:
+        config, config_error = Config(), exc
+
+    parser = build_parser(config)
+    args = parser.parse_args(argv)
+
+    if args.version:
+        return version.run(args)
+
+    if config_error is not None:
+        print(f"hare: invalid config: {config_error}", file=sys.stderr)
+        return 2
+
+    match args.command:
+        case "ping":
+            try:
+                _apply_connection_flags(config, args)
+            except ConfigError as exc:
+                print(f"hare: invalid config: {exc}", file=sys.stderr)
+                return 2
+            return ping.run(args)
+        case _:
+            parser.print_help()
+            return 1

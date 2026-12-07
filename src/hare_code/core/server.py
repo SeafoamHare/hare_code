@@ -1,0 +1,110 @@
+"""TCP server speaking newline-delimited JSON-RPC (docs/adr/0002-tcp-ndjson-transport.md).
+
+Owns connections and framing only. It never looks inside a message: every complete
+line goes to the Dispatcher, and whatever comes back is written out as one line
+(nothing, for a notification).
+
+Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
+request already being handled finish and send its reply (up to `grace` seconds), then
+cancel whatever is left.
+"""
+
+import asyncio
+import contextlib
+import logging
+
+from hare_code.core.dispatch import Dispatcher
+from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
+
+log = logging.getLogger(__name__)
+
+
+class SocketServer:
+    def __init__(
+        self, dispatcher: Dispatcher, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT
+    ) -> None:
+        self._dispatcher = dispatcher
+        self._host = host
+        self._port = port
+        self._server: asyncio.Server | None = None
+        self._closing = False
+        # One task per connection; the busy ones are between reading a line and writing its reply.
+        self._connections: set[asyncio.Task[object]] = set()
+        self._busy: set[asyncio.Task[object]] = set()
+
+    async def start(self) -> None:
+        """Bind and start accepting. Raises OSError (e.g. EADDRINUSE) if the address is taken."""
+        self._server = await asyncio.start_server(
+            self._handle_connection, self._host, self._port, limit=MAX_LINE_BYTES
+        )
+
+    @property
+    def port(self) -> int:
+        """The bound port, which differs from the requested one when that was 0."""
+        if self._server is None:
+            raise RuntimeError("server not started")
+        return int(self._server.sockets[0].getsockname()[1])
+
+    async def close(self, grace: float = 0.0) -> None:
+        """Stop accepting, finish in-flight requests within `grace` seconds, close everything."""
+        if self._server is None or self._closing:
+            return
+        self._closing = True
+        self._server.close()
+
+        for task in self._connections - self._busy:
+            task.cancel()
+        busy = set(self._busy)
+        if busy:
+            log.info("waiting for in-flight requests", extra={"count": len(busy), "grace_s": grace})
+            _, unfinished = await asyncio.wait(busy, timeout=grace)
+            if unfinished:
+                log.warning(
+                    "grace period over; cancelling requests", extra={"count": len(unfinished)}
+                )
+            for task in unfinished:
+                task.cancel()
+        if self._connections:
+            await asyncio.gather(*self._connections, return_exceptions=True)
+        await self._server.wait_closed()
+
+    async def _handle_connection(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        peer = writer.get_extra_info("peername")
+        task = asyncio.current_task()
+        assert task is not None
+        if self._closing:
+            # Accepted just before close() stopped the listener.
+            writer.close()
+            return
+        self._connections.add(task)
+        log.info("connection opened: %s", peer)
+        try:
+            while not self._closing:
+                try:
+                    line = await reader.readline()
+                except ValueError:
+                    # No newline within the StreamReader limit: framing is lost, so drop the link.
+                    log.warning("line from %s exceeds the read limit; closing", peer)
+                    break
+                if not line:
+                    break  # EOF
+                if not line.strip():
+                    continue
+                self._busy.add(task)
+                try:
+                    response = await self._dispatcher.handle_line(line)
+                    if response is not None:  # None: a notification, which gets no reply
+                        writer.write(response + b"\n")
+                        await writer.drain()
+                finally:
+                    self._busy.discard(task)
+        except ConnectionError:
+            log.info("connection lost: %s", peer)
+        finally:
+            self._connections.discard(task)
+            writer.close()
+            with contextlib.suppress(ConnectionError):
+                await writer.wait_closed()
+            log.info("connection closed: %s", peer)

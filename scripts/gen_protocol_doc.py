@@ -1,0 +1,236 @@
+"""Generate docs/WIRE_PROTOCOL.md from the protocol models' JSON Schema.
+
+    uv run python scripts/gen_protocol_doc.py           # rewrite the file
+    uv run python scripts/gen_protocol_doc.py --check   # exit 1 if the file is stale
+
+The models in hare_code.protocol are the source of truth; the document is a rendering of
+them. `--check` runs in `make verify-s0`, so changing a model without regenerating fails.
+"""
+
+import argparse
+import difflib
+import json
+import sys
+import typing
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+
+from hare_code.protocol import envelope
+from hare_code.protocol.commands import METHODS
+from hare_code.protocol.envelope import (
+    ErrorObject,
+    JsonRpcError,
+    JsonRpcNotification,
+    JsonRpcRequest,
+    JsonRpcSuccess,
+)
+from hare_code.protocol.events import Event, event_adapter
+from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
+
+ROOT = Path(__file__).resolve().parent.parent
+DOC_PATH = ROOT / "docs" / "WIRE_PROTOCOL.md"
+
+type Schema = dict[str, Any]
+
+# (constant name in envelope.py, when the agent answers with it)
+ERROR_CODES = [
+    ("PARSE_ERROR", "這一行不是合法的 JSON；`id` 一律為 `null`"),
+    ("INVALID_REQUEST", "是 JSON，但不符合 `JsonRpcRequest` 的形狀"),
+    ("METHOD_NOT_FOUND", "`method` 沒有註冊；`data.method` 是收到的名稱"),
+    ("INVALID_PARAMS", "`params` 不符合該方法的 params 模型；`data` 列出出錯的欄位"),
+    ("INTERNAL_ERROR", "handler 內部失敗；細節只寫進 agent 的 log"),
+]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate docs/WIRE_PROTOCOL.md.")
+    parser.add_argument(
+        "--check", action="store_true", help="fail instead of writing when the file is stale"
+    )
+    args = parser.parse_args()
+
+    expected = render()
+    rel = DOC_PATH.relative_to(ROOT)
+    if not args.check:
+        DOC_PATH.write_text(expected, encoding="utf-8", newline="\n")
+        print(f"wrote {rel}")
+        return 0
+
+    actual = DOC_PATH.read_text(encoding="utf-8") if DOC_PATH.exists() else ""
+    if actual == expected:
+        print(f"{rel} is up to date")
+        return 0
+    diff = difflib.unified_diff(
+        actual.splitlines(keepends=True),
+        expected.splitlines(keepends=True),
+        fromfile=f"{rel} (on disk)",
+        tofile=f"{rel} (from models)",
+    )
+    sys.stderr.writelines(diff)
+    print(
+        f"\n{rel} does not match the protocol models. Run `make docs` and commit the result.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def render() -> str:
+    out: list[str] = [
+        "<!-- 由 scripts/gen_protocol_doc.py 從 hare_code.protocol 的模型產生。",
+        "     不要手動編輯：改模型後執行 `make docs`。`make verify-s0` 會檢查這份文件是否過期。 -->",
+        "",
+        "# Wire Protocol",
+        "",
+        "client（`hare`）與 agent（`hare-core`）之間的契約。"
+        "每個段落的 JSON Schema 都直接來自 pydantic 模型的 `model_json_schema()`。",
+        "",
+        "## 傳輸",
+        "",
+        f"- TCP，預設 `{DEFAULT_HOST}:{DEFAULT_PORT}`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。",
+        "- 一則訊息 = 一行單行 JSON，以 `\\n` 結尾；空白行忽略；"
+        f"單行上限 {_size(MAX_LINE_BYTES)}（含換行，`MAX_LINE_BYTES`），超過就斷線。",
+        "- 同一條連線上的請求依序處理，回應順序與請求相同。",
+        "- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)。",
+        "",
+        "## 信封（JSON-RPC 2.0）",
+        "",
+        "client 送出 `JsonRpcRequest`；agent 對每一個請求回一行 `JsonRpcSuccess` 或 `JsonRpcError`，"
+        "`id` 與請求相同。",
+        "",
+        "沒有 `id` 的 `JsonRpcNotification` 是通知：agent 照常執行，但依規格不回任何東西，"
+        "連錯誤也不回，失敗只記在 agent 的 log。沒有 `id` 但格式不合法的訊息仍回 `INVALID_REQUEST`。",
+        "",
+    ]
+    for model in (JsonRpcRequest, JsonRpcNotification, JsonRpcSuccess, JsonRpcError, ErrorObject):
+        out += _model_section(model, level=3)
+
+    out += [
+        "## 錯誤碼",
+        "",
+        "| code | 名稱 | 何時 |",
+        "|---|---|---|",
+    ]
+    for name, when in ERROR_CODES:
+        out.append(f"| `{getattr(envelope, name)}` | `{name}` | {when} |")
+    out.append("")
+
+    out += [
+        "## 方法",
+        "",
+        "`params` 放在請求信封的 `params`，`result` 放在成功回應的 `result`。",
+        "",
+    ]
+    for method, (params_model, result_model) in sorted(METHODS.items()):
+        out += [f"### `{method}`", ""]
+        out += _model_section(params_model, level=4, label="params")
+        out += _model_section(result_model, level=4, label="result")
+
+    out += [
+        "## 事件（S2 預留，目前不會送出）",
+        "",
+        "agent 主動推給 client 的訊息，以 `type` 欄位區分（discriminated union）。",
+        "S2 實作串流時才會開始送出；這裡先固定格式。",
+        "",
+    ]
+    for event_model in _event_models():
+        out += [f"### `{event_model.model_fields['type'].default}`", ""]
+        # `type` has a default for convenience in Python, but the union cannot route without it.
+        out += _model_section(event_model, level=4, label="event", required_extra={"type"})
+    out += ["### `Event` 聯合的 JSON Schema", "", *_json_block(event_adapter.json_schema())]
+
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _size(n: int) -> str:
+    """A byte count as people read it: 65536 -> '64 KiB'."""
+    for unit, factor in (("MiB", 1024 * 1024), ("KiB", 1024)):
+        if n >= factor and n % factor == 0:
+            return f"{n // factor} {unit}"
+    return f"{n} bytes"
+
+
+def _event_models() -> list[type[BaseModel]]:
+    target = typing.get_args(Event.__value__)[0]  # strip Annotated[..., Field(discriminator)]
+    members = typing.get_args(target) or (target,)  # a one-member union is just the class
+    return list(members)
+
+
+def _model_section(
+    model: type[BaseModel],
+    *,
+    level: int,
+    label: str | None = None,
+    required_extra: set[str] | None = None,
+) -> list[str]:
+    schema = model.model_json_schema()
+    heading = f"{label}: `{model.__name__}`" if label else f"`{model.__name__}`"
+    out = ["#" * level + " " + heading, ""]
+    if description := schema.get("description"):
+        out += [description, ""]
+    out += _field_table(schema, required_extra or set(), schema.get("$defs", {}))
+    out += _json_block(schema)
+    return out
+
+
+def _field_table(schema: Schema, required_extra: set[str], defs: dict[str, Schema]) -> list[str]:
+    properties: dict[str, Schema] = schema.get("properties", {})
+    if not properties:
+        return ["沒有欄位：送 `{}` 或省略。", ""]
+    required = set(schema.get("required", [])) | required_extra
+    rows = ["| 欄位 | 型別 | 必填 | 預設 | 限制 |", "|---|---|---|---|---|"]
+    for name, prop in properties.items():
+        default = f"`{json.dumps(prop['default'])}`" if "default" in prop else ""
+        rows.append(
+            f"| `{name}` | {_type_of(prop, defs)} | {'是' if name in required else '否'} "
+            f"| {default} | {_constraints(prop)} |"
+        )
+    return [*rows, ""]
+
+
+def _type_of(prop: Schema, defs: dict[str, Schema]) -> str:
+    if "const" in prop:
+        return f"`{json.dumps(prop['const'])}`"
+    if "$ref" in prop:
+        name = str(prop["$ref"]).rsplit("/", 1)[-1]
+        target = defs.get(name, {})
+        # Models get their own section and are linked by name; aliases are inlined.
+        return f"`{name}`" if "properties" in target else _type_of(target, defs)
+    if "anyOf" in prop:
+        return " \\| ".join(_type_of(p, defs) for p in prop["anyOf"])
+    kind = prop.get("type")
+    if kind == "array":
+        return f"array[{_type_of(prop['items'], defs)}]" if "items" in prop else "array"
+    if kind == "object" and isinstance(prop.get("additionalProperties"), dict):
+        return f"object[string → {_type_of(prop['additionalProperties'], defs)}]"
+    return f"`{kind}`" if kind else "任意 JSON"
+
+
+def _constraints(prop: Schema) -> str:
+    symbols = {
+        "minimum": "≥",
+        "maximum": "≤",
+        "exclusiveMinimum": ">",
+        "exclusiveMaximum": "<",
+        "minLength": "長度 ≥",
+        "maxLength": "長度 ≤",
+    }
+    return ", ".join(f"{sym} {prop[key]}" for key, sym in symbols.items() if key in prop)
+
+
+def _json_block(schema: Schema) -> list[str]:
+    return [
+        "<details><summary>JSON Schema</summary>",
+        "",
+        "```json",
+        json.dumps(schema, indent=2, ensure_ascii=False),
+        "```",
+        "",
+        "</details>",
+        "",
+    ]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
