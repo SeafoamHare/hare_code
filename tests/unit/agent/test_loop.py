@@ -1,9 +1,11 @@
-"""run_turn with a ScriptedLLM: the exact history it builds, and that it stays valid when a turn fails."""
+"""run_turn with a ScriptedLLM and the real read_file: the exact history it builds, and that it
+stays valid when a turn fails."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
-from pydantic import JsonValue
+from pydantic import BaseModel
 
 from hare_code.agent.llm import ScriptedLLM
 from hare_code.agent.loop import CANCELLED, MaxStepsExceededError, run_turn
@@ -15,16 +17,11 @@ from hare_code.agent.messages import (
     user,
     validate_history,
 )
-from hare_code.agent.tools import Tool, ToolRegistry, ToolSpec
+from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, default_tools
 
 SYSTEM = "You are hare."
-FILES = {"README.md": "a\nb\nc\n", "docs/RUNBOOK.md": "x\ny\n"}
-
-
-async def read_file(args: dict[str, JsonValue]) -> str:
-    path = args["path"]
-    assert isinstance(path, str)
-    return FILES[path]  # KeyError for a missing file -> an is_error result
+README = "     1\ta\n     2\tb\n     3\tc"
+RUNBOOK = "     1\tx\n     2\ty"
 
 
 def read(tool_use_id: str, path: str) -> ToolUseBlock:
@@ -36,9 +33,11 @@ def ok(tool_use_id: str, content: str) -> ToolResultBlock:
 
 
 @pytest.fixture
-def tools() -> ToolRegistry:
-    spec = ToolSpec(name="read_file", description="Read a file", input_schema={"type": "object"})
-    return ToolRegistry([Tool(spec, read_file)])
+def tools(tmp_path: Path) -> ToolRegistry:
+    (tmp_path / "README.md").write_text("a\nb\nc\n")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "RUNBOOK.md").write_text("x\ny\n")
+    return ToolRegistry(default_tools(), ToolContext(tmp_path))
 
 
 async def test_no_tools_is_one_call(tools: ToolRegistry) -> None:
@@ -62,7 +61,7 @@ async def test_tool_round_builds_the_designed_history(tools: ToolRegistry) -> No
     assert history == [
         user("How many lines in README?"),
         assistant("Reading", read("t1", "README.md")),
-        user(ok("t1", "a\nb\nc\n")),
+        user(ok("t1", README)),
         assistant("3 lines"),
     ]
     # the second call saw the tool result as its last message
@@ -77,7 +76,7 @@ async def test_parallel_calls_share_one_result_message(tools: ToolRegistry) -> N
 
     await run_turn(history, "Both?", llm=llm, tools=tools, system=SYSTEM)
 
-    assert history[2] == user(ok("t1", "a\nb\nc\n"), ok("t2", "x\ny\n"))
+    assert history[2] == user(ok("t1", README), ok("t2", RUNBOOK))
 
 
 async def test_tool_error_goes_back_to_the_model(tools: ToolRegistry) -> None:
@@ -86,9 +85,9 @@ async def test_tool_error_goes_back_to_the_model(tools: ToolRegistry) -> None:
 
     await run_turn(history, "Read missing.md", llm=llm, tools=tools, system=SYSTEM)
 
-    (error,) = history[2].tool_results
-    assert error.is_error
-    assert error.content.startswith("KeyError")
+    assert history[2] == user(
+        ToolResultBlock(tool_use_id="t1", content="file not found: missing.md", is_error=True)
+    )
     assert history[-1] == assistant("That file does not exist")
 
 
@@ -120,29 +119,32 @@ async def test_step_limit_leaves_a_valid_history(tools: ToolRegistry) -> None:
     with pytest.raises(MaxStepsExceededError, match="2 LLM calls"):
         await run_turn(history, "loop forever", llm=llm, tools=tools, system=SYSTEM, max_steps=2)
     validate_history(history)
-    assert history[-1] == user(ok("t2", "a\nb\nc\n"))
+    assert history[-1] == user(ok("t2", README))
 
     # the next turn's text joins the leftover user message instead of making a second one
     await run_turn(history, "stop now", llm=llm, tools=tools, system=SYSTEM)
-    assert history[-2] == user(ok("t2", "a\nb\nc\n"), "stop now")
+    assert history[-2] == user(ok("t2", README), "stop now")
     assert history[-1] == assistant("ok")
 
 
-async def test_cancel_mid_tool_answers_every_tool_use() -> None:
+async def test_cancel_mid_tool_answers_every_tool_use(tmp_path: Path) -> None:
     started = asyncio.Event()
 
-    async def hang(_: dict[str, JsonValue]) -> str:
+    class NoInput(BaseModel):
+        pass
+
+    async def hang(_: NoInput, __: ToolContext) -> str:
         started.set()
         await asyncio.Event().wait()
         return "never"
 
-    async def quick(_: dict[str, JsonValue]) -> str:
+    async def quick(_: NoInput, __: ToolContext) -> str:
         return "fast"
 
-    def spec(name: str) -> ToolSpec:
-        return ToolSpec(name=name, description=name, input_schema={"type": "object"})
-
-    tools = ToolRegistry([Tool(spec("quick"), quick), Tool(spec("hang"), hang)])
+    tools = ToolRegistry(
+        [Tool("quick", "quick", NoInput, quick), Tool("hang", "hang", NoInput, hang)],
+        ToolContext(tmp_path),
+    )
     calls = [
         ToolUseBlock(id="t1", name="quick", input={}),
         ToolUseBlock(id="t2", name="hang", input={}),

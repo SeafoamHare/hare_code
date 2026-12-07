@@ -19,10 +19,10 @@ def _imported_modules(path: Path) -> set[str]:
 
 
 def test_agent_imports_only_itself_from_hare_code() -> None:
-    files = sorted(AGENT_DIR.glob("*.py"))
+    files = sorted(AGENT_DIR.rglob("*.py"))
     assert files, f"no modules found in {AGENT_DIR}"
     offenders = {
-        f"{path.name}: {module}"
+        f"{path.relative_to(AGENT_DIR)}: {module}"
         for path in files
         for module in _imported_modules(path)
         if module.startswith("hare_code") and not module.startswith("hare_code.agent")
