@@ -3,12 +3,13 @@
 import asyncio
 import contextlib
 import json
+import socket
 from collections.abc import AsyncIterator, Callable
 
 import pytest
 
 from hare_code.config import Config
-from hare_code.core.app import AlreadyRunning, serve
+from hare_code.core.app import AlreadyRunning, build_dispatcher, serve
 from hare_code.core.dispatch import Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import PingCommand, PongResult
@@ -46,6 +47,31 @@ async def test_close_drops_idle_connections_at_once(agent_server: SocketServer) 
         await agent_server.close(grace=30)
         assert await reader.read() == b""  # EOF, not a hang
     writer.close()
+
+
+@pytest.mark.parametrize("yields", range(5))
+async def test_close_ends_a_connection_accepted_at_shutdown_time(yields: int) -> None:
+    """A client connecting just as close() runs gets EOF or a reset, never silence.
+
+    asyncio accepts a socket in one callback and attaches its transport in a task that
+    runs a loop iteration later; closing the server in between used to orphan the socket.
+    A blocking connect puts the connection in the kernel's backlog, then each `yields`
+    lets the loop advance one step before close(), so the sweep hits every stage: still
+    in the backlog (reset), accepted but not attached (the old hang), and fully handled.
+    """
+    loop = asyncio.get_running_loop()
+    for _ in range(10):
+        server = SocketServer(build_dispatcher(), port=0)
+        await server.start()
+        with socket.create_connection(("127.0.0.1", server.port)) as client:
+            client.setblocking(False)
+            for _ in range(yields):
+                await asyncio.sleep(0)
+
+            async with asyncio.timeout(1):
+                await server.close(grace=30)
+                with contextlib.suppress(ConnectionResetError):
+                    assert await loop.sock_recv(client, 1) == b""
 
 
 async def test_close_lets_an_in_flight_request_finish(
