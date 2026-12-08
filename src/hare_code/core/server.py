@@ -50,6 +50,7 @@ class SocketServer:
         if self._server is None or self._closing:
             return
         self._closing = True
+        await self._stop_accepting()
         self._server.close()
 
         for task in self._connections - self._busy:
@@ -67,6 +68,24 @@ class SocketServer:
         if self._connections:
             await asyncio.gather(*self._connections, return_exceptions=True)
         await self._server.wait_closed()
+
+    async def _stop_accepting(self) -> None:
+        """Stop taking connections off the listener, keeping the ones already taken.
+
+        asyncio accepts a socket in one callback and builds its transport in a task that
+        runs later. If `Server.close()` runs in between, building the transport fails
+        (`Server._attach` asserts the server is open), asyncio swallows the error, and the
+        socket is never closed: that client waits forever for EOF. So first stop reading
+        the listening sockets (the selector loop accepts by watching them), then yield
+        once. Tasks run in the order they were scheduled, so every transport already on
+        its way attaches to the still-open server, and its handler later sees `_closing`.
+        Connections still in the kernel's backlog are reset when the listener closes.
+        """
+        assert self._server is not None
+        loop = asyncio.get_running_loop()
+        for sock in self._server.sockets:
+            loop.remove_reader(sock.fileno())
+        await asyncio.sleep(0)
 
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
