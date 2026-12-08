@@ -95,6 +95,7 @@ uv run hare replay
 | `make check` | ruff、mypy、全部測試（日常用） |
 | `make fmt` | 自動修正 lint 並排版 |
 | `make docs` | 從協議模型重新產生 [`docs/WIRE_PROTOCOL.md`](docs/WIRE_PROTOCOL.md) |
+| `make live` | 只跑呼叫真 LLM 的測試（`live_api`）：要 `NVIDIA_API_KEY`、要連網、會花 token，所以不在 `check` 和 `verify-s0` 裡 |
 | `make verify-s0` | S0 驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，

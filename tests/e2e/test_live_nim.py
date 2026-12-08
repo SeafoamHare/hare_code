@@ -1,10 +1,11 @@
 """One real turn on NVIDIA NIM: the model must call read_file, then answer, and both
 replies must carry token usage. Costs a few thousand tokens.
 
-    uv run pytest -m live_api
+    make live          (uv run pytest -m live_api)
 
-Needs NVIDIA_API_KEY in the environment or in the repository's .env. HARE_NIM_MODEL
-picks another model.
+Needs NVIDIA_API_KEY in the environment or in the repository's .env, and fails without
+it: this test only runs when asked for by name, so a skip would pass for a success.
+HARE_NIM_MODEL picks another model.
 """
 
 import os
@@ -32,7 +33,7 @@ def _setting(name: str) -> str | None:
 async def test_a_real_turn_reads_a_file_and_reports_usage(tmp_path: Path) -> None:
     api_key = _setting("NVIDIA_API_KEY")
     if not api_key:
-        pytest.skip("NVIDIA_API_KEY is not set")
+        pytest.fail("NVIDIA_API_KEY is not set, in the environment or in .env")
     model = _setting("HARE_NIM_MODEL") or Config().nim_model
     (tmp_path / "notes.txt").write_text("".join(f"line {n}\n" for n in range(1, 8)))
     sink = RecordingSink()
