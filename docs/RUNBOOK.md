@@ -12,6 +12,9 @@
 | `HARE_LOG_MAX_BYTES` | `10485760` | 單一 log 檔的上限（bytes，至少 1024），超過就滾動 |
 | `HARE_LOG_BACKUP_COUNT` | `5` | 保留幾個舊檔（`hare-core.log.1` … `.5`），0 表示不保留 |
 | `HARE_SESSION_DIR` | `~/.hare/sessions` | `hare chat` 把每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄 |
+| `NVIDIA_API_KEY` | （無） | `hare chat --local --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡 |
+| `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
+| `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
 
 優先順序，高的先：
 
@@ -41,12 +44,15 @@ cp .env.example .env
 
 ### hare chat 與 hare replay
 
-S1 的 agent 迴圈還沒搬進 `hare-core`，`hare chat --local` 直接在 `hare` 的行程裡跑迴圈，
-用一個假 LLM（`EchoLLM`）：訊息裡提到檔名就呼叫 `read_file` 讀它，否則把話原樣回給你。
+S1 的 agent 迴圈還沒搬進 `hare-core`，`hare chat --local` 直接在 `hare` 的行程裡跑迴圈。
+預設用假 LLM（`EchoLLM`）：訊息裡提到檔名就呼叫 `read_file` 讀它，否則把話原樣回給你。
+`--llm nim` 改用 NVIDIA NIM 上的真模型（`agent/openai_chat.py`）。
 
 | 參數 | 用途 |
 |---|---|
 | `--local` | 必填。不加的話會提示 S2 才能透過 `hare-core` 對話，結束碼 2 |
+| `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`，沒有就結束碼 2 |
+| `--model NAME` | `--llm nim` 用的模型，取代 `HARE_NIM_MODEL`；可用的模型見 `GET $HARE_NIM_BASE_URL/models` |
 | `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕 |
 | `--max-steps N` | 一輪最多呼叫幾次 LLM，預設 20 |
 | `--record FILE` | 記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl` |
@@ -56,6 +62,29 @@ S1 的 agent 迴圈還沒搬進 `hare-core`，`hare chat --local` 直接在 `har
 - log 只寫到 `$HARE_LOG_DIR/hare-chat.log`，不寫 stderr，免得混進對話裡。
 - 從管線輸入（`hare chat --local < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
   輸出和 `hare replay` 一模一樣。
+
+#### token 用量
+
+真模型的每次回覆後面多一行 `tokens  in 343  out 31 (reasoning 27)  cache read 0  cache write n/a`，
+記錄檔的 `llm.replied` 事件也帶著同樣的 `usage`：
+
+| 欄位 | 意思 | NIM 回應裡的來源 |
+|---|---|---|
+| `input_tokens` | 這次送進模型的全部 token，含快取讀到的部分 | `usage.prompt_tokens` |
+| `output_tokens` | 模型產生的全部 token，含推理 | `usage.completion_tokens` |
+| `cache_read_tokens` | `input_tokens` 中有幾個是快取讀到的 | `usage.prompt_tokens_details.cached_tokens` |
+| `cache_write_tokens` | `input_tokens` 中有幾個寫進快取 | 沒有：Chat Completions 不回報，永遠是 `null`（顯示 `n/a`） |
+| `reasoning_tokens` | `output_tokens` 中有幾個是推理 | `usage.completion_tokens_details.reasoning_tokens` |
+
+`null`／`n/a` 表示供應商沒說，不是 0。NIM 會自動快取送過的前綴，但只以整塊計算：
+前綴太短（幾百個 token）時 `cache read` 一直是 0，長的系統提示或讀過的檔案重送時才會看到命中。
+
+完整的原始回應（含 `reasoning_content`）只在 `HARE_LOG_LEVEL=DEBUG` 時寫進 `hare-chat.log`，
+訊息是 `llm response`。推理內容不放進對話歷史，模型下一輪看不到。
+
+遇到 429 或 5xx（NIM 忙時回 `503 Overloaded`）或連不上，會等 1 秒、2 秒各重試一次；
+還是失敗，這一輪就以 `! turn failed: LLMError: HTTP 503 from integrate.api.nvidia.com: ...` 結束，對話繼續。
+401 是金鑰錯，404 多半是模型名稱錯，這兩種不重試。
 
 `hare replay FILE` 照原樣重播一個記錄檔；不給檔案時，重播 `HARE_SESSION_DIR` 裡最近寫入的那一個。
 

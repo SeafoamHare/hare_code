@@ -19,7 +19,7 @@ from hare_code.agent.events import (
     TurnFinished,
     TurnStarted,
 )
-from hare_code.agent.llm import ScriptedLLM
+from hare_code.agent.llm import ScriptedLLM, Usage
 from hare_code.agent.loop import MaxStepsExceededError, run_turn
 from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock, assistant
 from hare_code.agent.recorder import JsonlRecorder, read_records
@@ -79,6 +79,22 @@ def test_user_text_can_be_hidden_for_an_interactive_prompt() -> None:
 def test_a_reply_with_only_tool_calls_prints_no_empty_line() -> None:
     message = assistant(CALL)
     assert render(LLMReplied(turn=1, step=1, message=message, stop_reason="tool_use")) == ""
+
+
+def test_usage_follows_the_reply_and_unknown_counts_show_as_n_a() -> None:
+    usage = Usage(input_tokens=4369, output_tokens=31, cache_read_tokens=3456, reasoning_tokens=27)
+    event = LLMReplied(
+        turn=1, step=1, message=assistant("Hi."), stop_reason="end_turn", usage=usage
+    )
+    assert render(event) == (
+        "Hi.\n  tokens  in 4369  out 31 (reasoning 27)  cache read 3456  cache write n/a\n"
+    )
+
+
+def test_usage_without_reasoning_or_cache_figures() -> None:
+    usage = Usage(input_tokens=10, output_tokens=2)
+    event = LLMReplied(turn=1, step=1, message=assistant(CALL), stop_reason="tool_use", usage=usage)
+    assert render(event) == "  tokens  in 10  out 2  cache read n/a  cache write n/a\n"
 
 
 def test_a_tool_error_shows_its_message() -> None:

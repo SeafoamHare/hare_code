@@ -62,10 +62,26 @@ uv run hare chat --local
 > README.md 有幾行？
   -> read_file path=README.md
   ok read_file  1ms
-(fake LLM) README.md: 118 lines
+(fake LLM) README.md: 134 lines
 ```
 
-每次對話都記錄在 `~/.hare/sessions/`，之後可以照原樣重播最近的一次：
+要換成真的模型，在 `.env` 放 NVIDIA NIM 的金鑰（`NVIDIA_API_KEY=nvapi-...`），加上 `--llm nim`。
+每次回覆後會多一行，列出這次呼叫用掉的 token：
+
+```bash
+uv run hare chat --local --llm nim
+```
+
+```text
+> README.md 有幾行？
+  tokens  in 343  out 31 (reasoning 27)  cache read 0  cache write n/a
+  -> read_file path=README.md
+  ok read_file  1ms
+README.md has 134 lines.
+  tokens  in 2259  out 73 (reasoning 26)  cache read 0  cache write n/a
+```
+
+每次對話都記錄在 `~/.hare/sessions/`（token 用量也在裡面），之後可以照原樣重播最近的一次：
 
 ```bash
 uv run hare replay

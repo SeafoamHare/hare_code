@@ -65,6 +65,7 @@ def untimed(text: str) -> str:
             ["chat", "--local", "--workspace", "missing"],
             "--workspace: workspace is not a directory",
         ),
+        (["chat", "--local", "--llm", "nim"], "--llm nim needs an API key: set NVIDIA_API_KEY"),
     ],
 )
 def test_bad_flags(

@@ -136,3 +136,34 @@ def test_flag_can_disable_the_log_file() -> None:
 def test_bad_flag_names_the_flag() -> None:
     with pytest.raises(ConfigError, match="--log-level"):
         with_overrides(Config(), log_level="LOUD")
+
+
+# ---- NVIDIA NIM
+
+
+def test_nim_defaults() -> None:
+    config = Config()
+    assert config.nim_api_key is None
+    assert config.nim_model == "z-ai/glm-5.3-flash"
+    assert config.nim_base_url == "https://integrate.api.nvidia.com/v1"
+
+
+def test_nim_api_key_is_read_from_its_provider_variable_and_never_shown() -> None:
+    config = load_config({"NVIDIA_API_KEY": "nvapi-secret", "HARE_NIM_MODEL": "a/b"})
+    assert config.nim_api_key is not None
+    assert config.nim_api_key.get_secret_value() == "nvapi-secret"
+    assert config.nim_model == "a/b"
+    # The startup log prints model_dump(mode="json"); repr shows up in tracebacks.
+    assert "nvapi-secret" not in str(config.model_dump(mode="json"))
+    assert "nvapi-secret" not in repr(config)
+
+
+def test_a_blank_nim_api_key_is_no_key() -> None:
+    assert load_config({"NVIDIA_API_KEY": "  "}).nim_api_key is None
+
+
+def test_an_error_about_a_secret_does_not_repeat_it() -> None:
+    with pytest.raises(ConfigError) as error:
+        with_overrides(Config(), nim_api_key=123)  # not a string: fails validation
+    assert "123" not in str(error.value)
+    assert "'***'" in str(error.value)

@@ -45,13 +45,24 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
 
     chat_parser = commands.add_parser(
         "chat",
-        help="talk to the agent (for now only --local, with a fake LLM)",
+        help="talk to the agent (for now only --local)",
         description="Talk to the agent. Ctrl+D quits, Ctrl+C stops the current turn.",
     )
     chat_parser.add_argument(
         "--local",
         action="store_true",
-        help="run the agent loop in this process with a fake LLM, without hare-core",
+        help="run the agent loop in this process, without hare-core",
+    )
+    chat_parser.add_argument(
+        "--llm",
+        choices=("echo", "nim"),
+        default="echo",
+        help="echo: a fake LLM, no network; nim: a real model on NVIDIA NIM, needs "
+        "NVIDIA_API_KEY (default: %(default)s)",
+    )
+    chat_parser.add_argument(
+        "--model",
+        help=f"the NIM model for --llm nim (default: {config.nim_model}, or HARE_NIM_MODEL)",
     )
     chat_parser.add_argument(
         "--workspace",

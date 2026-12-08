@@ -81,7 +81,11 @@ async def run_turn(
             history.append(reply.message)
             events.emit(
                 LLMReplied(
-                    turn=turn, step=step, message=reply.message, stop_reason=reply.stop_reason
+                    turn=turn,
+                    step=step,
+                    message=reply.message,
+                    stop_reason=reply.stop_reason,
+                    usage=reply.usage,
                 )
             )
             calls = reply.message.tool_uses

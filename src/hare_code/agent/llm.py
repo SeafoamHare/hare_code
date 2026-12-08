@@ -16,18 +16,44 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from pydantic import BaseModel, ConfigDict, NonNegativeInt
+
 from hare_code.agent.messages import Message, validate_history
 from hare_code.agent.tools import ToolSpec
 
 type StopReason = Literal["end_turn", "tool_use", "max_tokens"]
 
 
+class Usage(BaseModel):
+    """Tokens one completion cost, as the provider reported them.
+
+    input_tokens counts every input token the model read; the cache fields say how many
+    of those came from, or went into, the provider's prompt cache. output_tokens likewise
+    includes reasoning_tokens. None means the provider did not report that number, which
+    is not the same as 0.
+
+    OpenAI-style APIs (NVIDIA NIM) already count cached tokens inside prompt_tokens and
+    report no cache writes. Anthropic reports input_tokens without the cache, so its
+    adapter must add cache_read_input_tokens and cache_creation_input_tokens back in.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    input_tokens: NonNegativeInt
+    output_tokens: NonNegativeInt
+    cache_read_tokens: NonNegativeInt | None = None
+    cache_write_tokens: NonNegativeInt | None = None
+    reasoning_tokens: NonNegativeInt | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class LLMReply:
-    """One completion. stop_reason stays here; only `message` goes into the history."""
+    """One completion. Only `message` goes into the history; stop_reason and usage go to
+    the events, so they are recorded but never sent back to the model."""
 
     message: Message
     stop_reason: StopReason
+    usage: Usage | None = None  # None: the LLM does not count tokens (the fakes)
 
     def __post_init__(self) -> None:
         if self.message.role != "assistant":

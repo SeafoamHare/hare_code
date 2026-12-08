@@ -13,6 +13,15 @@ only what is in the Record and prints nothing that changes between the two (no c
       -> read_file path=missing.md
       error read_file  0ms  file not found: missing.md
 
+A reply from an LLM that counts tokens adds a line with what it cost (llm.Usage), before
+the tool calls it asked for:
+
+    > How many lines in README?
+      tokens  in 296  out 48 (reasoning 27)  cache read 0  cache write n/a
+      -> read_file path=README.md
+
+n/a: the provider did not report that number.
+
 llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
 uses it for a "thinking" indicator instead.
 """
@@ -30,6 +39,7 @@ from hare_code.agent.events import (
     TurnFinished,
     TurnStarted,
 )
+from hare_code.agent.llm import Usage
 from hare_code.agent.messages import ToolUseBlock
 
 MAX_SUMMARY_CHARS = 100
@@ -51,9 +61,11 @@ class TerminalRenderer:
                     self._line(f"> {text}")
             case LLMRequested():
                 pass
-            case LLMReplied(message=message):
+            case LLMReplied(message=message, usage=usage):
                 if message.text:
                     self._line(message.text)
+                if usage is not None:
+                    self._line(f"  {describe_usage(usage)}")
             case ToolStarted(call=call):
                 self._line(f"  -> {_describe(call)}")
             case ToolFinished(name=name, result=result, duration_ms=ms):
@@ -72,6 +84,22 @@ class TerminalRenderer:
 
     def _line(self, text: str) -> None:
         print(text, file=self._out, flush=True)
+
+
+def describe_usage(usage: Usage) -> str:
+    """`tokens  in 296  out 48 (reasoning 27)  cache read 0  cache write n/a`"""
+    out = f"out {usage.output_tokens}"
+    if usage.reasoning_tokens is not None:
+        out += f" (reasoning {usage.reasoning_tokens})"
+    return (
+        f"tokens  in {usage.input_tokens}  {out}"
+        f"  cache read {_count(usage.cache_read_tokens)}"
+        f"  cache write {_count(usage.cache_write_tokens)}"
+    )
+
+
+def _count(value: int | None) -> str:
+    return "n/a" if value is None else str(value)
 
 
 def _describe(call: ToolUseBlock) -> str:

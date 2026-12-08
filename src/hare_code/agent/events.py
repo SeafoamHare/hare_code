@@ -26,7 +26,7 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
 
-from hare_code.agent.llm import StopReason
+from hare_code.agent.llm import StopReason, Usage
 from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock
 
 log = logging.getLogger(__name__)
@@ -53,12 +53,14 @@ class LLMRequested(_Event):
 
 
 class LLMReplied(_Event):
-    """The reply is in the history."""
+    """The reply is in the history. usage is None for an LLM that does not count tokens,
+    and in session files recorded before it existed."""
 
     type: Literal["llm.replied"] = "llm.replied"
     step: PositiveInt
     message: Message
     stop_reason: StopReason
+    usage: Usage | None = None
 
 
 class ToolStarted(_Event):

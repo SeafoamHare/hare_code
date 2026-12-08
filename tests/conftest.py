@@ -9,7 +9,7 @@ Tests are grouped by how much real I/O they touch:
 Each test gets its layer's marker from its folder, so `pytest -m "not e2e"` works
 without marking anything by hand.
 
-Tests marked `live_api` call the real Anthropic API. They are skipped unless the `-m`
+Tests marked `live_api` call a real LLM API and cost tokens. They are skipped unless the `-m`
 expression names them (`pytest -m live_api`), so no other selection can run them by accident.
 """
 
@@ -25,7 +25,7 @@ TESTS_ROOT = Path(__file__).parent
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     live_api_selected = "live_api" in config.getoption("markexpr", "")
-    skip_live_api = pytest.mark.skip(reason="calls the real Anthropic API: run with -m live_api")
+    skip_live_api = pytest.mark.skip(reason="calls a real LLM API: run with -m live_api")
     for item in items:
         layer = item.path.relative_to(TESTS_ROOT).parts[0]
         if layer not in LAYERS:
