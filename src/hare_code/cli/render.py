@@ -19,8 +19,13 @@ the tool calls it asked for:
     > How many lines in README?
       tokens  in 296  out 48 (reasoning 27)  cache read 0  cache write n/a
       -> read_file path=README.md
+      ok read_file  1ms
+    README.md has 134 lines.
+      tokens  in 2485  out 92 (reasoning 40)  cache read 0  cache write n/a
+      turn total  in 2781  out 140 (reasoning 67)  cache read 0  cache write n/a
 
-n/a: the provider did not report that number.
+Every turn ends with its total, even one that failed or was cancelled (only the calls
+that replied are in it). n/a: the provider did not report that number.
 
 llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
 uses it for a "thinking" indicator instead.
@@ -73,26 +78,31 @@ class TerminalRenderer:
                     self._line(f"  error {name}  {ms}ms  {_shorten(result.content)}")
                 else:
                     self._line(f"  ok {name}  {ms}ms")
-            case TurnFinished():
-                self._line("")
-            case TurnFailed(error=error):
+            case TurnFinished(usage=usage):
+                self._end_turn(usage)
+            case TurnFailed(error=error, usage=usage):
                 self._line(f"! turn failed: {error}")
-                self._line("")
-            case TurnCancelled():
+                self._end_turn(usage)
+            case TurnCancelled(usage=usage):
                 self._line("! cancelled")
-                self._line("")
+                self._end_turn(usage)
+
+    def _end_turn(self, usage: Usage | None) -> None:
+        if usage is not None:
+            self._line(f"  {describe_usage(usage, label='turn total')}")
+        self._line("")
 
     def _line(self, text: str) -> None:
         print(text, file=self._out, flush=True)
 
 
-def describe_usage(usage: Usage) -> str:
+def describe_usage(usage: Usage, label: str = "tokens") -> str:
     """`tokens  in 296  out 48 (reasoning 27)  cache read 0  cache write n/a`"""
     out = f"out {usage.output_tokens}"
     if usage.reasoning_tokens is not None:
         out += f" (reasoning {usage.reasoning_tokens})"
     return (
-        f"tokens  in {usage.input_tokens}  {out}"
+        f"{label}  in {usage.input_tokens}  {out}"
         f"  cache read {_count(usage.cache_read_tokens)}"
         f"  cache write {_count(usage.cache_write_tokens)}"
     )

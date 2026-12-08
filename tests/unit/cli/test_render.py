@@ -97,6 +97,24 @@ def test_usage_without_reasoning_or_cache_figures() -> None:
     assert render(event) == "  tokens  in 10  out 2  cache read n/a  cache write n/a\n"
 
 
+TOTAL = Usage(input_tokens=2781, output_tokens=140, cache_read_tokens=0, reasoning_tokens=67)
+TOTAL_LINE = "  turn total  in 2781  out 140 (reasoning 67)  cache read 0  cache write n/a\n"
+
+
+def test_a_finished_turn_shows_its_total_before_the_blank_line() -> None:
+    assert render(TurnFinished(turn=1, steps=2, usage=TOTAL)) == TOTAL_LINE + "\n"
+
+
+def test_failed_and_cancelled_turns_show_their_totals_too() -> None:
+    failed = render(TurnFailed(turn=1, error="LLMError: HTTP 503", usage=TOTAL))
+    assert failed == "! turn failed: LLMError: HTTP 503\n" + TOTAL_LINE + "\n"
+    assert render(TurnCancelled(turn=1, usage=TOTAL)) == "! cancelled\n" + TOTAL_LINE + "\n"
+
+
+def test_no_total_line_without_usage() -> None:
+    assert render(TurnFinished(turn=1, steps=1)) == "\n"
+
+
 def test_a_tool_error_shows_its_message() -> None:
     result = ToolResultBlock(tool_use_id="t1", content="file not found: x.md", is_error=True)
     text = render(ToolFinished(turn=1, name="read_file", result=result, duration_ms=0))

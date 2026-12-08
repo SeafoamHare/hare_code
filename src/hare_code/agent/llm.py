@@ -14,7 +14,7 @@ records every call so a test can check what the model was sent.
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
@@ -44,6 +44,31 @@ class Usage(BaseModel):
     cache_read_tokens: NonNegativeInt | None = None
     cache_write_tokens: NonNegativeInt | None = None
     reasoning_tokens: NonNegativeInt | None = None
+
+    def __add__(self, other: Self) -> Self:
+        """Field by field. A count one side did not report stays unreported in the sum."""
+        return type(self)(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=_add(self.cache_read_tokens, other.cache_read_tokens),
+            cache_write_tokens=_add(self.cache_write_tokens, other.cache_write_tokens),
+            reasoning_tokens=_add(self.reasoning_tokens, other.reasoning_tokens),
+        )
+
+
+def _add(a: int | None, b: int | None) -> int | None:
+    return None if a is None or b is None else a + b
+
+
+def total_usage(usages: Iterable[Usage | None]) -> Usage | None:
+    """The sum of several calls' usage; None if there were none, or if any call's usage is
+    unknown, since a total that leaves a call out would look complete and be too low."""
+    total: Usage | None = None
+    for usage in usages:
+        if usage is None:
+            return None
+        total = usage if total is None else total + usage
+    return total
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +105,10 @@ class ScriptExhaustedError(RuntimeError):
 
 
 class ScriptedLLM:
-    def __init__(self, script: Iterable[Message]) -> None:
+    def __init__(self, script: Iterable[Message], *, usage: Usage | None = None) -> None:
+        """usage: reported on every reply, for tests of token accounting."""
         self._script = tuple(script)
+        self._usage = usage
         for index, message in enumerate(self._script):
             if message.role != "assistant":
                 raise ValueError(f"script[{index}] must be an assistant message")
@@ -99,4 +126,4 @@ class ScriptedLLM:
             )
         message = self._script[index]
         stop_reason: StopReason = "tool_use" if message.tool_uses else "end_turn"
-        return LLMReply(message=message, stop_reason=stop_reason)
+        return LLMReply(message=message, stop_reason=stop_reason, usage=self._usage)

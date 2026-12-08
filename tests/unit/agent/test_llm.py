@@ -2,7 +2,14 @@
 
 import pytest
 
-from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, ScriptExhaustedError
+from hare_code.agent.llm import (
+    LLM,
+    LLMReply,
+    ScriptedLLM,
+    ScriptExhaustedError,
+    Usage,
+    total_usage,
+)
 from hare_code.agent.messages import (
     HistoryError,
     Message,
@@ -61,3 +68,46 @@ def test_reply_must_be_an_assistant_message() -> None:
     message: Message = user("hi")
     with pytest.raises(ValueError, match="assistant"):
         LLMReply(message=message, stop_reason="end_turn")
+
+
+# ---- token usage
+
+FULL = Usage(
+    input_tokens=100,
+    output_tokens=10,
+    cache_read_tokens=60,
+    cache_write_tokens=5,
+    reasoning_tokens=4,
+)
+
+
+def test_usage_adds_field_by_field() -> None:
+    total = FULL + FULL
+    assert total == Usage(
+        input_tokens=200,
+        output_tokens=20,
+        cache_read_tokens=120,
+        cache_write_tokens=10,
+        reasoning_tokens=8,
+    )
+
+
+def test_an_unreported_count_stays_unreported_in_a_sum() -> None:
+    partial = Usage(input_tokens=1, output_tokens=1, cache_read_tokens=0)
+    total = FULL + partial
+    assert (total.input_tokens, total.cache_read_tokens) == (101, 60)
+    assert total.cache_write_tokens is None
+    assert total.reasoning_tokens is None
+
+
+def test_total_usage() -> None:
+    assert total_usage([FULL, FULL, FULL]) == FULL + FULL + FULL
+    assert total_usage([FULL]) == FULL
+    assert total_usage([]) is None
+    assert total_usage([FULL, None]) is None  # a total missing a call would be too low
+
+
+async def test_scripted_llm_can_report_usage() -> None:
+    llm = ScriptedLLM([assistant("a")], usage=FULL)
+    reply = await llm.complete(system="", messages=[user("hi")], tools=[])
+    assert reply.usage == FULL

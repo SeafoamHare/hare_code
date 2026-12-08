@@ -66,7 +66,13 @@ S1 的 agent 迴圈還沒搬進 `hare-core`，`hare chat --local` 直接在 `har
 #### token 用量
 
 真模型的每次回覆後面多一行 `tokens  in 343  out 31 (reasoning 27)  cache read 0  cache write n/a`，
-記錄檔的 `llm.replied` 事件也帶著同樣的 `usage`：
+記錄檔的 `llm.replied` 事件也帶著同樣的 `usage`。每一輪最後還有一行 `turn total ...`，是這一輪所有回覆的加總，
+記錄在 `turn.finished`（或 `turn.failed`、`turn.cancelled`）的 `usage`：
+
+- 失敗或取消的一輪也有加總，但只算已經回覆的呼叫；被中斷的那次呼叫花了多少，API 沒告訴我們。
+- 某個欄位只要有一次呼叫沒回報，加總就是 `n/a`，免得少算一次卻看起來像完整的數字。
+
+各欄位：
 
 | 欄位 | 意思 | NIM 回應裡的來源 |
 |---|---|---|

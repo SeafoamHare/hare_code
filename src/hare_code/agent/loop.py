@@ -37,7 +37,7 @@ from hare_code.agent.events import (
     TurnFinished,
     TurnStarted,
 )
-from hare_code.agent.llm import LLM
+from hare_code.agent.llm import LLM, Usage, total_usage
 from hare_code.agent.messages import (
     Message,
     TextBlock,
@@ -73,12 +73,14 @@ async def run_turn(
     _add_user_text(history, user_text)
     turn = _turn_number(history)
     events.emit(TurnStarted(turn=turn, text=user_text))
+    usages: list[Usage | None] = []  # one per reply, summed on every way out of the turn
     try:
         for step in range(1, max_steps + 1):
             events.emit(LLMRequested(turn=turn, step=step))
             # A tuple: no LLM implementation can change or keep a live reference to our list.
             reply = await llm.complete(system=system, messages=tuple(history), tools=tools.specs())
             history.append(reply.message)
+            usages.append(reply.usage)
             events.emit(
                 LLMReplied(
                     turn=turn,
@@ -90,15 +92,16 @@ async def run_turn(
             )
             calls = reply.message.tool_uses
             if not calls:
-                events.emit(TurnFinished(turn=turn, steps=step))
+                events.emit(TurnFinished(turn=turn, steps=step, usage=total_usage(usages)))
                 return reply.message
             await _answer(history, calls, tools, events, turn)
         raise MaxStepsExceededError(f"no final answer after {max_steps} LLM calls")
     except asyncio.CancelledError:
-        events.emit(TurnCancelled(turn=turn))
+        events.emit(TurnCancelled(turn=turn, usage=total_usage(usages)))
         raise
     except Exception as exc:
-        events.emit(TurnFailed(turn=turn, error=f"{type(exc).__name__}: {exc}"))
+        error = f"{type(exc).__name__}: {exc}"
+        events.emit(TurnFailed(turn=turn, error=error, usage=total_usage(usages)))
         raise
 
 

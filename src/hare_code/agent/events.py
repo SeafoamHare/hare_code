@@ -84,10 +84,16 @@ class ToolFinished(_Event):
 
 
 class TurnFinished(_Event):
-    """The LLM gave a final answer (the last llm.replied) after `steps` calls."""
+    """The LLM gave a final answer (the last llm.replied) after `steps` calls.
+
+    usage, here and on turn.failed and turn.cancelled, is the sum of the turn's
+    llm.replied usages (llm.total_usage): None when the LLM does not count tokens. A call
+    cut short by an error or a cancel never replied, so whatever it cost is not in it.
+    """
 
     type: Literal["turn.finished"] = "turn.finished"
     steps: PositiveInt
+    usage: Usage | None = None
 
 
 class TurnFailed(_Event):
@@ -95,10 +101,12 @@ class TurnFailed(_Event):
 
     type: Literal["turn.failed"] = "turn.failed"
     error: str
+    usage: Usage | None = None  # the calls that replied before the failure
 
 
 class TurnCancelled(_Event):
     type: Literal["turn.cancelled"] = "turn.cancelled"
+    usage: Usage | None = None  # the calls that replied before the cancel
 
 
 type AgentEvent = Annotated[

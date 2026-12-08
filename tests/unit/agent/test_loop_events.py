@@ -16,11 +16,12 @@ from hare_code.agent.events import (
     RecordingSink,
     ToolFinished,
     ToolStarted,
+    TurnCancelled,
     TurnFailed,
     TurnFinished,
     TurnStarted,
 )
-from hare_code.agent.llm import LLMReply, ScriptedLLM, ScriptExhaustedError
+from hare_code.agent.llm import LLMReply, ScriptedLLM, ScriptExhaustedError, Usage
 from hare_code.agent.loop import INTERRUPTED, MaxStepsExceededError, run_turn
 from hare_code.agent.messages import (
     Message,
@@ -274,3 +275,71 @@ async def test_a_broken_observer_does_not_break_the_turn(tools: ToolRegistry) ->
 
     assert final == assistant("hello")
     assert [r.seq for r in got] == [1, 2, 3, 4]
+
+
+# ---- token totals
+
+STEP = Usage(input_tokens=100, output_tokens=10, cache_read_tokens=40, reasoning_tokens=3)
+
+
+async def test_a_finished_turn_carries_the_sum_of_its_steps(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant(read("t1", "README.md")), assistant("3 lines")], usage=STEP)
+    sink = RecordingSink()
+    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    assert sink.events[-1] == TurnFinished(turn=1, steps=2, usage=STEP + STEP)
+
+
+async def test_each_turn_has_its_own_total(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM(
+        [assistant(read("t1", "README.md")), assistant("a"), assistant("b")], usage=STEP
+    )
+    history: list[Message] = []
+    sink = RecordingSink()
+    await run_turn(history, "one", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn(history, "two", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    finished = [event for event in sink.events if isinstance(event, TurnFinished)]
+    assert [event.usage for event in finished] == [STEP + STEP, STEP]
+
+
+async def test_no_total_when_the_llm_does_not_count_tokens(tools: ToolRegistry) -> None:
+    sink = RecordingSink()
+    await run_turn(
+        [], "hi", llm=ScriptedLLM([assistant("hello")]), tools=tools, system=SYSTEM, events=sink
+    )
+    assert sink.events[-1] == TurnFinished(turn=1, steps=1, usage=None)
+
+
+async def test_a_failed_turn_carries_what_the_replies_before_it_cost(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant(read("t1", "README.md"))], usage=STEP)  # step 2 has no reply
+    sink = RecordingSink()
+    with pytest.raises(ScriptExhaustedError):
+        await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    failed = sink.events[-1]
+    assert isinstance(failed, TurnFailed)
+    assert failed.usage == STEP
+
+
+async def test_a_cancelled_turn_carries_what_the_replies_before_it_cost(
+    tools: ToolRegistry,
+) -> None:
+    waiting = asyncio.Event()
+
+    class OneThenHang:
+        async def complete(
+            self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+        ) -> LLMReply:
+            if len(messages) == 1:
+                return LLMReply(assistant(read("t1", "README.md")), "tool_use", usage=STEP)
+            waiting.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    sink = RecordingSink()
+    task = asyncio.create_task(
+        run_turn([], "go", llm=OneThenHang(), tools=tools, system=SYSTEM, events=sink)
+    )
+    await waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert sink.events[-1] == TurnCancelled(turn=1, usage=STEP)
