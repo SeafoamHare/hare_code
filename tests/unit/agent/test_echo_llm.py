@@ -1,0 +1,103 @@
+"""EchoLLM: reads the files a message names, reports the results, otherwise echoes."""
+
+from pathlib import Path
+
+import pytest
+
+from hare_code.agent.echo_llm import MAX_READS, PREFIX, EchoLLM, file_paths
+from hare_code.agent.loop import run_turn
+from hare_code.agent.messages import (
+    HistoryError,
+    Message,
+    ToolResultBlock,
+    ToolUseBlock,
+    assistant,
+    user,
+)
+from hare_code.agent.tools import READ_FILE, ToolContext, ToolRegistry, default_tools
+
+SPECS = [READ_FILE.spec()]
+
+
+@pytest.mark.parametrize(
+    ("text", "paths"),
+    [
+        ("hello there", []),
+        ("How long is README.md?", ["README.md"]),
+        ("Read README.md.", ["README.md"]),  # sentence punctuation is not part of the name
+        ("README.md有幾行", ["README.md"]),  # CJK right after the name
+        ("look at src/hare_code/config.py and docs/", ["src/hare_code/config.py", "docs/"]),
+        ("a.md b.md a.md", ["a.md", "b.md"]),  # no repeats
+        ("pi is 3.14, version 1.2.3", []),  # numbers are not files
+        (".env and .gitignore", []),  # a leading dot alone does not make a name
+        ("config/.env", ["config/.env"]),  # a "/" does
+        (" ".join(f"f{n}.py" for n in range(9)), [f"f{n}.py" for n in range(MAX_READS)]),
+    ],
+)
+def test_file_paths(text: str, paths: list[str]) -> None:
+    assert file_paths(text) == paths
+
+
+async def test_echoes_text_without_files() -> None:
+    reply = await EchoLLM().complete(system="", messages=[user("hello")], tools=SPECS)
+    assert reply.message == assistant(f"{PREFIX}You said: hello")
+    assert reply.stop_reason == "end_turn"
+
+
+async def test_asks_read_file_for_each_named_file() -> None:
+    reply = await EchoLLM().complete(system="", messages=[user("a.md and b.md")], tools=SPECS)
+    assert reply.message == assistant(
+        ToolUseBlock(id="toolu_001", name="read_file", input={"path": "a.md"}),
+        ToolUseBlock(id="toolu_002", name="read_file", input={"path": "b.md"}),
+    )
+    assert reply.stop_reason == "tool_use"
+
+
+async def test_echoes_when_read_file_is_not_offered() -> None:
+    reply = await EchoLLM().complete(system="", messages=[user("README.md")], tools=[])
+    assert reply.message == assistant(f"{PREFIX}You said: README.md")
+
+
+async def test_reports_each_result() -> None:
+    asked = assistant(
+        ToolUseBlock(id="t1", name="read_file", input={"path": "a.md"}),
+        ToolUseBlock(id="t2", name="read_file", input={"path": "b.md"}),
+        ToolUseBlock(id="t3", name="read_file", input={"path": "c.md"}),
+        ToolUseBlock(id="t4", name="read_file", input={"path": "d.md"}),
+    )
+    results = user(
+        ToolResultBlock(tool_use_id="t1", content="     1\tx\n     2\ty"),
+        ToolResultBlock(
+            tool_use_id="t2",
+            content="     1\tx\n[lines 1-1 shown; more follow. Call read_file with offset=2 to continue.]",
+        ),
+        ToolResultBlock(tool_use_id="t3", content="(empty file)"),
+        ToolResultBlock(tool_use_id="t4", content="file not found: d.md", is_error=True),
+    )
+    reply = await EchoLLM().complete(system="", messages=[user("go"), asked, results], tools=SPECS)
+    assert reply.message.text == (
+        f"{PREFIX}a.md: 2 lines\n"
+        "b.md: more than 1 lines\n"
+        "c.md: empty\n"
+        "d.md: error: file not found: d.md"
+    )
+
+
+async def test_rejects_a_broken_history() -> None:
+    with pytest.raises(HistoryError):
+        await EchoLLM().complete(system="", messages=[user("a"), user("b")], tools=SPECS)
+
+
+async def test_full_turns_with_real_tools(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("a\nb\nc\n")
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path))
+    history: list[Message] = []
+    llm = EchoLLM()
+
+    first = await run_turn(history, "How long is README.md?", llm=llm, tools=tools, system="")
+    second = await run_turn(history, "And nope.md?", llm=llm, tools=tools, system="")
+
+    assert first.text == f"{PREFIX}README.md: 3 lines"
+    assert second.text == f"{PREFIX}nope.md: error: file not found: nope.md"
+    ids = [call.id for message in history for call in message.tool_uses]
+    assert ids == ["toolu_001", "toolu_002"]  # unique across turns

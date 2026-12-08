@@ -11,6 +11,7 @@
 | `HARE_LOG_DIR` | `~/.hare/logs` | 滾動 log 檔放這裡（`hare-core.log`）；設成空字串就只寫 stderr |
 | `HARE_LOG_MAX_BYTES` | `10485760` | 單一 log 檔的上限（bytes，至少 1024），超過就滾動 |
 | `HARE_LOG_BACKUP_COUNT` | `5` | 保留幾個舊檔（`hare-core.log.1` … `.5`），0 表示不保留 |
+| `HARE_SESSION_DIR` | `~/.hare/sessions` | `hare chat` 把每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄 |
 
 優先順序，高的先：
 
@@ -31,12 +32,32 @@ cp .env.example .env
 
 ### 結束碼
 
-| 結束碼 | `hare ping` | `hare-core` |
-|---|---|---|
-| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 |
-| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 |
-| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 |
-| 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 |
+| 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare replay` |
+|---|---|---|---|---|
+| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | 整個檔案都顯示完 |
+| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | — | 沒有可回放的檔案，或檔案讀不到、已損壞 |
+| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入 | 設定無效，或命令列參數錯誤 |
+| 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — |
+
+### hare chat 與 hare replay
+
+S1 的 agent 迴圈還沒搬進 `hare-core`，`hare chat --local` 直接在 `hare` 的行程裡跑迴圈，
+用一個假 LLM（`EchoLLM`）：訊息裡提到檔名就呼叫 `read_file` 讀它，否則把話原樣回給你。
+
+| 參數 | 用途 |
+|---|---|
+| `--local` | 必填。不加的話會提示 S2 才能透過 `hare-core` 對話，結束碼 2 |
+| `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕 |
+| `--max-steps N` | 一輪最多呼叫幾次 LLM，預設 20 |
+| `--record FILE` | 記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl` |
+| `--no-record` | 這次不記錄 |
+
+- 按 Ctrl+C 會停掉正在跑的這一輪，對話繼續；在提示字元按 Ctrl+C 才會結束（結束碼 130）。
+- log 只寫到 `$HARE_LOG_DIR/hare-chat.log`，不寫 stderr，免得混進對話裡。
+- 從管線輸入（`hare chat --local < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
+  輸出和 `hare replay` 一模一樣。
+
+`hare replay FILE` 照原樣重播一個記錄檔；不給檔案時，重播 `HARE_SESSION_DIR` 裡最近寫入的那一個。
 
 ### 生命週期
 

@@ -38,13 +38,17 @@ MAX_SUMMARY_CHARS = 100
 class TerminalRenderer:
     """An EventBus handler that prints each event to `out`."""
 
-    def __init__(self, out: TextIO) -> None:
+    def __init__(self, out: TextIO, *, show_user_text: bool = True) -> None:
+        """show_user_text=False for an interactive chat, where the user's line is already
+        on screen after the prompt."""
         self._out = out
+        self._show_user_text = show_user_text
 
     def __call__(self, record: Record) -> None:
         match record.event:
             case TurnStarted(text=text):
-                self._line(f"> {text}")
+                if self._show_user_text:
+                    self._line(f"> {text}")
             case LLMRequested():
                 pass
             case LLMReplied(message=message):

@@ -49,6 +49,28 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 
 位址、port、log 格式與位置、`.env` 的設定方式，以及常見錯誤的處理，見 [RUNBOOK](docs/RUNBOOK.md)。
 
+### 不開 agent，直接試 agent 迴圈（S1）
+
+`hare chat --local` 在 CLI 的行程裡跑 agent 迴圈，用的是假 LLM：
+訊息裡提到檔名，它就呼叫 `read_file` 去讀，否則把話原樣回給你。不需要先啟動 `hare-core`。
+
+```bash
+uv run hare chat --local
+```
+
+```text
+> README.md 有幾行？
+  -> read_file path=README.md
+  ok read_file  1ms
+(fake LLM) README.md: 118 lines
+```
+
+每次對話都記錄在 `~/.hare/sessions/`，之後可以照原樣重播最近的一次：
+
+```bash
+uv run hare replay
+```
+
 ## 開發
 
 | 指令 | 做什麼 |
@@ -78,6 +100,7 @@ src/hare_code/
     commands.py   每個方法的 params / result 模型，以及 METHODS 註冊表
     events.py     agent 主動推送的事件（S2 預留）
     transport.py  預設位址
+  agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
   core/         agent（hare-core）：TCP server、分派、handler
   cli/          hare 指令
   rpc_client.py 所有 client 共用的連線與呼叫

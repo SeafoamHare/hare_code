@@ -32,6 +32,7 @@ ENV_VARS = {
     "log_dir": "HARE_LOG_DIR",
     "log_max_bytes": "HARE_LOG_MAX_BYTES",
     "log_backup_count": "HARE_LOG_BACKUP_COUNT",
+    "session_dir": "HARE_SESSION_DIR",
 }
 
 
@@ -58,6 +59,8 @@ class Config(BaseModel):
     log_dir: Path | None = Path("~/.hare/logs").expanduser()
     log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
     log_backup_count: int = Field(default=5, ge=0)
+    # Where `hare chat` records sessions for `hare replay`. None (set to empty): no recording.
+    session_dir: Path | None = Path("~/.hare/sessions").expanduser()
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -69,7 +72,7 @@ class Config(BaseModel):
     def _lower(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value
 
-    @field_validator("log_dir", mode="before")
+    @field_validator("log_dir", "session_dir", mode="before")
     @classmethod
     def _expand_or_disable(cls, value: object) -> object:
         if isinstance(value, str | Path):

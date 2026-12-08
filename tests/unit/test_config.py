@@ -96,6 +96,12 @@ def test_log_defaults() -> None:
     assert config.log_dir == Path.home() / ".hare" / "logs"
 
 
+def test_session_dir_default_empty_and_home() -> None:
+    assert Config().session_dir == Path.home() / ".hare" / "sessions"
+    assert load_config({"HARE_SESSION_DIR": ""}).session_dir is None
+    assert load_config({"HARE_SESSION_DIR": "~/s"}).session_dir == Path.home() / "s"
+
+
 def test_log_level_and_format_ignore_case() -> None:
     config = load_config({"HARE_LOG_LEVEL": "debug", "HARE_LOG_FORMAT": "JSON"})
 

@@ -68,6 +68,14 @@ def test_a_tool_round() -> None:
     )
 
 
+def test_user_text_can_be_hidden_for_an_interactive_prompt() -> None:
+    out = io.StringIO()
+    renderer = TerminalRenderer(out, show_user_text=False)
+    renderer(Record(seq=1, at=AT, event=TurnStarted(turn=1, text="typed already")))
+    renderer(Record(seq=2, at=AT, event=TurnFinished(turn=1, steps=1)))
+    assert out.getvalue() == "\n"
+
+
 def test_a_reply_with_only_tool_calls_prints_no_empty_line() -> None:
     message = assistant(CALL)
     assert render(LLMReplied(turn=1, step=1, message=message, stop_reason="tool_use")) == ""

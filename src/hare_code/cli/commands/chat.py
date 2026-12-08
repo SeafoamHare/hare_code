@@ -1,0 +1,155 @@
+"""`hare chat --local`: talk to the agent loop in this process, with a fake LLM.
+
+S1 has no real LLM yet and the loop does not run in hare-core: --local runs run_turn
+right here with EchoLLM and the built-in tools. Chatting through hare-core comes in S2.
+
+    $ hare chat --local
+    hare chat: local, fake LLM, workspace /path/to/project. Ctrl+D quits, Ctrl+C stops a turn.
+    hare: recording to /Users/you/.hare/sessions/20261208-101530-4242.jsonl
+    > How long is README.md?
+      -> read_file path=README.md
+      ok read_file  1ms
+    (fake LLM) README.md: 120 lines
+
+With piped input (`hare chat --local < questions.txt`) there is no prompt and each line
+is shown as `> text`, so the output reads exactly like `hare replay` of the session.
+
+Exit codes: 0 on Ctrl+D or end of input, 2 for a bad flag or an unwritable log or
+session file, 130 on Ctrl+C at the prompt. Ctrl+C during a turn only stops that turn.
+"""
+
+import argparse
+import asyncio
+import contextlib
+import importlib
+import logging
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import EventBus
+from hare_code.agent.loop import run_turn
+from hare_code.agent.messages import Message
+from hare_code.agent.recorder import JsonlRecorder
+from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
+from hare_code.cli.render import TerminalRenderer
+from hare_code.config import Config
+from hare_code.logs import configure_logging
+
+log = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = (
+    "You are hare, a coding agent. Use the tools to look at the workspace before you answer."
+)
+EXIT_INTERRUPTED = 130
+
+
+def run(args: argparse.Namespace, config: Config) -> int:
+    if not args.local:
+        print(
+            "hare: chat through hare-core comes in S2; use `hare chat --local` for now",
+            file=sys.stderr,
+        )
+        return 2
+    if args.max_steps < 1:
+        print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        context = ToolContext(args.workspace or Path.cwd())
+    except ValueError as exc:
+        print(f"hare: --workspace: {exc}", file=sys.stderr)
+        return 2
+    try:
+        log_file = configure_logging(config, "hare-chat.log", to_stream=False)
+    except OSError as exc:
+        print(f"hare: cannot write logs to {config.log_dir}: {exc}", file=sys.stderr)
+        return 2
+
+    session_file = _session_file(args, config)
+    try:
+        recorder = JsonlRecorder(session_file) if session_file else None
+    except OSError as exc:
+        print(f"hare: cannot record to {session_file}: {exc}", file=sys.stderr)
+        return 2
+
+    interactive = sys.stdin.isatty()
+    bus = EventBus()
+    bus.subscribe(TerminalRenderer(sys.stdout, show_user_text=not interactive))
+    if interactive:
+        _enable_line_editing()
+        print(
+            f"hare chat: local, fake LLM, workspace {context.workspace}. "
+            "Ctrl+D quits, Ctrl+C stops a turn.",
+            file=sys.stderr,
+        )
+    if recorder is not None:
+        bus.subscribe(recorder)
+        print(f"hare: recording to {recorder.path}", file=sys.stderr)
+    log.info(
+        "chat started",
+        extra={
+            "workspace": str(context.workspace),
+            "session_file": str(session_file) if session_file else None,
+            "log_file": str(log_file) if log_file else None,
+        },
+    )
+
+    try:
+        return _repl(bus, ToolRegistry(default_tools(), context), args.max_steps, interactive)
+    finally:
+        if recorder is not None:
+            recorder.close()
+
+
+def _session_file(args: argparse.Namespace, config: Config) -> Path | None:
+    if args.no_record:
+        return None
+    if args.record is not None:
+        return Path(args.record)
+    if config.session_dir is None:
+        return None
+    # The pid keeps two chats started in the same second apart.
+    return config.session_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.jsonl"
+
+
+def _repl(bus: EventBus, tools: ToolRegistry, max_steps: int, interactive: bool) -> int:
+    llm = EchoLLM()
+    history: list[Message] = []
+    while True:
+        try:
+            text = input("> " if interactive else "")
+        except EOFError:
+            if interactive:
+                print(file=sys.stderr)  # end the prompt line Ctrl+D left open
+            return 0
+        except KeyboardInterrupt:
+            print(file=sys.stderr)
+            return EXIT_INTERRUPTED
+        if not text.strip():
+            continue
+        try:
+            asyncio.run(
+                run_turn(
+                    history,
+                    text,
+                    llm=llm,
+                    tools=tools,
+                    system=SYSTEM_PROMPT,
+                    max_steps=max_steps,
+                    events=bus,
+                )
+            )
+        except KeyboardInterrupt:
+            # asyncio.run cancelled the turn: it showed turn.cancelled and left the history
+            # valid, so the chat goes on.
+            continue
+        except Exception:
+            log.exception("turn failed")  # the renderer already showed turn.failed
+
+
+def _enable_line_editing() -> None:
+    """Arrow keys and history for input(), where the platform has readline."""
+    with contextlib.suppress(ImportError):
+        importlib.import_module("readline")
