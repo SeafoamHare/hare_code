@@ -364,7 +364,7 @@ response 只表示「取消的要求已經送達」。turn 真正停下來，要
 
 | 位置 | 改動 |
 |---|---|
-| `rpc_client.py` | 加一個背景讀取 task：回應依 `id` 交給等待中的 future，`method: "event"` 的 notification 放進事件佇列。逾時後不必再關閉整條連線，因為晚到的回應可以依 `id` 丟掉 |
+| `rpc_client.py` | **已完成。** 一個 `asyncio.Task` 執行 `RpcClient._read_loop()`，是連線唯一的讀取者：回應依 `id` 交給等待中的 `Future`，事件交給 `connect(on_event=...)` 傳入的處理函式（它必須很快、不阻塞），不認得的 notification 記 log 後略過。逾時或取消只讓那個呼叫失敗，晚到的回應依 `id` 丟掉，連線照常使用。流程見 [ping 一次往返](ping-round-trip.md) 的 C |
 | `core/server.py` | 每條連線只有一個寫出者（寫入佇列或 lock），回應和事件不能交錯寫成半行。daemon 推送事件時不能被 `writer.drain()` 卡住，所以每條連線有自己的有界佇列；佇列滿了就記 log 並關閉那條連線，不拖慢 agent |
 | `core/dispatch.py` | 現在 handler 只收到 params。`session.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 16 步），所以 handler 要多收一個連線物件，或由 server 另外傳入 |
 | `core/` 新增 `sessions.py` | `AgentRunner`：保管 history、LLM、工具、EventBus、錄影檔，並管理背景 turn task |

@@ -1,9 +1,12 @@
-"""RpcClient: one ClientError subclass for each way a call can fail."""
+"""RpcClient: replies reach their calls, events reach the handler, and each failure has its own
+ClientError subclass."""
 
 import asyncio
 import contextlib
 import errno
-from collections.abc import AsyncIterator, Callable
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime
 
 import pytest
 
@@ -11,6 +14,7 @@ from hare_code.core.dispatch import Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.protocol.envelope import METHOD_NOT_FOUND
+from hare_code.protocol.events import EventNotification, EventParams, TurnStartedEvent
 from hare_code.rpc_client import (
     AgentTimeout,
     AgentUnavailable,
@@ -59,6 +63,54 @@ async def slow_agent(delay: float) -> AsyncIterator[int]:
         await server.close()
 
 
+type Handle = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
+
+
+@contextlib.asynccontextmanager
+async def scripted_agent(handle: Handle) -> AsyncIterator[int]:
+    """An agent whose whole side of the conversation is `handle`."""
+
+    async def run(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(ConnectionError):
+            await handle(reader, writer)
+        writer.close()
+
+    server = await asyncio.start_server(run, "127.0.0.1", 0)
+    async with server:
+        yield int(server.sockets[0].getsockname()[1])
+
+
+async def read_id(reader: asyncio.StreamReader) -> int:
+    request = json.loads(await reader.readline())
+    return int(request["id"])
+
+
+def pong_line(request_id: int, version: str = "x") -> bytes:
+    reply = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": {"server_version": version, "uptime_ms": 0},
+    }
+    return json.dumps(reply).encode() + b"\n"
+
+
+def event_params(turn: int = 1) -> EventParams:
+    return EventParams(
+        session_id="s-1",
+        seq=turn,
+        at=datetime.now(UTC),
+        event=TurnStartedEvent(turn=turn, text="hi"),
+    )
+
+
+def event_line(params: EventParams) -> bytes:
+    return EventNotification(jsonrpc="2.0", params=params).model_dump_json().encode() + b"\n"
+
+
+async def call_ping(client: RpcClient, timeout: float = 2.0) -> PongResult:
+    return await client.call(PingCommand.METHOD, PingCommand(), PongResult, timeout)
+
+
 async def ping(port: int, timeout: float = 2.0) -> PongResult:
     async with await RpcClient.connect("127.0.0.1", port) as client:
         return await client.call(PingCommand.METHOD, PingCommand(), PongResult, timeout)
@@ -93,30 +145,28 @@ async def test_agent_error_keeps_the_connection_usable(agent_server: SocketServe
         await client.call(PingCommand.METHOD, PingCommand(), PongResult)
 
 
-# ---- a failed call leaves no stale reply behind for the next one
+# ---- a failed call leaves the connection usable; its late reply is dropped
 
 
-async def test_call_after_timeout_fails_fast_instead_of_reading_the_stale_reply() -> None:
+async def test_call_after_timeout_gets_its_own_reply_not_the_stale_one() -> None:
     async with slow_agent(0.2) as port, await RpcClient.connect("127.0.0.1", port) as client:
         with pytest.raises(AgentTimeout):
             await client.call(SLOW, PingCommand(), PongResult, timeout=0.05)
-        # The first call's reply arrives later; it must not be read as this call's reply.
-        with pytest.raises(AgentUnavailable, match="reconnect"):
-            await client.call(SLOW, PingCommand(), PongResult, timeout=1.0)
+        # The first call's reply arrives later and is dropped by its id; this call gets its own.
+        await client.call(SLOW, PingCommand(), PongResult, timeout=1.0)
 
 
-async def test_call_after_cancel_fails_fast() -> None:
+async def test_call_after_cancel_still_works() -> None:
     async with slow_agent(0.2) as port, await RpcClient.connect("127.0.0.1", port) as client:
         task = asyncio.create_task(client.call(SLOW, PingCommand(), PongResult))
         await asyncio.sleep(0.05)  # the request is out, its reply is not
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        with pytest.raises(AgentUnavailable, match="reconnect"):
-            await client.call(SLOW, PingCommand(), PongResult, timeout=1.0)
+        await client.call(SLOW, PingCommand(), PongResult, timeout=1.0)
 
 
-async def test_call_after_out_of_sync_reply_fails_fast() -> None:
+async def test_reply_to_a_never_issued_id_breaks_the_connection() -> None:
     wrong_id = b'{"jsonrpc": "2.0", "id": 99, "result": {}}\n'
     async with fake_agent(wrong_id) as port, await RpcClient.connect("127.0.0.1", port) as client:
         with pytest.raises(ProtocolError):
@@ -181,3 +231,121 @@ async def test_bad_reply_is_protocol_error(reply: bytes) -> None:
     async with fake_agent(reply) as port:
         with pytest.raises(ProtocolError):
             await ping(port)
+
+
+# ---- replies and events interleaved on one connection
+
+
+async def test_event_before_the_reply_goes_to_the_handler() -> None:
+    sent = event_params()
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request_id = await read_id(reader)
+        writer.write(event_line(sent) + pong_line(request_id))
+        await reader.read()
+
+    received: list[EventParams] = []
+    async with (
+        scripted_agent(handle) as port,
+        await RpcClient.connect("127.0.0.1", port, on_event=received.append) as client,
+    ):
+        await call_ping(client)
+    assert received == [sent]
+
+
+async def test_event_with_no_call_waiting_still_reaches_the_handler() -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request_id = await read_id(reader)
+        writer.write(pong_line(request_id) + event_line(event_params()))
+        await reader.read()
+
+    arrived = asyncio.Event()
+    async with scripted_agent(handle) as port:
+        client = await RpcClient.connect("127.0.0.1", port, on_event=lambda _: arrived.set())
+        async with client:
+            await call_ping(client)
+            await asyncio.wait_for(arrived.wait(), 1.0)
+
+
+async def test_replies_in_reverse_order_reach_their_own_calls() -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        first, second = await read_id(reader), await read_id(reader)
+        writer.write(pong_line(second, str(second)) + pong_line(first, str(first)))
+        await reader.read()
+
+    async with scripted_agent(handle) as port, await RpcClient.connect("127.0.0.1", port) as client:
+        one, two = await asyncio.gather(call_ping(client), call_ping(client))
+    assert (one.server_version, two.server_version) == ("1", "2")
+
+
+async def test_failing_event_handler_does_not_stop_the_reader() -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request_id = await read_id(reader)
+        writer.write(event_line(event_params()) + pong_line(request_id))
+        await reader.read()
+
+    def explode(_: EventParams) -> None:
+        raise RuntimeError("display broke")
+
+    async with (
+        scripted_agent(handle) as port,
+        await RpcClient.connect("127.0.0.1", port, on_event=explode) as client,
+    ):
+        await call_ping(client)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(event_line(event_params()), id="event-without-handler"),
+        pytest.param(b'{"jsonrpc": "2.0", "method": "future.thing", "params": {}}\n', id="unknown"),
+        pytest.param(
+            b'{"jsonrpc": "2.0", "method": "event", "params": {"event": {"type": "new"}}}\n',
+            id="event-this-client-cannot-read",
+        ),
+    ],
+)
+async def test_notifications_the_client_cannot_use_are_skipped(line: bytes) -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request_id = await read_id(reader)
+        writer.write(line + pong_line(request_id))
+        await reader.read()
+
+    async with scripted_agent(handle) as port, await RpcClient.connect("127.0.0.1", port) as client:
+        await call_ping(client)
+
+
+async def test_lost_connection_fails_every_waiting_call() -> None:
+    async def handle(reader: asyncio.StreamReader, _: asyncio.StreamWriter) -> None:
+        await read_id(reader)
+        await read_id(reader)  # both requests are in; hang up without answering
+
+    async with scripted_agent(handle) as port, await RpcClient.connect("127.0.0.1", port) as client:
+        results = await asyncio.gather(call_ping(client), call_ping(client), return_exceptions=True)
+        with pytest.raises(AgentUnavailable, match="reconnect"):
+            await call_ping(client)
+    assert all(isinstance(r, AgentUnavailable) for r in results), results
+
+
+async def test_close_fails_a_waiting_call() -> None:
+    async with fake_agent(None, hang=True) as port:
+        client = await RpcClient.connect("127.0.0.1", port)
+        task = asyncio.create_task(call_ping(client, timeout=5.0))
+        await asyncio.sleep(0.05)
+        await client.close()
+        with pytest.raises(AgentUnavailable):
+            await task
+
+
+async def test_close_leaves_no_task_behind(agent_server: SocketServer) -> None:
+    async with await RpcClient.connect("127.0.0.1", agent_server.port) as client:
+        await call_ping(client)
+    # The in-process server may still be closing its side; only the client's tasks count.
+    leftover = [t for t in asyncio.all_tasks() if "RpcClient" in repr(t.get_coro())]
+    assert leftover == []
+
+
+async def test_close_twice_is_harmless(agent_server: SocketServer) -> None:
+    client = await RpcClient.connect("127.0.0.1", agent_server.port)
+    await client.close()
+    await client.close()

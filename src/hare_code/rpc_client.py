@@ -1,28 +1,58 @@
-"""Client side of the agent connection: send a typed command, get a typed result back.
+"""Client side of the agent connection: typed calls, and the events the agent pushes.
 
-Shared by every client (CLI now, TUI later). Mirrors the agent's error layering, but
-from the caller's side: each way a call can fail raises its own ClientError subclass.
+Shared by every client (CLI now, TUI later). One connection carries both answers to
+our calls and events nobody asked for, in any order. So nothing reads in `call`: one
+reader task per connection runs `_read_loop`, reads every line and routes it:
+
+    response to a waiting call     -> that call's Future, found by id
+    response to a call given up on -> dropped (it timed out or was cancelled)
+    event notification             -> on_event, the handler given to connect()
+    other notification             -> skipped (a newer agent may send kinds we do not know)
+    anything else                  -> the connection is broken
+
+    async with await RpcClient.connect(host, port, on_event=screen.on_agent_event) as client:
+        started = await client.call(TurnStartCommand.METHOD, command, TurnStartResult)
+
+on_event runs inside the reader: it must be quick and must not block, or the replies
+queued behind it wait too. A slow consumer puts the event on its own queue.
+
+Each way a call can fail raises its own ClientError subclass:
 
     connect fails / connection drops   AgentUnavailable
     connect or reply times out         AgentTimeout
-    reply breaks the protocol          ProtocolError   (bad JSON, wrong id, result shape)
+    reply breaks the protocol          ProtocolError   (bad line, unknown id, result shape)
     agent answered with an error       RpcCallError    (carries the JSON-RPC ErrorObject)
 
-After a timeout, a cancellation, a lost connection or an out-of-sync reply, the client
-closes the connection and every later call raises AgentUnavailable: open a new one.
-An RpcCallError or a result-shape ProtocolError leaves the connection usable.
+A timeout or a cancel fails only that call: the connection stays usable. A lost
+connection, or a line that breaks the protocol, fails every waiting call and closes
+the connection; every later call raises AgentUnavailable: open a new one. An
+RpcCallError or a result-shape ProtocolError leaves the connection usable.
 """
 
 import asyncio
 import contextlib
 import itertools
+import logging
+from collections.abc import Callable
 from types import TracebackType
 from typing import Self
 
 from pydantic import BaseModel, ValidationError
 
-from hare_code.protocol.envelope import ErrorObject, JsonRpcError, JsonRpcRequest, parse_response
+from hare_code.protocol.envelope import (
+    ErrorObject,
+    JsonRpcError,
+    JsonRpcNotification,
+    JsonRpcRequest,
+    JsonRpcResponse,
+)
+from hare_code.protocol.events import EventNotification, EventParams, parse_server_line
 from hare_code.protocol.transport import MAX_LINE_BYTES
+
+log = logging.getLogger(__name__)
+
+type EventHandler = Callable[[EventParams], None]
+"""Must be quick and must not block: it runs in the connection's only reader."""
 
 
 class ClientError(Exception):
@@ -48,28 +78,38 @@ class RpcCallError(ClientError):
 
 
 class RpcClient:
-    """One connection to the agent. Calls are sent one at a time, in order (ADR 0002)."""
+    """One connection to the agent. Calls may overlap; each reply finds its call by id.
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    Construct it inside a running event loop (connect() does): it starts its reader.
+    """
+
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        on_event: EventHandler | None = None,
+    ) -> None:
         self._reader = reader
         self._writer = writer
+        self._on_event = on_event
         self._ids = itertools.count(1)
-        self._lock = asyncio.Lock()
-        # Why the connection can no longer be trusted, or None while it can.
+        self._last_id = 0  # the highest id sent: a reply above it answers nothing we asked
+        # id -> (method, Future) for every call still waiting for its reply.
+        self._pending: dict[int, tuple[str, asyncio.Future[JsonRpcResponse]]] = {}
+        # How the connection broke, finishing "connection closed after it ...", or None.
         self._broken: str | None = None
-
-    def _abandon(self, reason: str) -> None:
-        """Close the connection: replies can no longer be matched to calls.
-
-        A call that gave up before its reply arrived leaves that reply in the stream, and
-        the next call would read it as its own. Closing turns every later call into a
-        clear AgentUnavailable instead of an endless run of wrong-id ProtocolErrors.
-        """
-        self._broken = reason
-        self._writer.close()
+        self._read_task = asyncio.get_running_loop().create_task(self._read_loop())
 
     @classmethod
-    async def connect(cls, host: str, port: int, timeout: float = 5.0) -> Self:
+    async def connect(
+        cls,
+        host: str,
+        port: int,
+        timeout: float = 5.0,
+        *,
+        on_event: EventHandler | None = None,
+    ) -> Self:
         try:
             async with asyncio.timeout(timeout):
                 reader, writer = await asyncio.open_connection(host, port, limit=MAX_LINE_BYTES)
@@ -79,41 +119,32 @@ class RpcClient:
             raise AgentUnavailable(
                 f"cannot reach the agent at {host}:{port} (is hare-core running?)"
             ) from exc
-        return cls(reader, writer)
+        return cls(reader, writer, on_event=on_event)
 
     async def call[R: BaseModel](
         self, method: str, params: BaseModel, result_model: type[R], timeout: float = 5.0
     ) -> R:
-        async with self._lock:
-            if self._broken is not None:
-                raise AgentUnavailable(
-                    f"{method}: connection closed after an earlier call {self._broken}; reconnect"
-                )
-            request_id = next(self._ids)
-            request = JsonRpcRequest(
-                jsonrpc="2.0", id=request_id, method=method, params=params.model_dump(mode="json")
+        if self._broken is not None:
+            raise AgentUnavailable(
+                f"{method}: connection closed after it {self._broken}; reconnect"
             )
-            try:
-                async with asyncio.timeout(timeout):
-                    line = await self._send_and_receive(request)
-            except TimeoutError as exc:
-                self._abandon("timed out")
-                raise AgentTimeout(f"{method}: no reply within {timeout}s") from exc
-            except BaseException:
-                # Cancelled, or the connection broke: a reply may still be on its way.
-                self._abandon("was cancelled or lost the connection")
-                raise
-
-            # Checked under the lock: once the reply stream is out of sync, no other
-            # call may slip in and read from it.
-            try:
-                response = parse_response(line)
-            except ValidationError as exc:
-                self._abandon("got a reply that is not JSON-RPC")
-                raise ProtocolError(f"{method}: reply is not a JSON-RPC response") from exc
-            if response.id != request_id:
-                self._abandon("got a reply with the wrong id")
-                raise ProtocolError(f"{method}: reply id {response.id!r}, expected {request_id!r}")
+        request_id = next(self._ids)
+        self._last_id = request_id
+        request = JsonRpcRequest(
+            jsonrpc="2.0", id=request_id, method=method, params=params.model_dump(mode="json")
+        )
+        # Registered before the request goes out: the reply may arrive before we await it.
+        future: asyncio.Future[JsonRpcResponse] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = (method, future)
+        try:
+            async with asyncio.timeout(timeout):
+                await self._send(method, request)
+                response = await future
+        except TimeoutError as exc:
+            raise AgentTimeout(f"{method}: no reply within {timeout}s") from exc
+        finally:
+            # A reply that arrives after this is dropped by the reader: its id is not pending.
+            self._pending.pop(request_id, None)
 
         if isinstance(response, JsonRpcError):
             raise RpcCallError(response.error)
@@ -123,21 +154,105 @@ class RpcClient:
             # Typically client and agent run different versions of the protocol.
             raise ProtocolError(f"{method}: result does not match {result_model.__name__}") from exc
 
-    async def _send_and_receive(self, request: JsonRpcRequest) -> bytes:
+    async def _send(self, method: str, request: JsonRpcRequest) -> None:
+        # write() is synchronous and takes the whole line, so overlapping calls never
+        # interleave half lines.
+        self._writer.write(request.model_dump_json().encode() + b"\n")
         try:
-            self._writer.write(request.model_dump_json().encode() + b"\n")
             await self._writer.drain()
-            line = await self._reader.readline()
-        except (OSError, ValueError) as exc:
-            # OSError, not just ConnectionError: EHOSTUNREACH or a socket-level ETIMEDOUT
-            # (a TimeoutError) is a broken connection too, not the call's own timeout.
-            raise AgentUnavailable(f"{request.method}: connection lost") from exc
-        if not line:
-            raise AgentUnavailable(f"{request.method}: agent closed the connection")
-        return line
+        except OSError as exc:
+            # Turned into AgentUnavailable here: a socket-level ETIMEDOUT is a TimeoutError,
+            # and call() must not mistake it for its own timeout.
+            self._pending.pop(int(request.id), None)
+            self._fail(AgentUnavailable, "lost the connection")
+            raise AgentUnavailable(f"{method}: connection lost") from exc
+
+    async def _read_loop(self) -> None:
+        """Read every line until the connection ends, routing each (see the module docstring)."""
+        try:
+            while True:
+                try:
+                    line = await self._reader.readline()
+                except (OSError, ValueError):
+                    # OSError, not just ConnectionError: EHOSTUNREACH or a socket-level
+                    # ETIMEDOUT is a broken connection too. ValueError: a line past the limit.
+                    self._fail(AgentUnavailable, "lost the connection", "connection lost")
+                    return
+                if not line:
+                    self._fail(
+                        AgentUnavailable, "was closed by the agent", "agent closed the connection"
+                    )
+                    return
+                if line.strip() and not self._route(line):
+                    return
+        except Exception:
+            # A bug here must not leave calls waiting forever.
+            log.exception("reader failed")
+            self._fail(ProtocolError, "failed to read a reply", "reader failed")
+
+    def _route(self, line: bytes) -> bool:
+        """Deliver one line. False when it broke the connection."""
+        try:
+            message = parse_server_line(line)
+        except ValidationError:
+            if _is_notification(line):
+                log.warning("skipping a notification this client does not understand")
+                return True
+            self._fail(ProtocolError, "got a line that is not JSON-RPC", "reply is not JSON-RPC")
+            return False
+
+        if isinstance(message, EventNotification):
+            self._deliver_event(message.params)
+            return True
+
+        request_id = message.id
+        waiting = self._pending.pop(request_id, None) if isinstance(request_id, int) else None
+        if waiting is not None:
+            _, future = waiting
+            if not future.done():
+                future.set_result(message)
+            return True
+        if isinstance(request_id, int) and 1 <= request_id <= self._last_id:
+            log.debug("dropping the late reply to call %d", request_id)
+            return True
+        self._fail(
+            ProtocolError,
+            "got a reply with the wrong id",
+            f"reply id {request_id!r} was never sent",
+        )
+        return False
+
+    def _deliver_event(self, params: EventParams) -> None:
+        if self._on_event is None:
+            log.debug("no event handler; dropping %s", params.event.type)
+            return
+        try:
+            self._on_event(params)
+        except Exception:
+            # A broken display must not break the connection.
+            log.exception("event handler failed", extra={"event": params.event.type})
+
+    def _fail(self, error: type[ClientError], why: str, detail: str | None = None) -> None:
+        """Mark the connection broken, fail every waiting call, close the socket.
+
+        `why` finishes "connection closed after it ..." for later calls; `detail` is what
+        the waiting calls are told, `why` when not given.
+        """
+        if self._broken is not None:
+            return
+        self._broken = why
+        pending, self._pending = self._pending, {}
+        for method, future in pending.values():
+            if not future.done():
+                future.set_exception(error(f"{method}: {detail or why}"))
+        self._writer.close()
 
     async def close(self) -> None:
-        self._writer.close()
+        """Fail any waiting call, stop the reader, close the connection. Safe to repeat."""
+        self._fail(AgentUnavailable, "was closed by this client", "client closed the connection")
+        self._read_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._read_task
         with contextlib.suppress(ConnectionError):
             await self._writer.wait_closed()
 
@@ -151,3 +266,11 @@ class RpcClient:
         tb: TracebackType | None,
     ) -> None:
         await self.close()
+
+
+def _is_notification(line: bytes) -> bool:
+    try:
+        JsonRpcNotification.model_validate_json(line)
+    except ValidationError:
+        return False
+    return True
