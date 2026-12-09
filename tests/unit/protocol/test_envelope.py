@@ -118,8 +118,8 @@ def test_messages_are_immutable() -> None:
 # ---- hare-core's own error codes ----
 
 
-def test_server_error_codes_are_in_the_reserved_range_and_distinct() -> None:
-    # JSON-RPC 2.0 reserves -32000..-32099 for implementation-defined server errors.
+def test_hare_error_codes_stay_out_of_the_reserved_range_and_are_distinct() -> None:
+    # ADR 0001: -32768..-32000 belongs to the JSON-RPC spec; our own errors live outside it.
     codes = [envelope.SESSION_NOT_FOUND, envelope.TURN_IN_PROGRESS, envelope.LLM_UNAVAILABLE]
-    assert all(-32099 <= code <= -32000 for code in codes)
+    assert not any(-32768 <= code <= -32000 for code in codes)
     assert len(set(codes)) == len(codes)

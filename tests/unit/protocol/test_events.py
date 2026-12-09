@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from hare_code.agent import llm as agent_llm
-from hare_code.protocol.envelope import JsonRpcError, JsonRpcSuccess, make_error
+from hare_code.protocol.envelope import SESSION_NOT_FOUND, JsonRpcError, JsonRpcSuccess, make_error
 from hare_code.protocol.events import (
     EVENT_METHOD,
     PREVIEW_MAX_CHARS,
@@ -242,7 +242,7 @@ def test_parse_server_line_returns_a_success() -> None:
 
 
 def test_parse_server_line_returns_an_error() -> None:
-    line = make_error(5, -32001, "Session not found").model_dump_json()
+    line = make_error(5, SESSION_NOT_FOUND, "Session not found").model_dump_json()
     assert isinstance(parse_server_line(line), JsonRpcError)
 
 

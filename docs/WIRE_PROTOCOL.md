@@ -335,9 +335,9 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 | `-32601` | `METHOD_NOT_FOUND` | `method` 沒有註冊；`data.method` 是收到的名稱 |
 | `-32602` | `INVALID_PARAMS` | `params` 不符合該方法的 params 模型；`data` 列出出錯的欄位 |
 | `-32603` | `INTERNAL_ERROR` | handler 內部失敗；細節只寫進 agent 的 log |
-| `-32001` | `SESSION_NOT_FOUND` | `session_id` 不存在或已經關閉 |
-| `-32002` | `TURN_IN_PROGRESS` | 這個 session 已經有 turn 在執行 |
-| `-32003` | `LLM_UNAVAILABLE` | 選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY` |
+| `1001` | `SESSION_NOT_FOUND` | `session_id` 不存在或已經關閉 |
+| `1002` | `TURN_IN_PROGRESS` | 這個 session 已經有 turn 在執行 |
+| `1003` | `LLM_UNAVAILABLE` | 選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY` |
 
 ## 方法
 

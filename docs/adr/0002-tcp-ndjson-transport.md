@@ -33,4 +33,4 @@ ADR 0001 決定了訊息格式用 JSON-RPC 2.0，但 JSON-RPC 只規範訊息本
 - **server 會主動送出 notification**。事件以 `method: "event"`、沒有 `id` 的 JSON-RPC notification 推送，隨時可能夾在回應之間。client 依每一行有沒有 `id` 分辨回應和事件。
 - **請求仍然依序處理**。會跑很久的 `turn.start` 改成一開始執行就回應，turn 在背景執行，所以不會擋住後面的 `turn.cancel`。
 
-細節見 [S2 協定規劃](../design/s2-protocol.md)。
+事件推送和訂閱的決定見 [ADR 0003](0003-push-events-as-notifications.md)，細節見 [S2 協定規劃](../design/s2-protocol.md)。

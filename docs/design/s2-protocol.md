@@ -1,6 +1,7 @@
 # S2 協定規劃：新增的 Command 與推送事件
 
 狀態：已決定。`protocol/` 的定義已依本文件實作，`WIRE_PROTOCOL.md` 已重新產生；daemon 端的 handler 和事件送出還沒做。
+全域概覽（`core.subscribe`）和補發事件（`since_seq`）是後來補上的設計，`protocol/` 還沒有它們的定義。
 
 S2 的目標是把 agent loop 搬進 hare-core，讓 TUI 透過連線來對話和觀看過程。
 這份文件只規劃連線上的格式。daemon 內部的 `AgentRunner` 怎麼寫，不在這裡討論。
@@ -41,8 +42,8 @@ client 讀到一行時，這樣分類：
 
 | 欄位 | 型別 | 說明 |
 |---|---|---|
-| `session_id` | string | 這個事件屬於哪個 session |
-| `seq` | int ≥ 1 | session 的 EventBus 編號，和 session 錄影檔的 `seq` 一樣。同一個訂閱中出現跳號，代表有事件遺失 |
+| `session_id` | string | session 事件：它屬於哪個 session。daemon 事件（`session.created` 等）：它描述的是哪個 session |
+| `seq` | int ≥ 1 | 這個事件流的編號。session 事件用該 session 的 EventBus 編號，和錄影檔的 `seq` 一樣；daemon 事件用 daemon 那個 EventBus 自己的編號。同一個事件流裡出現跳號，代表有事件遺失 |
 | `at` | 帶時區的 datetime | 事件發生的時間 |
 | `event` | `Event` | 見第 3 節 |
 
@@ -92,13 +93,28 @@ API key 只存在 daemon 端的環境變數或 `.env`，**client 永遠不傳送
 
 | method | params | result |
 |---|---|---|
-| `session.subscribe` | `{session_id}` | `{last_seq: int, turn_running: bool}` |
+| `session.subscribe` | `{session_id, since_seq}` | `{last_seq: int, turn_running: bool, replay_from: int \| null}` |
 | `session.unsubscribe` | `{session_id}` | `{}` |
 
 - 建立 session 和訂閱分成兩個呼叫，各自單純。建立後還沒有 turn，所以在兩個呼叫之間不會漏掉事件。
-- 連線斷開時，daemon 自動取消這條連線的所有訂閱。
-- 一個 session 可以被多條連線訂閱，例如 TUI 正在看，另一個終端機同時執行 `hare chat`。
-- `last_seq` 讓中途加入的 client 知道下一個事件從哪裡開始。S2 不提供補發過去的事件，見第 5 節。
+- 連線斷開時，daemon 自動取消這條連線的所有訂閱（見第 4.4 節，由這條連線的 `EventForwarder` 負責）。
+- 一個 session 可以被多條連線訂閱，例如 TUI 正在看，另一個終端機同時執行 `hare chat`。一條連線也可以同時訂閱多個 session，以及 daemon 範圍的事件。
+
+#### 補發過去的事件：`since_seq`
+
+從全域概覽點進一個已經跑到一半的 run 時，只收之後的事件，畫面會缺掉前面的過程。所以每個 session 在記憶體裡保留最近的事件，訂閱時可以要求補發。
+
+| `since_seq` | 意思 |
+|---|---|
+| `null`（預設） | 只要之後的新事件 |
+| `0` | 先補發緩衝區裡所有的事件，再接著送新事件 |
+| `n`（n ≥ 1） | 先補發 `seq > n` 的事件，再接著送新事件。用在斷線重連，`n` 是上次收到的最後一個 `seq` |
+
+- **緩衝區**：每個 `AgentRunner` 保留最近 `REPLAY_BUFFER_EVENTS` 筆事件（暫定 1000 筆，環狀緩衝，最舊的先丟）。
+- **`replay_from`**：補發的第一筆事件的 `seq`；沒有要補發的事件時為 `null`。如果它大於 `since_seq + 1`，表示中間有事件已經被擠出緩衝區，client 應該提示「較早的過程請看錄影檔」。
+- **不重複、不遺漏**：daemon 在同一段同步程式碼裡，先把緩衝區裡要補發的事件放進 forwarder 的佇列，再把 forwarder 掛到 session 的 bus 上，中間沒有 `await`。`EventBus.emit()` 也是同步的，所以不會有事件剛好落在兩步之間，被補發一次又即時送一次，或是兩邊都沒送到。
+- **格式和順序**：補發的事件跟即時事件一樣，都是 `method: "event"` 的 notification，依 `seq` 由小到大送出，client 只需要一套渲染邏輯。補發的事件和 `session.subscribe` 的回應哪個先到不保證，client 依 `seq` 排序即可。
+- 緩衝區外更早的事件，只能從錄影檔（`session_file`）讀取，S2 不提供透過連線查詢完整 history 的方法。
 
 ### `turn.start`
 
@@ -127,15 +143,52 @@ API key 只存在 daemon 端的環境變數或 `.env`，**client 永遠不傳送
 
 如果有 turn 正在執行，先取消它，接著關閉錄影檔，再移除 session。daemon 關閉時，對所有 session 做同樣的事。
 
+### 全域概覽：`core.subscribe` / `core.unsubscribe`
+
+TUI 可能同時顯示「所有 session 的概覽」和「單一 run 的詳細過程」。兩者需要的東西不同：
+
+| | 全域概覽 | 單一 run |
+|---|---|---|
+| 要看什麼 | 有哪些 session、各自閒置還是執行中、最近一個 turn 的結果、累計用量 | 一個 session 的完整過程：回覆文字、工具呼叫、preview |
+| 事件 | 少，只有狀態變化 | 多，第 3 節的 8 種全部 |
+| 訂閱方式 | `core.subscribe` | `session.subscribe` |
+
+概覽不是去訂閱每一個 session，否則會收到所有 session 的完整內容，而且新建立的 session 也不會通知任何人。
+做法是讓 `SessionRegistry` 自己持有一個 daemon 範圍的 `EventBus`，在 session 建立、關閉，或 turn 狀態改變時送出摘要事件（第 3 節）。
+訂閱哪個範圍，就是把這條連線的 `EventForwarder` 掛到哪個 bus 上：daemon 的 bus，或是某個 session 的 bus。不需要另外做中央廣播器。
+
+前綴用 `core.*`，因為它作用的對象是 daemon 本身，跟 `core.ping` 一樣（見上面的命名原則）。
+
+| method | params | result |
+|---|---|---|
+| `core.subscribe` | `{}` | `{last_seq: int, sessions: [SessionSummary]}` |
+| `core.unsubscribe` | `{}` | `{}` |
+
+- **訂閱時一併回傳快照**：`sessions` 是訂閱當下所有 session 的狀態，`last_seq` 是 daemon 事件流當下的編號。快照和訂閱在同一段同步程式碼裡完成，之後的變化都會以事件送來。
+  如果分成「先 list、再 subscribe」兩次呼叫，中間建立的 session 可能兩邊都沒有，所以不提供單獨的 `session.list`。
+- 連線斷開時一樣自動取消。
+
+`SessionSummary` 的欄位：
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `session_id` | string | |
+| `workspace` | string | 和 `session.create` 的 result 相同 |
+| `llm_name` | string | 和 `session.create` 的 result 相同 |
+| `state` | `"idle"` 或 `"running"` | 有沒有 turn 正在執行 |
+| `turns` | int ≥ 0 | 到目前為止開始過的 turn 數 |
+| `last_outcome` | `"finished"`、`"failed"`、`"cancelled"` 或 null | 最近一個結束的 turn 怎麼結束的；還沒有 turn 結束過時為 null |
+| `usage` | `TokenUsage` 或 null | 這個 session 所有 turn 的用量總和；LLM 不回報用量時為 null |
+
 ### 新的錯誤碼
 
-JSON-RPC 保留 `-32000` 到 `-32099` 給實作自訂的 server 錯誤。
+-32768 到 -32000 是 JSON-RPC 規格保留的範圍，ADR 0001 規定 hare 自己的錯誤碼不能用這個範圍，所以從 1001 開始編號。
 
 | 常數 | 碼 | 什麼時候出現 |
 |---|---|---|
-| `SESSION_NOT_FOUND` | -32001 | `session_id` 不存在或已經關閉 |
-| `TURN_IN_PROGRESS` | -32002 | 這個 session 已經有 turn 在執行 |
-| `LLM_UNAVAILABLE` | -32003 | 選了 `nim`，但 daemon 沒有 `NVIDIA_API_KEY`。這是 daemon 端的設定問題，不是 params 寫錯 |
+| `SESSION_NOT_FOUND` | 1001 | `session_id` 不存在或已經關閉 |
+| `TURN_IN_PROGRESS` | 1002 | 這個 session 已經有 turn 在執行 |
+| `LLM_UNAVAILABLE` | 1003 | 選了 `nim`，但 daemon 沒有 `NVIDIA_API_KEY`。這是 daemon 端的設定問題，不是 params 寫錯 |
 
 `workspace` 不存在或不是資料夾時，回應既有的 `INVALID_PARAMS`，並在 `data` 說明原因。
 
@@ -157,6 +210,20 @@ JSON-RPC 保留 `-32000` 到 `-32099` 給實作自訂的 server 錯誤。
 - `usage` 和 `stop_reason` 在 `protocol` 裡各定義一份（`TokenUsage`，欄位和 `agent.llm.Usage` 相同）。另外加一個單元測試，確保兩邊欄位一致，避免日後只改了一邊。
 - core 新增一個轉換函式 `to_wire(record) -> EventParams`，只有它同時認得兩邊的 model。
 - `core.started`：TUI 用 `core.ping` 就能確認版本，不需要這個事件。**建議在 S2 移除它**，避免協定裡留著永遠不會送出的事件。
+
+### daemon 範圍的摘要事件
+
+只送給 `core.subscribe` 的訂閱者，不會出現在 session 的事件流裡。session 的訂閱者已經有 `turn.*` 事件，不需要再收一份摘要。
+
+| type | 欄位 | 什麼時候送出 |
+|---|---|---|
+| `session.created` | `summary: SessionSummary` | `session.create` 成功之後 |
+| `session.updated` | `summary: SessionSummary` | turn 開始時（`state` 變成 `running`、`turns` 加 1），以及 turn 結束時（`state` 變回 `idle`，並更新 `last_outcome` 和 `usage`） |
+| `session.closed` | 沒有其他欄位 | `session.close` 之後，或 daemon 關閉時 |
+
+`params.session_id` 和 `summary.session_id` 一定相同。
+
+`session.updated` 由 `AgentRunner` 在送出自己的 `turn.started`、`turn.finished`、`turn.failed`、`turn.cancelled` 之後，再送到 daemon 的 bus。所以同時訂閱兩邊的 client，可能先看到單一 run 的 `turn.finished`，再看到概覽的 `session.updated`。
 
 ### 64 KiB 單行上限
 
@@ -226,7 +293,9 @@ sequenceDiagram
     participant F as :EventForwarder
 
     U->>T: 啟動 hare tui
-    T->>C: «create» RpcClient.connect(host, port)
+    T->>C: «create» RpcClient.connect(host, port, on_event=self.on_agent_event)
+    C->>S: 建立 TCP 連線
+    S->>F: «create» EventForwarder(writer)（每條連線一個）
     T->>C: call("session.create", SessionCreateCommand)
     C->>S: request 行 {id:1, method:"session.create"}
     S->>D: handle_line(line)
@@ -240,10 +309,11 @@ sequenceDiagram
     C-->>T: SessionCreatedResult
     T->>C: call("session.subscribe", {session_id})
     C->>S: request 行 {id:2, method:"session.subscribe"}
-    S->>D: handle_line(line, connection)
-    D->>R: subscribe("s-1", connection)
-    R->>F: «create» EventForwarder(connection)
+    S->>D: handle_line(line, forwarder)
+    D->>R: subscribe("s-1", forwarder, since_seq=null)
     R->>B: subscribe(forwarder.on_record)
+    B-->>R: unsubscribe 函式
+    R->>F: add_subscription("s-1", unsubscribe)
     R-->>D: SubscribedResult {last_seq:0}
     D-->>S: response bytes
     S-->>C: response 行 {id:2, result:{last_seq:0}}
@@ -251,6 +321,11 @@ sequenceDiagram
 ```
 
 到這裡 session 已經存在，`:EventBus` 有兩個訂閱者：錄影檔，以及這條連線的 `:EventForwarder`。還沒有任何 turn，也還沒有送出任何 event。
+
+**`EventForwarder` 以連線為單位**，在連線建立時（第 4 步）就建立，不是每次訂閱才建立。
+一條連線訂閱多個 session 或 daemon 的事件時，都是把同一個 forwarder 掛到不同的 bus 上，所以每條連線只有一個佇列、一個寫出者，不會有兩個寫出者搶同一條 socket。
+forwarder 記下每次訂閱拿到的 unsubscribe 函式（第 22 步）。連線結束時，不論是 EOF、寫入失敗，還是佇列滿了被關閉，它都會在 `finally` 裡逐一呼叫這些函式，退出所有的訂閱。
+`EventBus` 不會自動移除出錯的訂閱者，所以這一步必須由 forwarder 自己做。
 
 ### 4.5 循序圖 B：一個 turn 的完整過程
 
@@ -360,22 +435,78 @@ sequenceDiagram
 
 response 只表示「取消的要求已經送達」。turn 真正停下來，要等 `turn.cancelled` event。取消之後 session 和 history 都還在，跟 `hare chat` 裡按 Ctrl+C 的效果一樣。
 
+### 4.7 循序圖 D：全域概覽，再切換到一個正在執行的 run
+
+TUI 先訂閱全域概覽，看到另一個 client 建立了新 session；接著使用者點進正在執行中的 `s-2`，用 `since_seq=0` 補發它前面的過程。
+這裡有兩個 `EventBus` 實例：`registry :EventBus` 屬於 daemon，`s-2 :EventBus` 屬於 session `s-2`。`:Dispatcher` 省略，跟圖 A 一樣經過它。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as :TUI
+    participant C as :RpcClient
+    participant S as :SocketServer
+    participant R as :SessionRegistry
+    participant RB as registry :EventBus
+    participant A as s-2 :AgentRunner
+    participant B as s-2 :EventBus
+    participant F as :EventForwarder
+
+    T->>C: call("core.subscribe", {})
+    C->>S: request 行 {id:3, method:"core.subscribe"}
+    S->>R: subscribe_overview(forwarder)
+    R->>RB: subscribe(forwarder.on_record)
+    R->>F: add_subscription("core", unsubscribe)
+    R-->>S: {last_seq:5, sessions:[s-1 idle, s-2 running]}
+    S-->>C: response 行 {id:3}
+    C-->>T: 畫出概覽
+    Note over R,RB: 另一個 client 呼叫 session.create，建立了 s-3
+    R->>RB: emit(session.created s-3)
+    RB->>F: on_record(Record seq=6)
+    F--)C: event 行 session.created
+    C--)T: on_agent_event → 概覽多一列
+    T->>C: call("session.subscribe", {session_id:"s-2", since_seq:0})
+    C->>S: request 行 {id:4, method:"session.subscribe"}
+    S->>R: subscribe("s-2", forwarder, since_seq=0)
+    R->>A: replay_and_subscribe(forwarder, since_seq=0)
+    A->>F: enqueue(緩衝區裡 seq 1..12 的 records)
+    A->>B: subscribe(forwarder.on_record)
+    Note over A,B: 補發和掛上 bus 在同一段同步程式碼裡，中間沒有 await
+    A-->>R: {last_seq:12, turn_running:true, replay_from:1}
+    R-->>S: SubscribedResult
+    S-->>C: response 行 {id:4}
+    F--)C: event 行 seq 1..12（補發）
+    C--)T: on_agent_event → 畫出 s-2 到目前為止的過程
+    B->>F: on_record(Record seq=13，即時)
+    F--)C: event 行 tool.finished
+    Note over A,B: s-2 的 turn 結束
+    B->>F: on_record(turn.finished)
+    F--)C: event 行 turn.finished
+    A->>RB: emit(session.updated s-2 idle)
+    RB->>F: on_record(Record seq=7)
+    F--)C: event 行 session.updated
+    C--)T: on_agent_event → 概覽的 s-2 變成 idle
+```
+
+`:TUI` 收到的兩種事件都經過同一個 `on_agent_event`，再依 `params.event.type` 和 `params.session_id` 分給概覽或詳細畫面。
+
 ## 5. 實作時一起要改的地方
 
 | 位置 | 改動 |
 |---|---|
 | `rpc_client.py` | **已完成。** 一個 `asyncio.Task` 執行 `RpcClient._read_loop()`，是連線唯一的讀取者：回應依 `id` 交給等待中的 `Future`，事件交給 `connect(on_event=...)` 傳入的處理函式（它必須很快、不阻塞），不認得的 notification 記 log 後略過。逾時或取消只讓那個呼叫失敗，晚到的回應依 `id` 丟掉，連線照常使用。流程見 [ping 一次往返](ping-round-trip.md) 的 C |
-| `core/server.py` | 每條連線只有一個寫出者（寫入佇列或 lock），回應和事件不能交錯寫成半行。daemon 推送事件時不能被 `writer.drain()` 卡住，所以每條連線有自己的有界佇列；佇列滿了就記 log 並關閉那條連線，不拖慢 agent |
-| `core/dispatch.py` | 現在 handler 只收到 params。`session.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 16 步），所以 handler 要多收一個連線物件，或由 server 另外傳入 |
-| `core/` 新增 `sessions.py` | `AgentRunner`：保管 history、LLM、工具、EventBus、錄影檔，並管理背景 turn task |
-| `protocol/` | 新的 commands、`EventParams`、8 種推送事件、錯誤碼 |
-| `docs/adr/` | ADR 0002 補充：server 隨時可以送出 notification。另寫一篇 ADR 記錄第 1 節的選擇 |
+| `core/server.py` | 連線建立時建立這條連線的 `EventForwarder`。每條連線只有一個寫出者，回應和事件都經過它，不能交錯寫成半行。daemon 推送事件時不能被 `writer.drain()` 卡住，所以 forwarder 有自己的有界佇列；佇列滿了就記 log 並關閉那條連線，不拖慢 agent。寫入失敗時接住整個 `OSError`，不只 `ConnectionError` |
+| `core/dispatch.py` | 現在 handler 只收到 params。`session.subscribe` 和 `core.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 18 步），所以 handler 要多收這條連線的 `EventForwarder` |
+| `core/` 新增 `sessions.py` | `SessionRegistry`：`session_id` 對應到 `AgentRunner`，並持有 daemon 範圍的 `EventBus`。`AgentRunner`：保管 history、LLM、工具、session 的 `EventBus`、錄影檔、補發用的環狀緩衝區，並管理背景 turn task；turn 狀態改變時送出 `session.updated` |
+| `core/` 新增 `forwarder.py` | `EventForwarder`：每條連線一個，負責 `to_wire` 轉換、有界佇列、寫出 task，並記下所有訂閱的 unsubscribe 函式，連線結束時全部呼叫 |
+| `protocol/` | **已完成**：新的 commands、`EventParams`、8 種推送事件、錯誤碼。**還要補**：`core.subscribe` / `core.unsubscribe`、`SessionSummary`、`session.created` / `session.updated` / `session.closed`、`session.subscribe` 的 `since_seq` 和 `replay_from`，以及 `EventParams.seq` 改成「事件流的編號」的說明 |
+| `docs/adr/` | **已完成。** ADR 0002 的 S2 修訂記錄單行上限和 server 主動送出 notification；[ADR 0003](../adr/0003-push-events-as-notifications.md) 記錄事件格式、訂閱範圍、快照和補發的決定 |
 | `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話，渲染改成訂閱推送事件 |
 
 刻意延後、S2 不做的事：
 
-- **補發過去的事件**：中途加入的 client 看不到之前的事件。之後可以在 `session.subscribe` 加上 `since_seq`。
-- **`session.list`**：用來重新連上 daemon 裡已存在的 session。
+- **依事件類型篩選（topic）**：訂閱一個範圍，就收到那個範圍的全部事件，不能只訂其中幾種。概覽需要的精簡事件已經由 daemon 範圍的摘要事件提供。
+- **透過連線查詢完整 history**：緩衝區外更早的事件只能看錄影檔。
 - **驗證**：ADR 0002 已經記下這個缺口。agent 能讀取 workspace 的檔案之後，風險比 S0 大，S3 加入會寫檔或執行指令的工具之前一定要補上。
 
 ## 6. 已決定
@@ -384,3 +515,6 @@ response 只表示「取消的要求已經送達」。turn 真正停下來，要
 2. `MAX_LINE_BYTES` 提高到 1 MiB，`tool.finished` 只送最多 4096 字元的 preview。
 3. 移除從來沒有送出過的 `core.started`。
 4. method 名稱維持 `session.*` 與 `turn.*` 兩組（見第 2 節）。
+5. 全域概覽用 `SessionRegistry` 持有的 daemon 範圍 `EventBus`，透過 `core.subscribe` 訂閱，訂閱時一併回傳快照；不另外提供 `session.list`，也不做中央廣播器。
+6. 補發事件用 `session.subscribe` 的 `since_seq`，加上每個 session 的環狀緩衝區。
+7. `EventForwarder` 以連線為單位，在連線建立時建立，連線結束時取消它的所有訂閱。

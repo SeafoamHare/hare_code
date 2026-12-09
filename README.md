@@ -134,4 +134,4 @@ scripts/
 - [RUNBOOK](docs/RUNBOOK.md)：設定與故障排查
 - [`hare ping` 一次往返](docs/design/ping-round-trip.md)：訊息怎麼組裝、傳遞、拆解
 - [S2 協定規劃](docs/design/s2-protocol.md)：新增的 Command 與推送事件
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)
