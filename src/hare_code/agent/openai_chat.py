@@ -31,7 +31,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import httpx
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from hare_code.agent.llm import LLMReply, StopReason, Usage
 from hare_code.agent.messages import (
@@ -108,7 +108,7 @@ class OpenAIChatLLM:
             request["tools"] = [to_chat_tool(spec) for spec in tools]
         body = await self._post(request)
         log.debug("llm response", extra={"model": self.model, "response": body})
-        return parse_response(body)
+        return with_unique_ids(parse_response(body), messages)
 
     async def _post(self, request: dict[str, Any]) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"}
@@ -190,14 +190,15 @@ def parse_response(body: dict[str, Any]) -> LLMReply:
             blocks.append(
                 ToolUseBlock(
                     # Ids are only echoed back to the API, so any unique string will do.
-                    id=call.get("id") or f"call_{uuid.uuid4().hex[:24]}",
+                    id=call.get("id") or _new_call_id(),
                     name=call["function"]["name"],
                     input=parse_arguments(call["function"].get("arguments")),
                 )
             )
         finish_reason = choice.get("finish_reason")
         usage = parse_usage(body.get("usage"))
-    except (KeyError, IndexError, TypeError) as exc:
+    # ValidationError: a value of the wrong kind, e.g. a tool call whose name is null or "".
+    except (KeyError, IndexError, TypeError, ValidationError) as exc:
         raise LLMError(f"unexpected response shape ({exc!r}): {_clip(json.dumps(body))}") from exc
 
     if not blocks:
@@ -207,6 +208,33 @@ def parse_response(body: dict[str, Any]) -> LLMReply:
         )
     message = Message(role="assistant", content=tuple(blocks))
     return LLMReply(message=message, stop_reason=_stop_reason(finish_reason, message), usage=usage)
+
+
+def with_unique_ids(reply: LLMReply, history: Sequence[Message]) -> LLMReply:
+    """`reply` with a fresh id for every tool call whose id the history already holds, or
+    that appears twice in the reply.
+
+    Some OpenAI-compatible servers number tool calls per response (call_0, call_1, ...), so
+    a later step can reuse an earlier id. The history needs each id once (validate_history),
+    and an id only matters for pairing a call with its result, so a reused one is replaced.
+    """
+    used = {call.id for message in history for call in message.tool_uses}
+    blocks: list[Block] = []
+    for block in reply.message.content:
+        if isinstance(block, ToolUseBlock):
+            if block.id in used:
+                log.warning("tool call id reused; replacing it", extra={"id": block.id})
+                block = block.model_copy(update={"id": _new_call_id()})
+            used.add(block.id)
+        blocks.append(block)
+    if tuple(blocks) == reply.message.content:
+        return reply
+    message = Message(role="assistant", content=tuple(blocks))
+    return LLMReply(message=message, stop_reason=reply.stop_reason, usage=reply.usage)
+
+
+def _new_call_id() -> str:
+    return f"call_{uuid.uuid4().hex[:24]}"
 
 
 def parse_arguments(raw: object) -> dict[str, JsonValue]:
@@ -228,17 +256,39 @@ def parse_arguments(raw: object) -> dict[str, JsonValue]:
 
 
 def parse_usage(raw: object) -> Usage | None:
+    """The token counts, or None if the main two are missing or not counts.
+
+    Token counts are bookkeeping: a reply with a broken usage block is still a good reply,
+    so a count that is not a non-negative integer becomes "not reported" (None), never an
+    error. A detail count goes on its own; without input and output the whole usage does.
+    """
     if not isinstance(raw, dict):
         return None
-    prompt_details = raw.get("prompt_tokens_details") or {}
-    completion_details = raw.get("completion_tokens_details") or {}
+    input_tokens = _count(raw.get("prompt_tokens"))  # cached tokens included
+    output_tokens = _count(raw.get("completion_tokens"))  # reasoning tokens included
+    if input_tokens is None or output_tokens is None:
+        log.warning("usage without token counts; ignoring it", extra={"usage": raw})
+        return None
+    prompt_details = _dict(raw.get("prompt_tokens_details"))
+    completion_details = _dict(raw.get("completion_tokens_details"))
     return Usage(
-        input_tokens=raw["prompt_tokens"],  # cached tokens included
-        output_tokens=raw["completion_tokens"],  # reasoning tokens included
-        cache_read_tokens=prompt_details.get("cached_tokens"),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=_count(prompt_details.get("cached_tokens")),
         cache_write_tokens=None,  # Chat Completions never reports cache writes
-        reasoning_tokens=completion_details.get("reasoning_tokens"),
+        reasoning_tokens=_count(completion_details.get("reasoning_tokens")),
     )
+
+
+def _count(value: object) -> int | None:
+    # bool is an int subclass, but true/false is not a token count.
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def _stop_reason(finish_reason: object, message: Message) -> StopReason:

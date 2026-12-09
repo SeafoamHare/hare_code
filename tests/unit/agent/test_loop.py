@@ -2,14 +2,22 @@
 stays valid when a turn fails."""
 
 import asyncio
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
 
-from hare_code.agent.llm import ScriptedLLM
-from hare_code.agent.loop import INTERRUPTED, NOT_STARTED, MaxStepsExceededError, run_turn
+from hare_code.agent.llm import LLMReply, ScriptedLLM
+from hare_code.agent.loop import (
+    CUT_OFF,
+    INTERRUPTED,
+    NOT_STARTED,
+    MaxStepsExceededError,
+    run_turn,
+)
 from hare_code.agent.messages import (
+    HistoryError,
     Message,
     ToolResultBlock,
     ToolUseBlock,
@@ -17,7 +25,7 @@ from hare_code.agent.messages import (
     user,
     validate_history,
 )
-from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, default_tools
+from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
 
 SYSTEM = "You are hare."
 README = "     1\ta\n     2\tb\n     3\tc"
@@ -170,3 +178,76 @@ async def test_cancel_mid_tool_answers_every_tool_use(tmp_path: Path) -> None:
 async def test_max_steps_must_be_positive(tools: ToolRegistry) -> None:
     with pytest.raises(ValueError, match="max_steps"):
         await run_turn([], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, max_steps=0)
+
+
+async def test_a_reused_tool_use_id_is_refused_and_the_history_stays_valid(
+    tools: ToolRegistry,
+) -> None:
+    llm = ScriptedLLM(
+        [assistant(read("t1", "README.md")), assistant(read("t1", "README.md")), assistant("ok")]
+    )
+    history: list[Message] = []
+
+    with pytest.raises(HistoryError, match=r"reused tool_use id\(s\) \['t1'\]"):
+        await run_turn(history, "read twice", llm=llm, tools=tools, system=SYSTEM)
+    validate_history(history)
+    assert history[-1] == user(ok("t1", README))  # the second reply never joined
+
+    # the session is not poisoned: the next turn goes through
+    await run_turn(history, "go on", llm=llm, tools=tools, system=SYSTEM)
+    assert history[-1] == assistant("ok")
+
+
+async def test_an_id_repeated_within_one_reply_is_refused(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant(read("t1", "README.md"), read("t1", "docs/RUNBOOK.md"))])
+    history: list[Message] = []
+
+    with pytest.raises(HistoryError, match="t1"):
+        await run_turn(history, "read both", llm=llm, tools=tools, system=SYSTEM)
+    assert history == [user("read both")]
+
+
+class CutOffLLM:
+    """A ScriptedLLM whose replies at the given call numbers (1-based) hit max_tokens."""
+
+    def __init__(self, script: list[Message], cut_off: set[int]) -> None:
+        self.inner = ScriptedLLM(script)
+        self._cut_off = cut_off
+
+    async def complete(
+        self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+    ) -> LLMReply:
+        reply = await self.inner.complete(system=system, messages=messages, tools=tools)
+        if len(self.inner.calls) in self._cut_off:
+            return LLMReply(message=reply.message, stop_reason="max_tokens")
+        return reply
+
+
+async def test_tool_calls_cut_off_by_max_tokens_are_not_run(tools: ToolRegistry) -> None:
+    cut = assistant(read("t1", "README.md"), read("t2", "docs/RUNBOOK.md"))
+    llm = CutOffLLM([cut, assistant("smaller then")], cut_off={1})
+    history: list[Message] = []
+
+    await run_turn(history, "read both", llm=llm, tools=tools, system=SYSTEM)
+
+    assert history == [
+        user("read both"),
+        cut,
+        user(
+            ToolResultBlock(tool_use_id="t1", content=CUT_OFF, is_error=True),
+            ToolResultBlock(tool_use_id="t2", content=CUT_OFF, is_error=True),
+        ),
+        assistant("smaller then"),
+    ]
+
+
+async def test_a_text_reply_cut_off_by_max_tokens_still_ends_the_turn(
+    tools: ToolRegistry,
+) -> None:
+    llm = CutOffLLM([assistant("The answer is")], cut_off={1})
+    history: list[Message] = []
+
+    final = await run_turn(history, "hi", llm=llm, tools=tools, system=SYSTEM)
+
+    assert final == assistant("The answer is")
+    assert len(llm.inner.calls) == 1

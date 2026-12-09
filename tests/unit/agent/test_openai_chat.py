@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from hare_code.agent.events import LLMReplied, RecordingSink
-from hare_code.agent.llm import Usage
+from hare_code.agent.llm import LLMReply, Usage
 from hare_code.agent.loop import run_turn
 from hare_code.agent.messages import (
     Message,
@@ -28,6 +28,7 @@ from hare_code.agent.openai_chat import (
     parse_arguments,
     parse_response,
     to_chat_messages,
+    with_unique_ids,
 )
 from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools
 
@@ -237,6 +238,23 @@ def test_no_usage_at_all_is_none() -> None:
     assert parse_response(body).usage is None
 
 
+@pytest.mark.parametrize("bad", [None, -1, "10", 1.5, True])
+def test_an_unusable_main_count_makes_usage_unknown_but_keeps_the_reply(bad: object) -> None:
+    body = text_response("hi")
+    body["usage"]["prompt_tokens"] = bad
+    reply = parse_response(body)
+    assert reply.usage is None
+    assert reply.message == assistant("hi")
+
+
+def test_an_unusable_detail_count_is_unknown() -> None:
+    body = copy(TOOL_CALL_RESPONSE)
+    body["usage"]["prompt_tokens_details"] = {"cached_tokens": None}
+    body["usage"]["completion_tokens_details"] = "n/a"
+    usage = parse_response(body).usage
+    assert usage == Usage(input_tokens=4369, output_tokens=31)
+
+
 def test_reasoning_content_is_not_kept() -> None:
     assert "reasoning" not in parse_response(TOOL_CALL_RESPONSE).message.model_dump_json()
 
@@ -277,6 +295,35 @@ def test_a_missing_tool_call_id_gets_one() -> None:
     assert parse_response(body).message.tool_uses[0].id.startswith("call_")
 
 
+def test_ids_already_in_the_history_are_replaced() -> None:
+    history = [user("hi"), assistant(ToolUseBlock(id="call-1", name="read_file", input={}))]
+    reply = with_unique_ids(parse_response(TOOL_CALL_RESPONSE), history)
+    new_id = reply.message.tool_uses[0].id
+    assert new_id != "call-1"
+    assert new_id.startswith("call_")
+    assert reply.message.tool_uses[0].input == {"path": "README.md"}
+
+
+def test_ids_repeated_within_one_reply_are_replaced() -> None:
+    body = copy(TOOL_CALL_RESPONSE)
+    calls = body["choices"][0]["message"]["tool_calls"]
+    calls.append(copy(calls[0]))
+    reply = with_unique_ids(parse_response(body), [user("hi")])
+    first, second = reply.message.tool_uses
+    assert first.id == "call-1"
+    assert second.id != "call-1"
+
+
+def test_unique_ids_leave_the_reply_untouched() -> None:
+    reply = parse_response(TOOL_CALL_RESPONSE)
+    assert with_unique_ids(reply, [user("hi")]) is reply
+
+
+def test_a_text_only_reply_is_untouched() -> None:
+    reply = LLMReply(message=assistant("hi"), stop_reason="end_turn")
+    assert with_unique_ids(reply, [user("hi")]) is reply
+
+
 @pytest.mark.parametrize(
     ("raw", "parsed"),
     [
@@ -300,7 +347,15 @@ def test_a_reply_with_nothing_in_it_is_an_error() -> None:
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"choices": []}, {"choices": [{}]}, {"choices": [{"message": {"tool_calls": [{}]}}]}],
+    [
+        {},
+        {"choices": []},
+        {"choices": [{}]},
+        {"choices": [{"message": {"tool_calls": [{}]}}]},
+        # a tool name of the wrong kind fails the model's validation, not a KeyError
+        {"choices": [{"message": {"tool_calls": [{"function": {"name": None}}]}}]},
+        {"choices": [{"message": {"tool_calls": [{"function": {"name": ""}}]}}]},
+    ],
 )
 def test_an_unexpected_shape_is_an_error(body: dict[str, Any]) -> None:
     with pytest.raises(LLMError, match="unexpected response shape"):
@@ -403,3 +458,30 @@ async def test_a_whole_turn_records_tool_use_stop_reason_and_usage(tmp_path: Pat
         "tool_call_id": "call-1",
         "content": "     1\ta\n     2\tb",
     }
+
+
+async def test_a_provider_that_reuses_a_call_id_does_not_break_the_session(
+    tmp_path: Path,
+) -> None:
+    # Some providers number calls per reply, so every first call is "call-1".
+    (tmp_path / "README.md").write_text("a\nb\n")
+    server = FakeServer(
+        ok(TOOL_CALL_RESPONSE), ok(TOOL_CALL_RESPONSE), ok(text_response("2 lines."))
+    )
+    history: list[Message] = []
+
+    final = await run_turn(
+        history,
+        "How long is README.md?",
+        llm=make_llm(server),
+        tools=ToolRegistry(default_tools(), ToolContext(tmp_path)),
+        system="sys",
+    )
+
+    assert final.text == "2 lines."
+    ids = [call.id for message in history for call in message.tool_uses]
+    assert len(ids) == 2
+    assert len(set(ids)) == 2
+    # The third request paired the renamed call with its own result.
+    third = server.body(2)["messages"]
+    assert third[-1]["tool_call_id"] == third[-2]["tool_calls"][0]["id"] == ids[1]

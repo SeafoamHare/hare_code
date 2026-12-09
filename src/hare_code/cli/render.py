@@ -45,7 +45,7 @@ from hare_code.agent.events import (
     TurnStarted,
 )
 from hare_code.agent.llm import Usage
-from hare_code.agent.messages import ToolUseBlock
+from hare_code.agent.messages import Message, ToolUseBlock
 
 MAX_SUMMARY_CHARS = 100
 
@@ -66,9 +66,11 @@ class TerminalRenderer:
                     self._line(f"> {text}")
             case LLMRequested():
                 pass
-            case LLMReplied(message=message, usage=usage):
+            case LLMReplied(message=message, stop_reason=stop_reason, usage=usage):
                 if message.text:
                     self._line(message.text)
+                if stop_reason == "max_tokens":
+                    self._line(f"! {_cut_off_note(message)}")
                 if usage is not None:
                     self._line(f"  {describe_usage(usage)}")
             case ToolStarted(call=call):
@@ -106,6 +108,13 @@ def describe_usage(usage: Usage, label: str = "tokens") -> str:
         f"  cache read {_count(usage.cache_read_tokens)}"
         f"  cache write {_count(usage.cache_write_tokens)}"
     )
+
+
+def _cut_off_note(message: Message) -> str:
+    """What a reply cut off by max_tokens means for this turn (see agent.loop)."""
+    if message.tool_uses:
+        return "reply cut off at max_tokens; its tool calls were not run"
+    return "reply cut off at max_tokens; the answer above is incomplete"
 
 
 def _count(value: int | None) -> str:

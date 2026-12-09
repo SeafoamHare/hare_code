@@ -97,6 +97,18 @@ def test_usage_without_reasoning_or_cache_figures() -> None:
     assert render(event) == "  tokens  in 10  out 2  cache read n/a  cache write n/a\n"
 
 
+def test_a_text_reply_cut_off_by_max_tokens_is_flagged() -> None:
+    event = LLMReplied(turn=1, step=1, message=assistant("The answer is"), stop_reason="max_tokens")
+    assert render(event) == (
+        "The answer is\n! reply cut off at max_tokens; the answer above is incomplete\n"
+    )
+
+
+def test_tool_calls_cut_off_by_max_tokens_are_flagged_as_not_run() -> None:
+    event = LLMReplied(turn=1, step=1, message=assistant(CALL), stop_reason="max_tokens")
+    assert render(event) == "! reply cut off at max_tokens; its tool calls were not run\n"
+
+
 TOTAL = Usage(input_tokens=2781, output_tokens=140, cache_read_tokens=0, reasoning_tokens=67)
 TOTAL_LINE = "  turn total  in 2781  out 140 (reasoning 67)  cache read 0  cache write n/a\n"
 

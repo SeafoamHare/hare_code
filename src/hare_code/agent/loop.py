@@ -12,6 +12,13 @@ history is left valid to send, so the next turn can go on from it:
   reads INTERRUPTED, the ones after it NOT_STARTED.
 - If the previous turn stopped on a user message, the new text joins that message instead
   of starting a second user message in a row.
+- A reply that reuses a tool_use id is refused before it joins the history (turn.failed):
+  one bad reply must not make every later call fail validation.
+
+A reply cut off by max_tokens still joins the history. If it has tool calls, none of them
+runs, since their input may be incomplete; each is answered with CUT_OFF and the loop goes
+on, so the model can retry with smaller calls. If it has none, the turn ends with the
+partial answer; its llm.replied carries stop_reason "max_tokens" for the display to flag.
 
 Progress goes to `events` (see hare_code.agent.events); the loop never prints or writes.
 A turn emits, in order:
@@ -39,6 +46,7 @@ from hare_code.agent.events import (
 )
 from hare_code.agent.llm import LLM, Usage, total_usage
 from hare_code.agent.messages import (
+    HistoryError,
     Message,
     TextBlock,
     ToolResultBlock,
@@ -51,6 +59,11 @@ DEFAULT_MAX_STEPS = 20
 # Kept apart: a tool stopped midway may have changed something (a half-written file).
 INTERRUPTED = "cancelled while running; it may have partly completed"
 NOT_STARTED = "cancelled before this tool ran"
+CUT_OFF = (
+    "not run: your reply hit the output token limit (max_tokens) before this call was "
+    "complete, so its input may be cut off. Retry with a smaller input, or split the work "
+    "into several calls."
+)
 
 
 class MaxStepsExceededError(RuntimeError):
@@ -79,6 +92,7 @@ async def run_turn(
             events.emit(LLMRequested(turn=turn, step=step))
             # A tuple: no LLM implementation can change or keep a live reference to our list.
             reply = await llm.complete(system=system, messages=tuple(history), tools=tools.specs())
+            _refuse_reused_ids(history, reply.message)
             history.append(reply.message)
             usages.append(reply.usage)
             events.emit(
@@ -94,6 +108,9 @@ async def run_turn(
             if not calls:
                 events.emit(TurnFinished(turn=turn, steps=step, usage=total_usage(usages)))
                 return reply.message
+            if reply.stop_reason == "max_tokens":
+                history.append(user(*(_cut_off(call) for call in calls)))
+                continue
             await _answer(history, calls, tools, events, turn)
         raise MaxStepsExceededError(f"no final answer after {max_steps} LLM calls")
     except asyncio.CancelledError:
@@ -111,6 +128,19 @@ def _add_user_text(history: list[Message], text: str) -> None:
         history[-1] = Message(role="user", content=(*history[-1].content, block))
     else:
         history.append(user(block))
+
+
+def _refuse_reused_ids(history: list[Message], reply: Message) -> None:
+    """Raise HistoryError if `reply` reuses a tool_use id; `history` is left as it was."""
+    used = {call.id for message in history for call in message.tool_uses}
+    ids = [call.id for call in reply.tool_uses]
+    reused = sorted(used.intersection(ids)) or sorted({i for i in ids if ids.count(i) > 1})
+    if reused:
+        raise HistoryError(f"the LLM reused tool_use id(s) {reused}; the reply was dropped")
+
+
+def _cut_off(call: ToolUseBlock) -> ToolResultBlock:
+    return ToolResultBlock(tool_use_id=call.id, content=CUT_OFF, is_error=True)
 
 
 def _turn_number(history: list[Message]) -> int:
