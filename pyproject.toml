@@ -4,8 +4,9 @@ version = "0.0.1"
 description = "A learning-focused AI coding agent: client -> agent -> LLM -> result."
 requires-python = ">=3.12"
 dependencies = [
-    "pydantic>=2.0",       
-    "python-dotenv>=1.0",  
+    "httpx>=0.27",
+    "pydantic>=2.0",
+    "python-dotenv>=1.0",
 ]
 
 [project.scripts]
@@ -71,5 +72,5 @@ markers = [
     "unit: pure logic, no sockets or subprocesses (tests/unit/)",
     "integration: real TCP inside the test process (tests/integration/)",
     "e2e: real hare-core and hare subprocesses (tests/e2e/)",
-    "live_api: calls the real Anthropic API (requires ANTHROPIC_API_KEY); skipped unless -m names live_api",
+    "live_api: calls a real LLM API (NVIDIA NIM: requires NVIDIA_API_KEY); skipped unless -m names live_api",
 ]

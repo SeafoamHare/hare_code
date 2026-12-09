@@ -98,18 +98,27 @@ class _StreamHandler(logging.StreamHandler[TextIO], _Owned):
     pass
 
 
+class _NullHandler(logging.NullHandler, _Owned):
+    pass
+
+
 class _RotatingFileHandler(logging.handlers.RotatingFileHandler, _Owned):
     pass
 
 
-def configure_logging(config: Config, file_name: str, stream: TextIO | None = None) -> Path | None:
+def configure_logging(
+    config: Config, file_name: str, stream: TextIO | None = None, *, to_stream: bool = True
+) -> Path | None:
     """Send the root logger to `stream` (stderr) and, if config.log_dir is set, a rotating file.
+
+    to_stream=False skips the stream, for commands whose stdout and stderr belong to the
+    user (`hare chat`); with no log_dir either, records are dropped, not printed.
 
     Returns the log file's path, or None when file logging is off. Raises OSError when
     the directory or file cannot be created; the caller reports it and exits.
     """
     formatter = make_formatter(config.log_format)
-    handlers: list[logging.Handler] = [_StreamHandler(stream or sys.stderr)]
+    handlers: list[logging.Handler] = [_StreamHandler(stream or sys.stderr)] if to_stream else []
 
     log_file: Path | None = None
     if config.log_dir is not None:
@@ -123,6 +132,10 @@ def configure_logging(config: Config, file_name: str, stream: TextIO | None = No
                 encoding="utf-8",
             )
         )
+
+    if not handlers:
+        # With no handler at all, logging falls back to printing warnings on stderr.
+        handlers.append(_NullHandler())
 
     root = logging.getLogger()
     for old in [h for h in root.handlers if isinstance(h, _Owned)]:

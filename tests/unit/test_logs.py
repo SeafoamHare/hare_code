@@ -122,6 +122,25 @@ def test_no_log_dir_means_stream_only(root_logger: logging.Logger) -> None:
     assert "hi" in stream.getvalue()
 
 
+def test_without_the_stream_logs_go_to_the_file_only(
+    root_logger: logging.Logger, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure_logging(Config(log_dir=tmp_path), "chat.log", to_stream=False)
+    logging.getLogger("hare.test").warning("to the file")
+
+    assert "to the file" in (tmp_path / "chat.log").read_text()
+    assert capsys.readouterr().err == ""
+
+
+def test_without_stream_or_file_records_are_dropped_not_printed(
+    root_logger: logging.Logger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert configure_logging(Config(log_dir=None), "chat.log", to_stream=False) is None
+    logging.getLogger("hare.test").error("nowhere")
+
+    assert capsys.readouterr().err == ""  # not logging's last-resort stderr handler
+
+
 def test_level_filters_records(root_logger: logging.Logger) -> None:
     stream = io.StringIO()
     configure_logging(Config(log_dir=None, log_level="WARNING"), "agent.log", stream)

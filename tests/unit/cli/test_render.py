@@ -1,0 +1,191 @@
+"""TerminalRenderer: the text for each event, and that a replay prints exactly what the live run did."""
+
+import io
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from hare_code.agent.events import (
+    AgentEvent,
+    EventBus,
+    LLMReplied,
+    LLMRequested,
+    Record,
+    ToolFinished,
+    ToolStarted,
+    TurnCancelled,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
+from hare_code.agent.llm import ScriptedLLM, Usage
+from hare_code.agent.loop import MaxStepsExceededError, run_turn
+from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock, assistant
+from hare_code.agent.recorder import JsonlRecorder, read_records
+from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
+from hare_code.cli.render import MAX_SUMMARY_CHARS, TerminalRenderer
+
+AT = datetime(2026, 12, 7, 16, 0, tzinfo=UTC)
+CALL = ToolUseBlock(id="t1", name="read_file", input={"path": "README.md", "limit": 3})
+
+
+def render(*events: AgentEvent) -> str:
+    out = io.StringIO()
+    renderer = TerminalRenderer(out)
+    for seq, event in enumerate(events, start=1):
+        renderer(Record(seq=seq, at=AT, event=event))
+    return out.getvalue()
+
+
+def test_a_tool_round() -> None:
+    text = render(
+        TurnStarted(turn=1, text="How many lines in README?"),
+        LLMRequested(turn=1, step=1),
+        LLMReplied(
+            turn=1, step=1, message=assistant("I'll read it.", CALL), stop_reason="tool_use"
+        ),
+        ToolStarted(turn=1, call=CALL),
+        ToolFinished(
+            turn=1,
+            name="read_file",
+            result=ToolResultBlock(tool_use_id="t1", content="     1\ta\n     2\tb"),
+            duration_ms=12,
+        ),
+        LLMRequested(turn=1, step=2),
+        LLMReplied(
+            turn=1, step=2, message=assistant("README has 3 lines."), stop_reason="end_turn"
+        ),
+        TurnFinished(turn=1, steps=2),
+    )
+    assert text == (
+        "> How many lines in README?\n"
+        "I'll read it.\n"
+        "  -> read_file path=README.md limit=3\n"
+        "  ok read_file  12ms\n"
+        "README has 3 lines.\n"
+        "\n"
+    )
+
+
+def test_user_text_can_be_hidden_for_an_interactive_prompt() -> None:
+    out = io.StringIO()
+    renderer = TerminalRenderer(out, show_user_text=False)
+    renderer(Record(seq=1, at=AT, event=TurnStarted(turn=1, text="typed already")))
+    renderer(Record(seq=2, at=AT, event=TurnFinished(turn=1, steps=1)))
+    assert out.getvalue() == "\n"
+
+
+def test_a_reply_with_only_tool_calls_prints_no_empty_line() -> None:
+    message = assistant(CALL)
+    assert render(LLMReplied(turn=1, step=1, message=message, stop_reason="tool_use")) == ""
+
+
+def test_usage_follows_the_reply_and_unknown_counts_show_as_n_a() -> None:
+    usage = Usage(input_tokens=4369, output_tokens=31, cache_read_tokens=3456, reasoning_tokens=27)
+    event = LLMReplied(
+        turn=1, step=1, message=assistant("Hi."), stop_reason="end_turn", usage=usage
+    )
+    assert render(event) == (
+        "Hi.\n  tokens  in 4369  out 31 (reasoning 27)  cache read 3456  cache write n/a\n"
+    )
+
+
+def test_usage_without_reasoning_or_cache_figures() -> None:
+    usage = Usage(input_tokens=10, output_tokens=2)
+    event = LLMReplied(turn=1, step=1, message=assistant(CALL), stop_reason="tool_use", usage=usage)
+    assert render(event) == "  tokens  in 10  out 2  cache read n/a  cache write n/a\n"
+
+
+def test_a_text_reply_cut_off_by_max_tokens_is_flagged() -> None:
+    event = LLMReplied(turn=1, step=1, message=assistant("The answer is"), stop_reason="max_tokens")
+    assert render(event) == (
+        "The answer is\n! reply cut off at max_tokens; the answer above is incomplete\n"
+    )
+
+
+def test_tool_calls_cut_off_by_max_tokens_are_flagged_as_not_run() -> None:
+    event = LLMReplied(turn=1, step=1, message=assistant(CALL), stop_reason="max_tokens")
+    assert render(event) == "! reply cut off at max_tokens; its tool calls were not run\n"
+
+
+TOTAL = Usage(input_tokens=2781, output_tokens=140, cache_read_tokens=0, reasoning_tokens=67)
+TOTAL_LINE = "  turn total  in 2781  out 140 (reasoning 67)  cache read 0  cache write n/a\n"
+
+
+def test_a_finished_turn_shows_its_total_before_the_blank_line() -> None:
+    assert render(TurnFinished(turn=1, steps=2, usage=TOTAL)) == TOTAL_LINE + "\n"
+
+
+def test_failed_and_cancelled_turns_show_their_totals_too() -> None:
+    failed = render(TurnFailed(turn=1, error="LLMError: HTTP 503", usage=TOTAL))
+    assert failed == "! turn failed: LLMError: HTTP 503\n" + TOTAL_LINE + "\n"
+    assert render(TurnCancelled(turn=1, usage=TOTAL)) == "! cancelled\n" + TOTAL_LINE + "\n"
+
+
+def test_no_total_line_without_usage() -> None:
+    assert render(TurnFinished(turn=1, steps=1)) == "\n"
+
+
+def test_a_tool_error_shows_its_message() -> None:
+    result = ToolResultBlock(tool_use_id="t1", content="file not found: x.md", is_error=True)
+    text = render(ToolFinished(turn=1, name="read_file", result=result, duration_ms=0))
+    assert text == "  error read_file  0ms  file not found: x.md\n"
+
+
+def test_failed_and_cancelled_turns() -> None:
+    assert render(TurnFailed(turn=1, error="ScriptExhaustedError: out")) == (
+        "! turn failed: ScriptExhaustedError: out\n\n"
+    )
+    assert render(TurnCancelled(turn=1)) == "! cancelled\n\n"
+
+
+@pytest.mark.parametrize(
+    ("content", "shown"),
+    [
+        ("line one\nline two", "line one..."),
+        ("x" * (MAX_SUMMARY_CHARS + 1), "x" * MAX_SUMMARY_CHARS + "..."),
+        ("x" * MAX_SUMMARY_CHARS, "x" * MAX_SUMMARY_CHARS),
+    ],
+)
+def test_long_error_messages_are_cut_to_one_line(content: str, shown: str) -> None:
+    result = ToolResultBlock(tool_use_id="t1", content=content, is_error=True)
+    text = render(ToolFinished(turn=1, name="t", result=result, duration_ms=0))
+    assert text == f"  error t  0ms  {shown}\n"
+
+
+async def test_replay_prints_exactly_what_the_live_run_printed(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "README.md").write_text("a\nb\nc\n")
+    tools = ToolRegistry(default_tools(), ToolContext(workspace))
+    llm = ScriptedLLM(
+        [
+            assistant("I'll read it.", CALL),
+            assistant("README has 3 lines."),
+            assistant(ToolUseBlock(id="t2", name="read_file", input={"path": "nope.md"})),
+        ]
+    )
+    session = tmp_path / "session.jsonl"
+    live = io.StringIO()
+    bus = EventBus()
+    bus.subscribe(TerminalRenderer(live))
+    history: list[Message] = []
+
+    with JsonlRecorder(session) as recorder:
+        bus.subscribe(recorder)
+        await run_turn(history, "README?", llm=llm, tools=tools, system="s", events=bus)
+        with pytest.raises(MaxStepsExceededError):
+            await run_turn(
+                history, "nope?", llm=llm, tools=tools, system="s", events=bus, max_steps=1
+            )
+
+    replay = io.StringIO()
+    renderer = TerminalRenderer(replay)
+    for record in read_records(session):
+        renderer(record)
+
+    assert replay.getvalue() == live.getvalue()
+    assert "  -> read_file path=README.md limit=3\n" in live.getvalue()
+    assert "  error read_file" in live.getvalue()
+    assert "! turn failed: MaxStepsExceededError" in live.getvalue()

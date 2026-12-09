@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 from dotenv import find_dotenv, load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
 
@@ -32,6 +32,11 @@ ENV_VARS = {
     "log_dir": "HARE_LOG_DIR",
     "log_max_bytes": "HARE_LOG_MAX_BYTES",
     "log_backup_count": "HARE_LOG_BACKUP_COUNT",
+    "session_dir": "HARE_SESSION_DIR",
+    # The provider's own variable name, so a key already exported for other tools works.
+    "nim_api_key": "NVIDIA_API_KEY",
+    "nim_model": "HARE_NIM_MODEL",
+    "nim_base_url": "HARE_NIM_BASE_URL",
 }
 
 
@@ -58,6 +63,13 @@ class Config(BaseModel):
     log_dir: Path | None = Path("~/.hare/logs").expanduser()
     log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
     log_backup_count: int = Field(default=5, ge=0)
+    # Where `hare chat` records sessions for `hare replay`. None (set to empty): no recording.
+    session_dir: Path | None = Path("~/.hare/sessions").expanduser()
+
+    # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
+    nim_api_key: SecretStr | None = None
+    nim_model: str = Field(default="z-ai/glm-5.3-flash", min_length=1)
+    nim_base_url: str = Field(default="https://integrate.api.nvidia.com/v1", min_length=1)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -69,13 +81,26 @@ class Config(BaseModel):
     def _lower(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value
 
-    @field_validator("log_dir", mode="before")
+    @field_validator("nim_api_key", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("log_dir", "session_dir", mode="before")
     @classmethod
     def _expand_or_disable(cls, value: object) -> object:
         if isinstance(value, str | Path):
             text = str(value).strip()
             return Path(text).expanduser() if text else None
         return value
+
+
+SECRET_FIELDS = frozenset({"nim_api_key"})
+
+
+def _shown(field: str, value: object) -> str:
+    """A value for an error message; a secret is never repeated."""
+    return "'***'" if field in SECRET_FIELDS else repr(value)
 
 
 def _first_error(exc: ValidationError) -> tuple[str, str]:
@@ -90,7 +115,7 @@ def load_config(environ: Mapping[str, str]) -> Config:
         return Config.model_validate(values)
     except ValidationError as exc:
         field, msg = _first_error(exc)
-        raise ConfigError(f"{ENV_VARS[field]}={values[field]!r}: {msg}") from exc
+        raise ConfigError(f"{ENV_VARS[field]}={_shown(field, values[field])}: {msg}") from exc
 
 
 def with_overrides(config: Config, **flags: object) -> Config:
@@ -104,7 +129,7 @@ def with_overrides(config: Config, **flags: object) -> Config:
     except ValidationError as exc:
         field, msg = _first_error(exc)
         flag = "--" + field.replace("_", "-")
-        raise ConfigError(f"{flag} {given[field]!r}: {msg}") from exc
+        raise ConfigError(f"{flag} {_shown(field, given[field])}: {msg}") from exc
 
 
 @functools.cache

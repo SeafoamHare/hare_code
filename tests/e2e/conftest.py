@@ -91,17 +91,27 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
 
 @pytest.fixture
 def run_hare(tmp_path: Path) -> RunHare:
-    """Returns `hare(*args, env=None)`, which runs the real `hare` CLI and waits for it."""
+    """Returns `hare(*args, env=None, stdin="")`, which runs the real `hare` CLI and waits.
 
-    def hare(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    Logs and chat sessions go to tmp_path/logs and tmp_path/sessions, never to ~/.hare.
+    """
+
+    def hare(
+        *args: str, env: dict[str, str] | None = None, stdin: str = ""
+    ) -> subprocess.CompletedProcess[str]:
+        dirs = {
+            "HARE_LOG_DIR": str(tmp_path / "logs"),
+            "HARE_SESSION_DIR": str(tmp_path / "sessions"),
+        }
         return subprocess.run(
             [sys.executable, "-m", "hare_code.cli", *args],
+            input=stdin,
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
             cwd=tmp_path,
-            env=isolated_env(env),
+            env=isolated_env({**dirs, **(env or {})}),
         )
 
     return hare

@@ -3,8 +3,10 @@
 import argparse
 import math
 import sys
+from pathlib import Path
 
-from hare_code.cli.commands import ping, version
+from hare_code.agent.loop import DEFAULT_MAX_STEPS
+from hare_code.cli.commands import chat, ping, replay, version
 from hare_code.config import Config, ConfigError, get_config, with_overrides
 
 
@@ -39,6 +41,59 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         "ping",
         parents=[_connection_options(config)],
         help="send ping through every layer and expect pong back",
+    )
+
+    chat_parser = commands.add_parser(
+        "chat",
+        help="talk to the agent (for now only --local)",
+        description="Talk to the agent. Ctrl+D quits, Ctrl+C stops the current turn.",
+    )
+    chat_parser.add_argument(
+        "--local",
+        action="store_true",
+        help="run the agent loop in this process, without hare-core",
+    )
+    chat_parser.add_argument(
+        "--llm",
+        choices=("echo", "nim"),
+        default="echo",
+        help="echo: a fake LLM, no network; nim: a real model on NVIDIA NIM, needs "
+        "NVIDIA_API_KEY (default: %(default)s)",
+    )
+    chat_parser.add_argument(
+        "--model",
+        help=f"the NIM model for --llm nim (default: {config.nim_model}, or HARE_NIM_MODEL)",
+    )
+    chat_parser.add_argument(
+        "--workspace",
+        type=Path,
+        help="directory the tools may read (default: the current directory)",
+    )
+    chat_parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=DEFAULT_MAX_STEPS,
+        help="LLM calls allowed per turn (default: %(default)s)",
+    )
+    recording = chat_parser.add_mutually_exclusive_group()
+    recording.add_argument(
+        "--record",
+        type=Path,
+        metavar="FILE",
+        help="record the session to FILE (default: a new file in HARE_SESSION_DIR)",
+    )
+    recording.add_argument("--no-record", action="store_true", help="do not record the session")
+
+    replay_parser = commands.add_parser(
+        "replay",
+        help="print a recorded chat session again",
+        description="Print a recorded chat session again, as it looked live.",
+    )
+    replay_parser.add_argument(
+        "file",
+        nargs="?",
+        type=Path,
+        help="session file (default: the newest one in HARE_SESSION_DIR)",
     )
     return parser
 
@@ -87,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"hare: invalid config: {exc}", file=sys.stderr)
                 return 2
             return ping.run(args)
+        case "chat":
+            return chat.run(args, config)
+        case "replay":
+            return replay.run(args, config)
         case _:
             parser.print_help()
             return 1

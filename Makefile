@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test docs verify-s0
+.PHONY: check lint fmt type test live docs verify-s0
 
 # Run everything CI would run. Stops at the first failure.
 check: lint type test
@@ -17,6 +17,12 @@ type:
 
 test:
 	uv run pytest
+
+# Only the tests marked live_api: they call a real LLM (NVIDIA NIM), so they need
+# NVIDIA_API_KEY (environment or .env) and the network, and cost tokens. Never part of
+# check or verify-s0, where they are skipped.
+live:
+	uv run pytest -m live_api -v
 
 # Regenerate docs/WIRE_PROTOCOL.md after changing anything in src/hare_code/protocol.
 docs:

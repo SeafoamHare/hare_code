@@ -49,6 +49,45 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 
 位址、port、log 格式與位置、`.env` 的設定方式，以及常見錯誤的處理，見 [RUNBOOK](docs/RUNBOOK.md)。
 
+### 不開 agent，直接試 agent 迴圈（S1）
+
+`hare chat --local` 在 CLI 的行程裡跑 agent 迴圈，用的是假 LLM：
+訊息裡提到檔名，它就呼叫 `read_file` 去讀，否則把話原樣回給你。不需要先啟動 `hare-core`。
+
+```bash
+uv run hare chat --local
+```
+
+```text
+> README.md 有幾行？
+  -> read_file path=README.md
+  ok read_file  1ms
+(fake LLM) README.md: 135 lines
+```
+
+要換成真的模型，在 `.env` 放 NVIDIA NIM 的金鑰（`NVIDIA_API_KEY=nvapi-...`），加上 `--llm nim`。
+每次回覆後會多一行，列出這次呼叫用掉的 token，每一輪最後再列出整輪的加總：
+
+```bash
+uv run hare chat --local --llm nim
+```
+
+```text
+> README.md 有幾行？
+  tokens  in 343  out 31 (reasoning 27)  cache read 0  cache write n/a
+  -> read_file path=README.md
+  ok read_file  1ms
+README.md has 135 lines.
+  tokens  in 2259  out 73 (reasoning 26)  cache read 0  cache write n/a
+  turn total  in 2602  out 104 (reasoning 53)  cache read 0  cache write n/a
+```
+
+每次對話都記錄在 `~/.hare/sessions/`（token 用量也在裡面），之後可以照原樣重播最近的一次：
+
+```bash
+uv run hare replay
+```
+
 ## 開發
 
 | 指令 | 做什麼 |
@@ -56,6 +95,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 | `make check` | ruff、mypy、全部測試（日常用） |
 | `make fmt` | 自動修正 lint 並排版 |
 | `make docs` | 從協議模型重新產生 [`docs/WIRE_PROTOCOL.md`](docs/WIRE_PROTOCOL.md) |
+| `make live` | 只跑呼叫真 LLM 的測試（`live_api`）：要 `NVIDIA_API_KEY`、要連網、會花 token，所以不在 `check` 和 `verify-s0` 裡 |
 | `make verify-s0` | S0 驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
@@ -78,6 +118,7 @@ src/hare_code/
     commands.py   每個方法的 params / result 模型，以及 METHODS 註冊表
     events.py     agent 主動推送的事件（S2 預留）
     transport.py  預設位址
+  agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
   core/         agent（hare-core）：TCP server、分派、handler
   cli/          hare 指令
   rpc_client.py 所有 client 共用的連線與呼叫
