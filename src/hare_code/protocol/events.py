@@ -4,11 +4,17 @@ Every event goes out as a JSON-RPC notification (no `id`, so nothing answers it)
 
     {"jsonrpc":"2.0","method":"event","params":{"session_id":"s-1","seq":7,"at":"...","event":{...}}}
 
-`Event` is discriminated by `type`. The types and their order mirror the agent's own
-events (hare_code.agent.events) one to one; core translates each into its wire form
-here. The wire form leaves out what a display does not need and could not carry: a
-reply is flattened to text and tool calls, and a tool result is cut to a preview, its
-full content staying in the session file. docs/design/s2-protocol.md explains why.
+`Event` is discriminated by `type`, and comes from one of two streams:
+
+- A session's stream (session.subscribe): the turn events. Their types and order mirror
+  the agent's own events (hare_code.agent.events) one to one; core translates each into
+  its wire form here. The wire form leaves out what a display does not need and could
+  not carry: a reply is flattened to text and tool calls, and a tool result is cut to a
+  preview, its full content staying in the session file.
+- hare-core's overview stream (core.subscribe): session.created, session.updated and
+  session.closed, each a summary of one session's state, never the content of a turn.
+
+docs/design/s2-protocol.md explains both.
 
 A client reads every line with parse_server_line and gets a response (matched to its
 call by `id`) or an event:
@@ -34,7 +40,8 @@ from pydantic import (
     model_validator,
 )
 
-from hare_code.protocol.commands import SessionId
+from hare_code.protocol.common import SessionId, SessionSummary
+from hare_code.protocol.common import TokenUsage as TokenUsage
 from hare_code.protocol.envelope import JsonRpcError, JsonRpcSuccess
 
 EVENT_METHOD: Final = "event"
@@ -43,23 +50,13 @@ EVENT_METHOD: Final = "event"
 # reach 2000 lines of 2000 characters, far past any sensible line on the wire.
 PREVIEW_MAX_CHARS: Final = 4096
 
-# Copies of hare_code.agent.llm types: protocol depends on nothing else in hare_code.
-# A unit test fails when they drift apart.
+# A copy of hare_code.agent.llm.StopReason: protocol depends on nothing else in hare_code.
+# A unit test fails when they drift apart. TokenUsage, in common.py, is the other copy.
 type StopReason = Literal["end_turn", "tool_use", "max_tokens"]
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
-
-
-class TokenUsage(_Model):
-    """Tokens a completion cost, as the provider reported them. null: not reported, not 0."""
-
-    input_tokens: NonNegativeInt
-    output_tokens: NonNegativeInt
-    cache_read_tokens: NonNegativeInt | None = None
-    cache_write_tokens: NonNegativeInt | None = None
-    reasoning_tokens: NonNegativeInt | None = None
 
 
 class ToolCall(_Model):
@@ -148,6 +145,30 @@ class TurnCancelledEvent(_TurnEvent):
     usage: TokenUsage | None = None
 
 
+# ---- the overview stream (core.subscribe); params.session_id names the session ----
+
+
+class SessionCreatedEvent(_Model):
+    type: Literal["session.created"] = "session.created"
+    summary: SessionSummary
+
+
+class SessionUpdatedEvent(_Model):
+    """A turn started (running, turns + 1) or ended (idle, last_outcome and usage updated).
+
+    Sent after the turn's own turn.* event, so a client on both streams may see that first.
+    """
+
+    type: Literal["session.updated"] = "session.updated"
+    summary: SessionSummary
+
+
+class SessionClosedEvent(_Model):
+    """session.close, or hare-core shutting down, ended the session."""
+
+    type: Literal["session.closed"] = "session.closed"
+
+
 type Event = Annotated[
     TurnStartedEvent
     | LLMRequestedEvent
@@ -156,7 +177,10 @@ type Event = Annotated[
     | ToolFinishedEvent
     | TurnFinishedEvent
     | TurnFailedEvent
-    | TurnCancelledEvent,
+    | TurnCancelledEvent
+    | SessionCreatedEvent
+    | SessionUpdatedEvent
+    | SessionClosedEvent,
     Field(discriminator="type"),
 ]
 
@@ -170,12 +194,22 @@ def parse_event(raw: str | bytes) -> Event:
 class EventParams(_Model):
     """`params` of an event notification."""
 
-    session_id: SessionId
+    session_id: SessionId = Field(
+        description="The session the event belongs to, or for overview events, describes"
+    )
     seq: PositiveInt = Field(
-        description="The session's event counter, as in its session file; a gap means loss"
+        description="This stream's counter: the session's, as in its session file, or "
+        "hare-core's own for overview events. A gap means loss"
     )
     at: AwareDatetime
     event: Event
+
+    @model_validator(mode="after")
+    def _summary_is_of_this_session(self) -> Self:
+        summary = getattr(self.event, "summary", None)
+        if summary is not None and summary.session_id != self.session_id:
+            raise ValueError("summary.session_id differs from session_id")
+        return self
 
 
 class EventNotification(_Model):

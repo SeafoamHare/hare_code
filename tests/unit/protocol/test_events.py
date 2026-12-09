@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from hare_code.agent import llm as agent_llm
+from hare_code.protocol.common import SessionSummary
 from hare_code.protocol.envelope import SESSION_NOT_FOUND, JsonRpcError, JsonRpcSuccess, make_error
 from hare_code.protocol.events import (
     EVENT_METHOD,
@@ -17,6 +18,9 @@ from hare_code.protocol.events import (
     EventParams,
     LLMRepliedEvent,
     LLMRequestedEvent,
+    SessionClosedEvent,
+    SessionCreatedEvent,
+    SessionUpdatedEvent,
     StopReason,
     TokenUsage,
     ToolCall,
@@ -70,12 +74,43 @@ EXAMPLES: list[Event] = [
 ]
 
 
+# ---- one example of every daemon event (core.subscribe) ----
+
+SUMMARY = SessionSummary(
+    session_id="s-1",
+    workspace="/work",
+    llm_name="fake LLM",
+    state="idle",
+    turns=0,
+    last_outcome=None,
+    usage=None,
+)
+
+DAEMON_EXAMPLES: list[Event] = [
+    SessionCreatedEvent(summary=SUMMARY),
+    SessionUpdatedEvent(summary=SUMMARY.model_copy(update={"state": "running", "turns": 1})),
+    SessionClosedEvent(),
+]
+
+
 def test_every_event_type_has_an_example() -> None:
     union = typing.get_args(typing.get_args(Event.__value__)[0])
-    assert {type(e) for e in EXAMPLES} == set(union)
+    assert {type(e) for e in EXAMPLES + DAEMON_EXAMPLES} == set(union)
 
 
-@pytest.mark.parametrize("event", EXAMPLES, ids=lambda e: e.type)
+def test_daemon_event_types() -> None:
+    assert [e.type for e in DAEMON_EXAMPLES] == [
+        "session.created",
+        "session.updated",
+        "session.closed",
+    ]
+
+
+def test_session_closed_carries_nothing_but_its_type() -> None:
+    assert SessionClosedEvent().model_dump(mode="json") == {"type": "session.closed"}
+
+
+@pytest.mark.parametrize("event", EXAMPLES + DAEMON_EXAMPLES, ids=lambda e: e.type)
 def test_event_round_trip(event: Event) -> None:
     assert parse_event(event.model_dump_json()) == event
 
@@ -222,6 +257,17 @@ def test_event_params_rejects_invalid(params: dict[str, object], why: str) -> No
     good["params"] |= params
     with pytest.raises(ValidationError):
         parse_server_line(json.dumps(good))
+
+
+@pytest.mark.parametrize("event", DAEMON_EXAMPLES[:2], ids=lambda e: e.type)
+def test_event_params_session_id_matches_the_summary(event: Event) -> None:
+    assert _notification(event).params.session_id == "s-1"
+    with pytest.raises(ValidationError, match="summary"):
+        EventParams(session_id="s-2", seq=1, at=AT, event=event)
+
+
+def test_session_closed_names_its_session_in_params() -> None:
+    assert _notification(SessionClosedEvent()).params.session_id == "s-1"
 
 
 # ---- parse_server_line: what the client does with every line it reads ----

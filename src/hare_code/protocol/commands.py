@@ -9,15 +9,23 @@ what goes inside `params` and `result` for each method.
     # agent (core.dispatch does this for every registered method)
     command = PingCommand.model_validate(request.params)  # ValidationError -> INVALID_PARAMS
 
-Method names say what they act on: `session.*` the whole conversation, `turn.*` only
-the round in progress (docs/design/s2-protocol.md, section 2).
+Method names say what they act on: `core.*` hare-core itself, `session.*` the whole
+conversation, `turn.*` only the round in progress (docs/design/s2-protocol.md, section 2).
 """
 
-from typing import Annotated, ClassVar, Final, Literal
+from typing import Annotated, ClassVar, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
-type SessionId = Annotated[str, Field(min_length=1)]
+from hare_code.protocol.common import SessionId, SessionSummary
 
 
 class _Payload(BaseModel):
@@ -42,6 +50,41 @@ class PingCommand(_Payload):
 class PongResult(_Payload):
     server_version: str
     uptime_ms: NonNegativeInt
+
+
+class CoreSubscribeCommand(_Payload):
+    """Send this connection the overview: session.created, session.updated, session.closed."""
+
+    METHOD: ClassVar[str] = "core.subscribe"
+
+
+class CoreSubscribedResult(_Payload):
+    """Every session at the moment of subscribing; events carry each change from here on.
+
+    There is no separate session.list: a session created between a list and a subscribe
+    would be in neither.
+    """
+
+    last_seq: NonNegativeInt = Field(
+        description="seq of hare-core's last overview event; 0 when none"
+    )
+    # list, not tuple: results are validated from decoded JSON, where strict mode
+    # rejects a list for a tuple field.
+    sessions: list[SessionSummary]
+
+    @field_validator("sessions")
+    @classmethod
+    def _one_summary_per_session(cls, sessions: list[SessionSummary]) -> list[SessionSummary]:
+        ids = [s.session_id for s in sessions]
+        if len(set(ids)) != len(ids):
+            raise ValueError("a session appears more than once")
+        return sessions
+
+
+class CoreUnsubscribeCommand(_Payload):
+    """Stop the overview. Closing the connection does the same."""
+
+    METHOD: ClassVar[str] = "core.unsubscribe"
 
 
 # ---- session ----
@@ -72,14 +115,33 @@ class SessionCreatedResult(_Payload):
 
 
 class SessionSubscribeCommand(_SessionCommand):
-    """Send this session's events to this connection, from the next one on."""
+    """Send this session's events to this connection.
+
+    since_seq replays the events still in hare-core's buffer before the live ones:
+    null replays none, 0 all of them, n those after seq n (after a reconnect, the last
+    seq received).
+    """
 
     METHOD: ClassVar[str] = "session.subscribe"
+
+    since_seq: NonNegativeInt | None = Field(
+        None, description="null: new events only; n: first replay those with seq > n"
+    )
 
 
 class SubscribedResult(_Payload):
     last_seq: NonNegativeInt = Field(description="seq of the last event so far; 0 when none")
     turn_running: bool
+    replay_from: PositiveInt | None = Field(
+        description="seq of the first replayed event; null: none replayed. "
+        "Above since_seq + 1: older events left the buffer, only the session file has them"
+    )
+
+    @model_validator(mode="after")
+    def _replay_is_in_the_past(self) -> Self:
+        if self.replay_from is not None and self.replay_from > self.last_seq:
+            raise ValueError("replay_from is after last_seq")
+        return self
 
 
 class SessionUnsubscribeCommand(_SessionCommand):
@@ -138,6 +200,8 @@ METHODS: Final[Registry] = {
 # Defined and documented, but hare-core does not serve them yet: calling one gets
 # METHOD_NOT_FOUND. Move a method to METHODS in the change that registers its handler.
 PLANNED_METHODS: Final[Registry] = {
+    CoreSubscribeCommand.METHOD: (CoreSubscribeCommand, CoreSubscribedResult),
+    CoreUnsubscribeCommand.METHOD: (CoreUnsubscribeCommand, EmptyResult),
     SessionCreateCommand.METHOD: (SessionCreateCommand, SessionCreatedResult),
     SessionSubscribeCommand.METHOD: (SessionSubscribeCommand, SubscribedResult),
     SessionUnsubscribeCommand.METHOD: (SessionUnsubscribeCommand, EmptyResult),

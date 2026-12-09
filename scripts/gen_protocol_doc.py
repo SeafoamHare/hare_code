@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from hare_code.protocol import envelope
 from hare_code.protocol.commands import METHODS, PLANNED_METHODS
+from hare_code.protocol.common import SessionSummary, TokenUsage
 from hare_code.protocol.envelope import (
     ErrorObject,
     JsonRpcError,
@@ -31,6 +32,7 @@ from hare_code.protocol.events import (
     Event,
     EventNotification,
     EventParams,
+    ToolCall,
     event_adapter,
 )
 from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
@@ -157,7 +159,12 @@ def render() -> str:
     out += _model_section(EventNotification, level=3, required_extra={"method"}, with_schema=False)
     out += _model_section(EventParams, level=3, with_schema=False)
     out += [
-        "`params.event` 以 `type` 欄位區分（discriminated union），對應 agent 內部的 8 種事件。",
+        "`params.event` 以 `type` 欄位區分（discriminated union），來自兩種事件流：",
+        "",
+        "- session 的事件流（`session.subscribe`）：`turn.*`、`llm.*`、`tool.*`，"
+        "一對一對應 agent 內部的事件。",
+        "- daemon 的概覽事件流（`core.subscribe`）：`session.created`、`session.updated`、"
+        "`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。",
         "",
     ]
     for event_model in _event_models():
@@ -165,6 +172,15 @@ def render() -> str:
         # `type` has a default for convenience in Python, but the union cannot route without it.
         out += _model_section(event_model, level=4, label="event", required_extra={"type"})
     out += ["### `Event` 聯合的 JSON Schema", "", *_json_block(event_adapter.json_schema())]
+
+    out += [
+        "## 共用型別",
+        "",
+        "上面的欄位表引用到的巢狀型別。它們的 JSON Schema 已經包含在引用它們的段落裡。",
+        "",
+    ]
+    for shared in (SessionSummary, TokenUsage, ToolCall):
+        out += _model_section(shared, level=3, with_schema=False)
 
     return "\n".join(out).rstrip("\n") + "\n"
 

@@ -1,7 +1,7 @@
 # S2 協定規劃：新增的 Command 與推送事件
 
 狀態：已決定。`protocol/` 的定義已依本文件實作，`WIRE_PROTOCOL.md` 已重新產生；daemon 端的 handler 和事件送出還沒做。
-全域概覽（`core.subscribe`）和補發事件（`since_seq`）是後來補上的設計，`protocol/` 還沒有它們的定義。
+後來補上的全域概覽（`core.subscribe`）和補發事件（`since_seq`）也已經定義在 `protocol/`。
 
 S2 的目標是把 agent loop 搬進 hare-core，讓 TUI 透過連線來對話和觀看過程。
 這份文件只規劃連線上的格式。daemon 內部的 `AgentRunner` 怎麼寫，不在這裡討論。
@@ -499,7 +499,7 @@ sequenceDiagram
 | `core/dispatch.py` | 現在 handler 只收到 params。`session.subscribe` 和 `core.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 18 步），所以 handler 要多收這條連線的 `EventForwarder` |
 | `core/` 新增 `sessions.py` | `SessionRegistry`：`session_id` 對應到 `AgentRunner`，並持有 daemon 範圍的 `EventBus`。`AgentRunner`：保管 history、LLM、工具、session 的 `EventBus`、錄影檔、補發用的環狀緩衝區，並管理背景 turn task；turn 狀態改變時送出 `session.updated` |
 | `core/` 新增 `forwarder.py` | `EventForwarder`：每條連線一個，負責 `to_wire` 轉換、有界佇列、寫出 task，並記下所有訂閱的 unsubscribe 函式，連線結束時全部呼叫 |
-| `protocol/` | **已完成**：新的 commands、`EventParams`、8 種推送事件、錯誤碼。**還要補**：`core.subscribe` / `core.unsubscribe`、`SessionSummary`、`session.created` / `session.updated` / `session.closed`、`session.subscribe` 的 `since_seq` 和 `replay_from`，以及 `EventParams.seq` 改成「事件流的編號」的說明 |
+| `protocol/` | **已完成。** 新的 commands（含 `core.subscribe` / `core.unsubscribe`、`since_seq` 和 `replay_from`）、`EventParams`、11 種推送事件、錯誤碼。`SessionId`、`TokenUsage`、`SessionSummary` 放在 `common.py`，因為 result 和事件都會用到，這樣 `commands.py` 和 `events.py` 不必互相 import。result 裡的陣列欄位用 `list`：client 和 dispatch 都是先解析 JSON 再驗證 `dict`，strict 模式下 `tuple` 欄位不接受 `list` |
 | `docs/adr/` | **已完成。** ADR 0002 的 S2 修訂記錄單行上限和 server 主動送出 notification；[ADR 0003](../adr/0003-push-events-as-notifications.md) 記錄事件格式、訂閱範圍、快照和補發的決定 |
 | `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話，渲染改成訂閱推送事件 |
 

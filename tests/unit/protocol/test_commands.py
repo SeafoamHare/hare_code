@@ -6,6 +6,9 @@ from pydantic import BaseModel, ValidationError
 from hare_code.protocol.commands import (
     METHODS,
     PLANNED_METHODS,
+    CoreSubscribeCommand,
+    CoreSubscribedResult,
+    CoreUnsubscribeCommand,
     EmptyResult,
     PingCommand,
     PongResult,
@@ -21,6 +24,16 @@ from hare_code.protocol.commands import (
     TurnStartResult,
 )
 from hare_code.protocol.envelope import JsonRpcRequest, JsonRpcSuccess, parse_response
+
+SUMMARY = {
+    "session_id": "s-1",
+    "workspace": "/work",
+    "llm_name": "fake LLM",
+    "state": "running",
+    "turns": 1,
+    "last_outcome": None,
+    "usage": None,
+}
 
 # ---- PingCommand ----
 
@@ -125,6 +138,8 @@ def test_s2_method_names() -> None:
         "session.close",
         "turn.start",
         "turn.cancel",
+        "core.subscribe",
+        "core.unsubscribe",
     }
 
 
@@ -160,10 +175,34 @@ def test_session_create_rejects_invalid(params: dict[str, object]) -> None:
     [SessionSubscribeCommand, SessionUnsubscribeCommand, SessionCloseCommand, TurnCancelCommand],
 )
 def test_session_id_commands(model: type[BaseModel]) -> None:
-    assert model.model_validate({"session_id": "s-1"}).model_dump() == {"session_id": "s-1"}
+    assert model.model_validate({"session_id": "s-1"}).session_id == "s-1"  # type: ignore[attr-defined]
     for bad in ({}, {"session_id": ""}, {"session_id": 1}):
         with pytest.raises(ValidationError):
             model.model_validate(bad)
+
+
+def test_session_subscribe_sends_only_new_events_by_default() -> None:
+    command = SessionSubscribeCommand.model_validate({"session_id": "s-1"})
+    assert command.model_dump() == {"session_id": "s-1", "since_seq": None}
+
+
+@pytest.mark.parametrize("since_seq", [0, 12])
+def test_session_subscribe_accepts_since_seq(since_seq: int) -> None:
+    command = SessionSubscribeCommand(session_id="s-1", since_seq=since_seq)
+    assert command.since_seq == since_seq
+
+
+@pytest.mark.parametrize("since_seq", [-1, "3", 1.5])
+def test_session_subscribe_rejects_invalid_since_seq(since_seq: object) -> None:
+    with pytest.raises(ValidationError):
+        SessionSubscribeCommand.model_validate({"session_id": "s-1", "since_seq": since_seq})
+
+
+@pytest.mark.parametrize("model", [CoreSubscribeCommand, CoreUnsubscribeCommand])
+def test_core_subscription_commands_take_no_params(model: type[BaseModel]) -> None:
+    assert model.model_validate({}).model_dump() == {}
+    with pytest.raises(ValidationError):
+        model.model_validate({"session_id": "s-1"})
 
 
 def test_turn_start_keeps_the_text_as_typed() -> None:
@@ -189,7 +228,11 @@ def test_turn_start_rejects_blank_text(text: str) -> None:
                 "session_file": None,
             },
         ),
-        (SubscribedResult, {"last_seq": 0, "turn_running": False}),
+        (SubscribedResult, {"last_seq": 0, "turn_running": False, "replay_from": None}),
+        (SubscribedResult, {"last_seq": 12, "turn_running": True, "replay_from": 1}),
+        (SubscribedResult, {"last_seq": 12, "turn_running": True, "replay_from": 12}),
+        (CoreSubscribedResult, {"last_seq": 0, "sessions": []}),
+        (CoreSubscribedResult, {"last_seq": 5, "sessions": [SUMMARY]}),
         (EmptyResult, {}),
         (TurnStartResult, {"turn": 1}),
         (TurnCancelResult, {"cancelled": True}),
@@ -202,7 +245,13 @@ def test_s2_result_round_trip(model: type[BaseModel], result: dict[str, object])
 @pytest.mark.parametrize(
     ("model", "result"),
     [
-        (SubscribedResult, {"last_seq": -1, "turn_running": False}),
+        (SubscribedResult, {"last_seq": -1, "turn_running": False, "replay_from": None}),
+        (SubscribedResult, {"last_seq": 0, "turn_running": False}),  # replay_from is required
+        (SubscribedResult, {"last_seq": 3, "turn_running": False, "replay_from": 0}),
+        (SubscribedResult, {"last_seq": 3, "turn_running": False, "replay_from": 4}),
+        (CoreSubscribedResult, {"last_seq": -1, "sessions": []}),
+        (CoreSubscribedResult, {"last_seq": 5, "sessions": [SUMMARY, SUMMARY]}),
+        (CoreSubscribedResult, {"last_seq": 5, "sessions": [SUMMARY | {"turns": 0}]}),
         (TurnStartResult, {"turn": 0}),
         (TurnCancelResult, {"cancelled": "yes"}),
         (EmptyResult, {"ok": True}),

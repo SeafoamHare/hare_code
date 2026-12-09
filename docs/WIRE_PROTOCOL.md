@@ -400,6 +400,258 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 
 格式已經固定，但 agent 還沒有提供：呼叫會得到 `METHOD_NOT_FOUND`。設計見 [S2 協定規劃](design/s2-protocol.md)。
 
+### `core.subscribe`
+
+#### params: `CoreSubscribeCommand`
+
+Send this connection the overview: session.created, session.updated, session.closed.
+
+沒有欄位：送 `{}` 或省略。
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "description": "Send this connection the overview: session.created, session.updated, session.closed.",
+  "properties": {},
+  "title": "CoreSubscribeCommand",
+  "type": "object"
+}
+```
+
+</details>
+
+#### result: `CoreSubscribedResult`
+
+Every session at the moment of subscribing; events carry each change from here on.
+
+There is no separate session.list: a session created between a list and a subscribe
+would be in neither.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `last_seq` | `integer` | 是 |  | ≥ 0 |
+| `sessions` | array[`SessionSummary`] | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "SessionState": {
+      "enum": [
+        "idle",
+        "running"
+      ],
+      "type": "string"
+    },
+    "SessionSummary": {
+      "additionalProperties": false,
+      "description": "One session as the overview shows it: its state, never the content of its turns.\n\nEvery field is required, null included, so a snapshot never leaves a reader guessing.\nA running session has started at least one turn, and last_outcome is null exactly\nwhen no turn has ended yet.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "workspace": {
+          "description": "As in session.create's result",
+          "title": "Workspace",
+          "type": "string"
+        },
+        "llm_name": {
+          "description": "As in session.create's result",
+          "title": "Llm Name",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "running: a turn is in progress"
+        },
+        "turns": {
+          "description": "Turns started so far, the running one included",
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        },
+        "last_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the latest ended turn ended; null until one has"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Summed over the session's turns; null when the LLM reports none"
+        }
+      },
+      "required": [
+        "session_id",
+        "workspace",
+        "llm_name",
+        "state",
+        "turns",
+        "last_outcome",
+        "usage"
+      ],
+      "title": "SessionSummary",
+      "type": "object"
+    },
+    "TokenUsage": {
+      "additionalProperties": false,
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Read Tokens"
+        },
+        "cache_write_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Write Tokens"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Tokens"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "TokenUsage",
+      "type": "object"
+    },
+    "TurnOutcome": {
+      "enum": [
+        "finished",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every session at the moment of subscribing; events carry each change from here on.\n\nThere is no separate session.list: a session created between a list and a subscribe\nwould be in neither.",
+  "properties": {
+    "last_seq": {
+      "description": "seq of hare-core's last overview event; 0 when none",
+      "minimum": 0,
+      "title": "Last Seq",
+      "type": "integer"
+    },
+    "sessions": {
+      "items": {
+        "$ref": "#/$defs/SessionSummary"
+      },
+      "title": "Sessions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "last_seq",
+    "sessions"
+  ],
+  "title": "CoreSubscribedResult",
+  "type": "object"
+}
+```
+
+</details>
+
+### `core.unsubscribe`
+
+#### params: `CoreUnsubscribeCommand`
+
+Stop the overview. Closing the connection does the same.
+
+沒有欄位：送 `{}` 或省略。
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "description": "Stop the overview. Closing the connection does the same.",
+  "properties": {},
+  "title": "CoreUnsubscribeCommand",
+  "type": "object"
+}
+```
+
+</details>
+
+#### result: `EmptyResult`
+
+A call that succeeded and has nothing to report.
+
+沒有欄位：送 `{}` 或省略。
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "description": "A call that succeeded and has nothing to report.",
+  "properties": {},
+  "title": "EmptyResult",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `session.close`
 
 #### params: `SessionCloseCommand`
@@ -604,11 +856,16 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 
 #### params: `SessionSubscribeCommand`
 
-Send this session's events to this connection, from the next one on.
+Send this session's events to this connection.
+
+since_seq replays the events still in hare-core's buffer before the live ones:
+null replays none, 0 all of them, n those after seq n (after a reconnect, the last
+seq received).
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `session_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `since_seq` | `integer` \| `null` | 否 | `null` | ≥ 0 |
 
 <details><summary>JSON Schema</summary>
 
@@ -621,10 +878,24 @@ Send this session's events to this connection, from the next one on.
     }
   },
   "additionalProperties": false,
-  "description": "Send this session's events to this connection, from the next one on.",
+  "description": "Send this session's events to this connection.\n\nsince_seq replays the events still in hare-core's buffer before the live ones:\nnull replays none, 0 all of them, n those after seq n (after a reconnect, the last\nseq received).",
   "properties": {
     "session_id": {
       "$ref": "#/$defs/SessionId"
+    },
+    "since_seq": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: new events only; n: first replay those with seq > n",
+      "title": "Since Seq"
     }
   },
   "required": [
@@ -643,6 +914,7 @@ Send this session's events to this connection, from the next one on.
 |---|---|---|---|---|
 | `last_seq` | `integer` | 是 |  | ≥ 0 |
 | `turn_running` | `boolean` | 是 |  |  |
+| `replay_from` | `integer` \| `null` | 是 |  | > 0 |
 
 <details><summary>JSON Schema</summary>
 
@@ -659,11 +931,25 @@ Send this session's events to this connection, from the next one on.
     "turn_running": {
       "title": "Turn Running",
       "type": "boolean"
+    },
+    "replay_from": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "seq of the first replayed event; null: none replayed. Above since_seq + 1: older events left the buffer, only the session file has them",
+      "title": "Replay From"
     }
   },
   "required": [
     "last_seq",
-    "turn_running"
+    "turn_running",
+    "replay_from"
   ],
   "title": "SubscribedResult",
   "type": "object"
@@ -894,7 +1180,10 @@ One event on the wire: a JSON-RPC notification from hare-core to a client.
 | `at` | `string`（date-time） | 是 |  |  |
 | `event` | `Event` | 是 |  |  |
 
-`params.event` 以 `type` 欄位區分（discriminated union），對應 agent 內部的 8 種事件。
+`params.event` 以 `type` 欄位區分（discriminated union），來自兩種事件流：
+
+- session 的事件流（`session.subscribe`）：`turn.*`、`llm.*`、`tool.*`，一對一對應 agent 內部的事件。
+- daemon 的概覽事件流（`core.subscribe`）：`session.created`、`session.updated`、`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。
 
 ### `turn.started`
 
@@ -1023,7 +1312,7 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
     },
     "TokenUsage": {
       "additionalProperties": false,
-      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.",
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
       "properties": {
         "input_tokens": {
           "minimum": 0,
@@ -1359,7 +1648,7 @@ The LLM gave its final answer after `steps` calls. usage sums the turn's replies
   "$defs": {
     "TokenUsage": {
       "additionalProperties": false,
-      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.",
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
       "properties": {
         "input_tokens": {
           "minimum": 0,
@@ -1482,7 +1771,7 @@ The step limit or an error ended the turn.
   "$defs": {
     "TokenUsage": {
       "additionalProperties": false,
-      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.",
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
       "properties": {
         "input_tokens": {
           "minimum": 0,
@@ -1601,7 +1890,7 @@ The step limit or an error ended the turn.
   "$defs": {
     "TokenUsage": {
       "additionalProperties": false,
-      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.",
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
       "properties": {
         "input_tokens": {
           "minimum": 0,
@@ -1691,6 +1980,400 @@ The step limit or an error ended the turn.
     "turn"
   ],
   "title": "TurnCancelledEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `session.created`
+
+#### event: `SessionCreatedEvent`
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `type` | `"session.created"` | 是 | `"session.created"` |  |
+| `summary` | `SessionSummary` | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "SessionState": {
+      "enum": [
+        "idle",
+        "running"
+      ],
+      "type": "string"
+    },
+    "SessionSummary": {
+      "additionalProperties": false,
+      "description": "One session as the overview shows it: its state, never the content of its turns.\n\nEvery field is required, null included, so a snapshot never leaves a reader guessing.\nA running session has started at least one turn, and last_outcome is null exactly\nwhen no turn has ended yet.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "workspace": {
+          "description": "As in session.create's result",
+          "title": "Workspace",
+          "type": "string"
+        },
+        "llm_name": {
+          "description": "As in session.create's result",
+          "title": "Llm Name",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "running: a turn is in progress"
+        },
+        "turns": {
+          "description": "Turns started so far, the running one included",
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        },
+        "last_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the latest ended turn ended; null until one has"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Summed over the session's turns; null when the LLM reports none"
+        }
+      },
+      "required": [
+        "session_id",
+        "workspace",
+        "llm_name",
+        "state",
+        "turns",
+        "last_outcome",
+        "usage"
+      ],
+      "title": "SessionSummary",
+      "type": "object"
+    },
+    "TokenUsage": {
+      "additionalProperties": false,
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Read Tokens"
+        },
+        "cache_write_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Write Tokens"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Tokens"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "TokenUsage",
+      "type": "object"
+    },
+    "TurnOutcome": {
+      "enum": [
+        "finished",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "session.created",
+      "default": "session.created",
+      "title": "Type",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/SessionSummary"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "SessionCreatedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `session.updated`
+
+#### event: `SessionUpdatedEvent`
+
+A turn started (running, turns + 1) or ended (idle, last_outcome and usage updated).
+
+Sent after the turn's own turn.* event, so a client on both streams may see that first.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `type` | `"session.updated"` | 是 | `"session.updated"` |  |
+| `summary` | `SessionSummary` | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "SessionState": {
+      "enum": [
+        "idle",
+        "running"
+      ],
+      "type": "string"
+    },
+    "SessionSummary": {
+      "additionalProperties": false,
+      "description": "One session as the overview shows it: its state, never the content of its turns.\n\nEvery field is required, null included, so a snapshot never leaves a reader guessing.\nA running session has started at least one turn, and last_outcome is null exactly\nwhen no turn has ended yet.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "workspace": {
+          "description": "As in session.create's result",
+          "title": "Workspace",
+          "type": "string"
+        },
+        "llm_name": {
+          "description": "As in session.create's result",
+          "title": "Llm Name",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "running: a turn is in progress"
+        },
+        "turns": {
+          "description": "Turns started so far, the running one included",
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        },
+        "last_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the latest ended turn ended; null until one has"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Summed over the session's turns; null when the LLM reports none"
+        }
+      },
+      "required": [
+        "session_id",
+        "workspace",
+        "llm_name",
+        "state",
+        "turns",
+        "last_outcome",
+        "usage"
+      ],
+      "title": "SessionSummary",
+      "type": "object"
+    },
+    "TokenUsage": {
+      "additionalProperties": false,
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Read Tokens"
+        },
+        "cache_write_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Write Tokens"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Tokens"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "TokenUsage",
+      "type": "object"
+    },
+    "TurnOutcome": {
+      "enum": [
+        "finished",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A turn started (running, turns + 1) or ended (idle, last_outcome and usage updated).\n\nSent after the turn's own turn.* event, so a client on both streams may see that first.",
+  "properties": {
+    "type": {
+      "const": "session.updated",
+      "default": "session.updated",
+      "title": "Type",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/SessionSummary"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "SessionUpdatedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `session.closed`
+
+#### event: `SessionClosedEvent`
+
+session.close, or hare-core shutting down, ended the session.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `type` | `"session.closed"` | 是 | `"session.closed"` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "description": "session.close, or hare-core shutting down, ended the session.",
+  "properties": {
+    "type": {
+      "const": "session.closed",
+      "default": "session.closed",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "title": "SessionClosedEvent",
   "type": "object"
 }
 ```
@@ -1791,6 +2474,132 @@ The step limit or an error ended the turn.
       "title": "LLMRequestedEvent",
       "type": "object"
     },
+    "SessionClosedEvent": {
+      "additionalProperties": false,
+      "description": "session.close, or hare-core shutting down, ended the session.",
+      "properties": {
+        "type": {
+          "const": "session.closed",
+          "default": "session.closed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "SessionClosedEvent",
+      "type": "object"
+    },
+    "SessionCreatedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "session.created",
+          "default": "session.created",
+          "title": "Type",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/SessionSummary"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "SessionCreatedEvent",
+      "type": "object"
+    },
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "SessionState": {
+      "enum": [
+        "idle",
+        "running"
+      ],
+      "type": "string"
+    },
+    "SessionSummary": {
+      "additionalProperties": false,
+      "description": "One session as the overview shows it: its state, never the content of its turns.\n\nEvery field is required, null included, so a snapshot never leaves a reader guessing.\nA running session has started at least one turn, and last_outcome is null exactly\nwhen no turn has ended yet.",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "workspace": {
+          "description": "As in session.create's result",
+          "title": "Workspace",
+          "type": "string"
+        },
+        "llm_name": {
+          "description": "As in session.create's result",
+          "title": "Llm Name",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "running: a turn is in progress"
+        },
+        "turns": {
+          "description": "Turns started so far, the running one included",
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        },
+        "last_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the latest ended turn ended; null until one has"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Summed over the session's turns; null when the LLM reports none"
+        }
+      },
+      "required": [
+        "session_id",
+        "workspace",
+        "llm_name",
+        "state",
+        "turns",
+        "last_outcome",
+        "usage"
+      ],
+      "title": "SessionSummary",
+      "type": "object"
+    },
+    "SessionUpdatedEvent": {
+      "additionalProperties": false,
+      "description": "A turn started (running, turns + 1) or ended (idle, last_outcome and usage updated).\n\nSent after the turn's own turn.* event, so a client on both streams may see that first.",
+      "properties": {
+        "type": {
+          "const": "session.updated",
+          "default": "session.updated",
+          "title": "Type",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/SessionSummary"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "SessionUpdatedEvent",
+      "type": "object"
+    },
     "StopReason": {
       "enum": [
         "end_turn",
@@ -1801,7 +2610,7 @@ The step limit or an error ended the turn.
     },
     "TokenUsage": {
       "additionalProperties": false,
-      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.",
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
       "properties": {
         "input_tokens": {
           "minimum": 0,
@@ -2091,6 +2900,14 @@ The step limit or an error ended the turn.
       "title": "TurnFinishedEvent",
       "type": "object"
     },
+    "TurnOutcome": {
+      "enum": [
+        "finished",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
     "TurnStartedEvent": {
       "additionalProperties": false,
       "description": "The user's text is in the history.",
@@ -2124,6 +2941,9 @@ The step limit or an error ended the turn.
     "mapping": {
       "llm.replied": "#/$defs/LLMRepliedEvent",
       "llm.requested": "#/$defs/LLMRequestedEvent",
+      "session.closed": "#/$defs/SessionClosedEvent",
+      "session.created": "#/$defs/SessionCreatedEvent",
+      "session.updated": "#/$defs/SessionUpdatedEvent",
       "tool.finished": "#/$defs/ToolFinishedEvent",
       "tool.started": "#/$defs/ToolStartedEvent",
       "turn.cancelled": "#/$defs/TurnCancelledEvent",
@@ -2157,9 +2977,63 @@ The step limit or an error ended the turn.
     },
     {
       "$ref": "#/$defs/TurnCancelledEvent"
+    },
+    {
+      "$ref": "#/$defs/SessionCreatedEvent"
+    },
+    {
+      "$ref": "#/$defs/SessionUpdatedEvent"
+    },
+    {
+      "$ref": "#/$defs/SessionClosedEvent"
     }
   ]
 }
 ```
 
 </details>
+
+## 共用型別
+
+上面的欄位表引用到的巢狀型別。它們的 JSON Schema 已經包含在引用它們的段落裡。
+
+### `SessionSummary`
+
+One session as the overview shows it: its state, never the content of its turns.
+
+Every field is required, null included, so a snapshot never leaves a reader guessing.
+A running session has started at least one turn, and last_outcome is null exactly
+when no turn has ended yet.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `session_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `workspace` | `string` | 是 |  |  |
+| `llm_name` | `string` | 是 |  |  |
+| `state` | `"idle"` \| `"running"` | 是 |  |  |
+| `turns` | `integer` | 是 |  | ≥ 0 |
+| `last_outcome` | `"finished"` \| `"failed"` \| `"cancelled"` \| `null` | 是 |  |  |
+| `usage` | `TokenUsage` \| `null` | 是 |  |  |
+
+### `TokenUsage`
+
+Tokens a completion cost, as the provider reported them. null: not reported, not 0.
+
+A copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.
+A unit test fails when the two drift apart.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `input_tokens` | `integer` | 是 |  | ≥ 0 |
+| `output_tokens` | `integer` | 是 |  | ≥ 0 |
+| `cache_read_tokens` | `integer` \| `null` | 否 | `null` | ≥ 0 |
+| `cache_write_tokens` | `integer` \| `null` | 否 | `null` | ≥ 0 |
+| `reasoning_tokens` | `integer` \| `null` | 否 | `null` | ≥ 0 |
+
+### `ToolCall`
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `id` | `string` | 是 |  | 長度 ≥ 1 |
+| `name` | `string` | 是 |  | 長度 ≥ 1 |
+| `input` | object[string → 任意 JSON] | 是 |  |  |
