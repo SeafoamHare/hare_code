@@ -26,6 +26,12 @@ METHOD_NOT_FOUND: Final = -32601
 INVALID_PARAMS: Final = -32602
 INTERNAL_ERROR: Final = -32603
 
+# hare-core's own errors, in the range JSON-RPC 2.0 reserves for the implementation
+# (-32000 to -32099). docs/design/s2-protocol.md says when each one is sent.
+SESSION_NOT_FOUND: Final = -32001
+TURN_IN_PROGRESS: Final = -32002
+LLM_UNAVAILABLE: Final = -32003
+
 
 class _Message(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

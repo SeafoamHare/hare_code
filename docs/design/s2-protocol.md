@@ -1,6 +1,6 @@
 # S2 協定規劃：新增的 Command 與推送事件
 
-狀態：草案，待確認。確認後再改 `protocol/`，並執行 `make docs` 重新產生 `WIRE_PROTOCOL.md`。
+狀態：已決定。`protocol/` 的定義已依本文件實作，`WIRE_PROTOCOL.md` 已重新產生；daemon 端的 handler 和事件送出還沒做。
 
 S2 的目標是把 agent loop 搬進 hare-core，讓 TUI 透過連線來對話和觀看過程。
 這份文件只規劃連線上的格式。daemon 內部的 `AgentRunner` 怎麼寫，不在這裡討論。
@@ -48,7 +48,9 @@ client 讀到一行時，這樣分類：
 
 ## 2. 新增的 Command
 
-所有 method 的 params 和 result 都加進 `protocol/commands.py` 的 `METHODS` 表，並在 `build_dispatch_table()` 註冊。
+所有 method 的 params 和 result 都定義在 `protocol/commands.py`。
+還沒有 handler 的 method 先放在 `PLANNED_METHODS`，`WIRE_PROTOCOL.md` 會把它們列成「預留方法」，呼叫會得到 `METHOD_NOT_FOUND`。
+寫好 handler 並在 `build_dispatch_table()` 註冊時，同一個改動裡把它移到 `METHODS`；`tests/unit/core/test_app.py` 會檢查 `METHODS` 和實際註冊的 method 完全相同。
 
 ### 命名：`session.*` 與 `turn.*`（已決定）
 
@@ -147,12 +149,12 @@ JSON-RPC 保留 `-32000` 到 `-32099` 給實作自訂的 server 錯誤。
 | `llm.requested` | `turn`, `step` | 相同 |
 | `llm.replied` | `turn`, `step`, `stop_reason`, `text`, `tool_uses`, `usage` | `message` 攤平成 `text`（所有 TextBlock 串接）和 `tool_uses: [{id, name, input}]` |
 | `tool.started` | `turn`, `call: {id, name, input}` | 相同 |
-| `tool.finished` | `turn`, `tool_use_id`, `name`, `is_error`, `preview`, `content_chars`, `truncated`, `duration_ms` | 完整的 `content` 換成最多 4 KiB 的 `preview`。完整內容只存在 session 錄影檔 |
+| `tool.finished` | `turn`, `tool_use_id`, `name`, `is_error`, `preview`, `content_chars`, `truncated`, `duration_ms` | 完整的 `content` 換成最多 4096 字元（`PREVIEW_MAX_CHARS`）的 `preview`。完整內容只存在 session 錄影檔 |
 | `turn.finished` | `turn`, `steps`, `usage` | 相同 |
 | `turn.failed` | `turn`, `error`, `usage` | 相同 |
 | `turn.cancelled` | `turn`, `usage` | 相同 |
 
-- `usage` 和 `stop_reason` 在 `protocol` 裡各定義一份（`WireUsage`，欄位和 `agent.llm.Usage` 相同）。另外加一個單元測試，確保兩邊欄位一致，避免日後只改了一邊。
+- `usage` 和 `stop_reason` 在 `protocol` 裡各定義一份（`TokenUsage`，欄位和 `agent.llm.Usage` 相同）。另外加一個單元測試，確保兩邊欄位一致，避免日後只改了一邊。
 - core 新增一個轉換函式 `to_wire(record) -> EventParams`，只有它同時認得兩邊的 model。
 - `core.started`：TUI 用 `core.ping` 就能確認版本，不需要這個事件。**建議在 S2 移除它**，避免協定裡留著永遠不會送出的事件。
 
@@ -376,8 +378,9 @@ response 只表示「取消的要求已經送達」。turn 真正停下來，要
 - **`session.list`**：用來重新連上 daemon 裡已存在的 session。
 - **驗證**：ADR 0002 已經記下這個缺口。agent 能讀取 workspace 的檔案之後，風險比 S0 大，S3 加入會寫檔或執行指令的工具之前一定要補上。
 
-## 6. 待決定
+## 6. 已決定
 
-1. 事件包成 notification、method 名稱只用一個 `event`，可以嗎？
-2. `MAX_LINE_BYTES` 提高到 1 MiB，加上 `tool.finished` 只送 4 KiB 的 preview，可以嗎？
-3. 移除從來沒有送出過的 `core.started`，可以嗎？
+1. 事件包成 notification，method 名稱只用一個 `event`。
+2. `MAX_LINE_BYTES` 提高到 1 MiB，`tool.finished` 只送最多 4096 字元的 preview。
+3. 移除從來沒有送出過的 `core.started`。
+4. method 名稱維持 `session.*` 與 `turn.*` 兩組（見第 2 節）。
