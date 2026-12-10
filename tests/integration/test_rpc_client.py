@@ -349,3 +349,37 @@ async def test_close_twice_is_harmless(agent_server: SocketServer) -> None:
     client = await RpcClient.connect("127.0.0.1", agent_server.port)
     await client.close()
     await client.close()
+
+
+# ---- waiting for the connection to end ----
+
+
+async def test_wait_closed_returns_when_the_agent_hangs_up() -> None:
+    async with fake_agent(None) as port, await RpcClient.connect("127.0.0.1", port) as client:
+        with pytest.raises(AgentUnavailable):
+            await call_ping(client)  # the agent reads it, then hangs up
+        async with asyncio.timeout(1):
+            why = await client.wait_closed()
+    assert why == "was closed by the agent"
+
+
+async def test_wait_closed_returns_when_this_client_closes(agent_server: SocketServer) -> None:
+    client = await RpcClient.connect("127.0.0.1", agent_server.port)
+    waiting = asyncio.create_task(client.wait_closed())
+    await asyncio.sleep(0)
+
+    await client.close()
+
+    async with asyncio.timeout(1):
+        assert await waiting == "was closed by this client"
+
+
+async def test_giving_up_on_wait_closed_leaves_the_connection_open(
+    agent_server: SocketServer,
+) -> None:
+    async with await RpcClient.connect("127.0.0.1", agent_server.port) as client:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await client.wait_closed()
+
+        await call_ping(client)

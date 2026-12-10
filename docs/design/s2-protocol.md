@@ -504,7 +504,7 @@ sequenceDiagram
 | `core/` 新增 `forwarder.py` | **已完成。** `EventForwarder`：每條連線一個，負責 `to_wire` 轉換、有界佇列、寫出 task，並記下所有訂閱的 unsubscribe 函式，連線結束時全部呼叫。佇列上限是補發緩衝區的 4 倍（`since_seq=0` 會一次排進整個緩衝區）；滿了就中斷連線（abort，不等 flush），並立刻退出所有訂閱。正常關閉時先把佇列寫完（最多 1 秒）再關，所以優雅關閉時進行中請求的回應仍會送出 |
 | `protocol/` | **已完成。** 新的 commands（含 `core.subscribe` / `core.unsubscribe`、`since_seq` 和 `replay_from`）、`EventParams`、11 種推送事件、錯誤碼。`SessionId`、`TokenUsage`、`SessionSummary` 放在 `common.py`，因為 result 和事件都會用到，這樣 `commands.py` 和 `events.py` 不必互相 import。result 裡的陣列欄位用 `list`：client 和 dispatch 都是先解析 JSON 再驗證 `dict`，strict 模式下 `tuple` 欄位不接受 `list` |
 | `docs/adr/` | **已完成。** ADR 0002 的 S2 修訂記錄單行上限和 server 主動送出 notification；[ADR 0003](../adr/0003-push-events-as-notifications.md) 記錄事件格式、訂閱範圍、快照和補發的決定 |
-| `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話。**已完成的部分：** `TerminalRenderer` 改讀 wire 事件，`hare chat --local` 和 `hare replay` 都先經過 `wire_event()`，即時顯示、重播和之後的 client 共用一套渲染 |
+| `hare chat` | **已完成。** 去掉 `--local` 就透過 hare-core 對話（`cli/remote.py` 的 `RemoteSession`）。`TerminalRenderer` 改讀 wire 事件，`hare chat --local` 和 `hare replay` 都先經過 `wire_event()`，即時顯示、重播和 client 共用一套渲染 |
 
 刻意延後、S2 不做的事：
 
@@ -571,11 +571,17 @@ await runner.aclose()
 2. **`to_wire()`，`TerminalRenderer` 改讀 wire 事件**：**已完成。** 終端機的輸出完全不變：工具錯誤本來就只顯示第一行的前 100 個字元，preview 的第一行和完整結果的第一行相同。
 3. **server 的單一寫出者，每條連線一個 `EventForwarder`**：**已完成。** handler 透過 `Connection` 拿到這條連線的 forwarder。
 4. **`SessionRegistry` 和 session、turn 的 handler**（`session.create`、`session.subscribe`、`session.unsubscribe`、`turn.start`、`turn.cancel`、`session.close`）：移到 `METHODS`，用 `RpcClient` 寫整合測試跑完一個 turn。**已完成。** `turn.start` 的回應排在 `turn.started` 事件之後：turn 是立刻開始的（`eager_start`），所以 client 可能先收到事件才收到回應，兩者用 `turn` 編號對得起來。
-5. **`hare chat` 不加 `--local` 時走 hare-core**：做完就完成 S2 的「搬進 daemon」。
+5. **`hare chat` 不加 `--local` 時走 hare-core**：做完就完成 S2 的「搬進 daemon」。**已完成。**
+   - 整段對話只用一個 `asyncio.Runner`：連線要活過每一輪。兩輪之間 `input()` 在等，loop 沒在跑，事件先留在 socket 裡。
+   - 一輪只靠事件回報，所以 `RemoteSession.run_turn()` 等的是這一輪的結束事件（`turn.finished`、`turn.failed`、`turn.cancelled`），不是回應。連線斷掉時不會有呼叫失敗來通知，所以 `RpcClient` 加了 `wait_closed()`，等到一半斷線就結束對話（結束碼 1）。
+   - Ctrl+C 時送出 `turn.cancel`，再等那一輪的 `turn.cancelled`。`turn.cancel` 的回應排在它之前送出的所有事件後面，所以收到回應時，`turn.started` 一定已經到了（如果這一輪有開始的話）。
+   - `--record FILE` 只能和 `--local` 一起用：協定只有 `record: bool`，檔案位置由 hare-core 決定。
+   - `--workspace` 先轉成絕對路徑再送出。
 6. **全域概覽**：daemon 範圍的 bus、`core.subscribe`、`session.updated`。TUI 需要時再做。
 7. **TUI**。
 
 ### 7.4 搬完後行為會變的地方
 
-- **`.env` 和 API key 改由 daemon 讀**：`find_env_file()` 從 daemon 啟動時的 cwd 往上找，不是從執行 `hare chat` 的目錄。hare-core 要從有 `.env` 的地方啟動，或者 key 放在它的環境變數裡。要寫進 RUNBOOK。
+- **`.env` 和 API key 改由 daemon 讀**：`find_env_file()` 從 daemon 啟動時的 cwd 往上找，不是從執行 `hare chat` 的目錄。hare-core 要從有 `.env` 的地方啟動，或者 key 放在它的環境變數裡。已寫進 RUNBOOK。
+- **session 檔改由 daemon 寫**：位置看 hare-core 的 `HARE_SESSION_DIR`，檔名是 `<時間>-<session_id>.jsonl`；`hare chat` 開始時印出路徑，`--record FILE` 只剩 `--local` 能用。
 - **任何本機程式都能讓 daemon 讀任意目錄**：`workspace` 由 client 傳入。ADR 0002、0003 記下的「沒有驗證」從這一步起變成真的；S2 只有 `read_file` 還可以接受，S3 加入會寫檔的工具前一定要補上。

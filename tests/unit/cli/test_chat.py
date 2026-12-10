@@ -1,12 +1,14 @@
-"""`hare chat --local` in-process: flag errors, piped input, recording, Ctrl+C."""
+"""`hare chat --local` in-process: flag errors, piped input, recording, Ctrl+C.
+
+Chatting through hare-core is in tests/integration/test_chat_remote.py.
+"""
 
 import asyncio
 import builtins
 import io
-import logging
 import re
 import signal
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -30,25 +32,6 @@ EXPECTED = (
 )
 
 
-@pytest.fixture
-def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """cwd is a workspace with a README; logs and sessions go under it, never to ~/.hare.
-
-    chat configures the root logger, so its handlers and level are restored afterwards.
-    """
-    (clean_env / "README.md").write_text("a\nb\nc\n")
-    monkeypatch.setenv("HARE_LOG_DIR", str(clean_env / "logs"))
-    monkeypatch.setenv("HARE_SESSION_DIR", str(clean_env / "sessions"))
-    root = logging.getLogger()
-    handlers, level = root.handlers[:], root.level
-    yield clean_env
-    for handler in root.handlers:
-        if handler not in handlers:
-            handler.close()
-    root.handlers[:] = handlers
-    root.setLevel(level)
-
-
 def pipe(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO(text))  # not a tty: no prompt, `> ` lines
 
@@ -64,7 +47,10 @@ def untimed(text: str) -> str:
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        (["chat"], "use `hare chat --local`"),
+        # Refused before connecting: hare-core picks where its session files go.
+        (["chat", "--record", "x.jsonl"], "--record FILE needs --local"),
+        (["chat", "--port", "0"], "the port the agent listens on, not 0"),
+        (["chat", "--max-steps", "0"], "--max-steps 0: must be at least 1"),
         (["chat", "--local", "--max-steps", "0"], "--max-steps 0: must be at least 1"),
         (
             ["chat", "--local", "--workspace", "missing"],

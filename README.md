@@ -49,13 +49,13 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 
 位址、port、log 格式與位置、`.env` 的設定方式，以及常見錯誤的處理，見 [RUNBOOK](docs/RUNBOOK.md)。
 
-### 不開 agent，直接試 agent 迴圈（S1）
+### 和 agent 對話
 
-`hare chat --local` 在 CLI 的行程裡跑 agent 迴圈，用的是假 LLM：
-訊息裡提到檔名，它就呼叫 `read_file` 去讀，否則把話原樣回給你。不需要先啟動 `hare-core`。
+`hare-core` 開著的時候（見上方），在另一個終端機執行 `hare chat`。agent 在 `hare-core` 裡跑，
+用的是假 LLM：訊息裡提到檔名，它就呼叫 `read_file` 去讀，否則把話原樣回給你。
 
 ```bash
-uv run hare chat --local
+uv run hare chat
 ```
 
 ```text
@@ -65,11 +65,18 @@ uv run hare chat --local
 (fake LLM) README.md: 135 lines
 ```
 
+不想啟動 `hare-core`，加上 `--local` 就會在 CLI 的行程裡跑同一套 agent 迴圈：
+
+```bash
+uv run hare chat --local
+```
+
 要換成真的模型，在 `.env` 放 NVIDIA NIM 的金鑰（`NVIDIA_API_KEY=nvapi-...`），加上 `--llm nim`。
+金鑰由跑 agent 的那一方讀：透過 `hare-core` 時是 `hare-core`，所以要在有 `.env` 的目錄啟動它。
 每次回覆後會多一行，列出這次呼叫用掉的 token，每一輪最後再列出整輪的加總：
 
 ```bash
-uv run hare chat --local --llm nim
+uv run hare chat --llm nim
 ```
 
 ```text
@@ -116,12 +123,13 @@ src/hare_code/
   protocol/     client 和 agent 共用的線上格式；不依賴 hare_code 的其他部分
     envelope.py   JSON-RPC 2.0 信封與錯誤碼
     commands.py   每個方法的 params / result 模型，以及 METHODS 註冊表
-    events.py     agent 主動推送的事件（S2 預留）
+    events.py     agent 主動推送的事件
     transport.py  預設位址
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
-  core/         agent（hare-core）：TCP server、分派、handler
-  cli/          hare 指令
+  core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session
+  cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
   rpc_client.py 所有 client 共用的連線與呼叫
+  agent_setup.py 建 LLM 和 system prompt（--local 和 hare-core 共用）
   config.py     環境變數與 .env
   logs.py       log 格式（text／json）與輸出（stderr＋滾動檔案）
 scripts/

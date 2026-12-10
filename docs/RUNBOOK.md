@@ -11,20 +11,22 @@
 | `HARE_LOG_DIR` | `~/.hare/logs` | 滾動 log 檔放這裡（`hare-core.log`）；設成空字串就只寫 stderr |
 | `HARE_LOG_MAX_BYTES` | `10485760` | 單一 log 檔的上限（bytes，至少 1024），超過就滾動 |
 | `HARE_LOG_BACKUP_COUNT` | `5` | 保留幾個舊檔（`hare-core.log.1` … `.5`），0 表示不保留 |
-| `HARE_SESSION_DIR` | `~/.hare/sessions` | `hare chat` 把每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄 |
-| `NVIDIA_API_KEY` | （無） | `hare chat --local --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡 |
+| `HARE_SESSION_DIR` | `~/.hare/sessions` | 每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄。透過 `hare-core` 對話時由 `hare-core` 寫，看的是 `hare-core` 的設定；`hare chat --local` 才看 `hare` 這邊的 |
+| `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
 
 優先順序，高的先：
 
-1. 命令列參數：`--host`、`--port`（`hare ping` 另有 `--timeout`，預設 5 秒；
+1. 命令列參數：`--host`、`--port`（`hare ping`、`hare chat` 另有 `--timeout`，每次請求等幾秒，預設 5；
    `hare-core` 另有 `--log-level`、`--log-format`、`--log-dir`）
 2. 真正的環境變數
 3. `.env`：從目前目錄往上找到的第一個
 4. 內建預設（`src/hare_code/protocol/transport.py`）
 
-`.env` 不會蓋掉已經存在的環境變數。範本在 `.env.example`：
+`.env` 不會蓋掉已經存在的環境變數。`hare` 和 `hare-core` 各自從自己的目前目錄往上找 `.env`，
+所以 `NVIDIA_API_KEY` 這類只有 `hare-core` 用得到的設定，要放在啟動 `hare-core` 的目錄找得到的 `.env`，
+或是它的環境變數裡。範本在 `.env.example`：
 
 ```bash
 cp .env.example .env
@@ -38,29 +40,35 @@ cp .env.example .env
 | 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare replay` |
 |---|---|---|---|---|
 | 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | 整個檔案都顯示完 |
-| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | — | 沒有可回放的檔案，或檔案讀不到、已損壞 |
-| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入 | 設定無效，或命令列參數錯誤 |
+| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`，或對話途中和它斷線 | 沒有可回放的檔案，或檔案讀不到、已損壞 |
+| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效，或命令列參數錯誤 |
 | 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — |
 
 ### hare chat 與 hare replay
 
-S1 的 agent 迴圈還沒搬進 `hare-core`，`hare chat --local` 直接在 `hare` 的行程裡跑迴圈。
+`hare chat` 預設透過 `hare-core` 對話：先啟動 `uv run hare-core`，`hare chat` 再連過去，
+在 `hare-core` 裡建立一個 session，每輸入一句就開始一輪，把推回來的事件顯示出來。
+離開時（Ctrl+D、輸入結束、在提示字元按 Ctrl+C）會關閉這個 session。
+`--local` 則不經過 `hare-core`，直接在 `hare` 的行程裡跑同一套 agent 迴圈。
+
 預設用假 LLM（`EchoLLM`）：訊息裡提到檔名就呼叫 `read_file` 讀它，否則把話原樣回給你。
 `--llm nim` 改用 NVIDIA NIM 上的真模型（`agent/openai_chat.py`）。
 
 | 參數 | 用途 |
 |---|---|
-| `--local` | 必填。不加的話會提示 S2 才能透過 `hare-core` 對話，結束碼 2 |
-| `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`，沒有就結束碼 2 |
+| `--host`、`--port`、`--timeout` | 連哪一個 `hare-core`，每次請求最多等幾秒（等一輪結束不受這個限制）。`--local` 時不用 |
+| `--local` | 不經過 `hare-core`，在這個行程裡跑 agent 迴圈 |
+| `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`（透過 `hare-core` 時是它那邊的），沒有就結束碼 2 |
 | `--model NAME` | `--llm nim` 用的模型，取代 `HARE_NIM_MODEL`；可用的模型見 `GET $HARE_NIM_BASE_URL/models` |
-| `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕 |
+| `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕。送給 `hare-core` 前會先轉成絕對路徑 |
 | `--max-steps N` | 一輪最多呼叫幾次 LLM，預設 20 |
-| `--record FILE` | 記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl` |
+| `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
 
 - 按 Ctrl+C 會停掉正在跑的這一輪，對話繼續；在提示字元按 Ctrl+C 才會結束（結束碼 130）。
+  透過 `hare-core` 時，Ctrl+C 會送出 `turn.cancel`，等 `hare-core` 回報這一輪已取消才回到提示字元。
 - log 只寫到 `$HARE_LOG_DIR/hare-chat.log`，不寫 stderr，免得混進對話裡。
-- 從管線輸入（`hare chat --local < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
+- 從管線輸入（`hare chat < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
   輸出和 `hare replay` 一模一樣。
 
 #### token 用量
@@ -156,6 +164,20 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 
 - 還沒啟動：`uv run hare-core`。
 - 兩邊的 port 不一樣：檢查 `HARE_PORT`、`.env`、`--port`。兩個指令是在不同目錄執行的話，可能各自讀到不同的 `.env`。
+
+### `hare: cannot reach the agent at 127.0.0.1:7437 (is hare-core running?); or chat without it: hare chat --local`
+
+`hare chat` 預設要連到 `hare-core`。原因同上；不想啟動 `hare-core` 的話，改用 `hare chat --local`。
+
+### `hare: --llm nim needs an API key: set NVIDIA_API_KEY where hare-core runs`
+
+金鑰由 `hare-core` 讀，`hare` 這邊的環境變數和 `.env` 不會送過去。把 `NVIDIA_API_KEY` 設在
+`hare-core` 的環境變數，或放進啟動 `hare-core` 的目錄找得到的 `.env`，再重新啟動 `hare-core`。
+
+### `hare: lost the connection to hare-core: ...`
+
+對話途中 `hare-core` 斷線了（結束碼 1），通常是它被停掉或當掉：看它的 stderr 或 `hare-core.log`。
+那個 session 隨著 `hare-core` 一起消失，記錄檔停在斷線前；重新啟動 `hare-core` 後再開一次 `hare chat`。
 
 ### `hare-core` 印出 `cannot start: hare-core 0.0.1 is already running on 127.0.0.1:7437 (up 3m 12s) ...`
 

@@ -45,13 +45,16 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
 
     chat_parser = commands.add_parser(
         "chat",
-        help="talk to the agent (for now only --local)",
-        description="Talk to the agent. Ctrl+D quits, Ctrl+C stops the current turn.",
+        parents=[_connection_options(config)],
+        help="talk to the agent",
+        description="Talk to the agent in hare-core (or, with --local, in this process). "
+        "Ctrl+D quits, Ctrl+C stops the current turn.",
     )
     chat_parser.add_argument(
         "--local",
         action="store_true",
-        help="run the agent loop in this process, without hare-core",
+        help="run the agent loop in this process, without hare-core; "
+        "--host, --port and --timeout are then unused",
     )
     chat_parser.add_argument(
         "--llm",
@@ -80,7 +83,8 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         "--record",
         type=Path,
         metavar="FILE",
-        help="record the session to FILE (default: a new file in HARE_SESSION_DIR)",
+        help="--local only: record the session to FILE (default: a new file in "
+        "HARE_SESSION_DIR; through hare-core, hare-core's HARE_SESSION_DIR)",
     )
     recording.add_argument("--no-record", action="store_true", help="do not record the session")
 
@@ -143,6 +147,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             return ping.run(args)
         case "chat":
+            if not args.local:
+                try:
+                    _apply_connection_flags(config, args)
+                except ConfigError as exc:
+                    print(f"hare: invalid config: {exc}", file=sys.stderr)
+                    return 2
             return chat.run(args, config)
         case "replay":
             return replay.run(args, config)

@@ -63,7 +63,8 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
     """Returns `start(*args, env=None, port=None)`, which spawns a real `hare-core`.
 
     With `port`, it passes `--port` and returns once the agent listens there.
-    Logs go to tmp_path/logs, never to the real ~/.hare. Every agent is reaped afterwards.
+    Logs go to tmp_path/logs and session files to tmp_path/core-sessions, never to the
+    real ~/.hare. Every agent is reaped afterwards.
     """
     agents: list[subprocess.Popen[str]] = []
 
@@ -75,7 +76,13 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
             [sys.executable, "-m", "hare_code.core", *port_args, *args],
             tmp_path / f"hare-core-{len(agents)}.stderr",
             cwd=tmp_path,
-            env=isolated_env({"HARE_LOG_DIR": str(tmp_path / "logs"), **(env or {})}),
+            env=isolated_env(
+                {
+                    "HARE_LOG_DIR": str(tmp_path / "logs"),
+                    "HARE_SESSION_DIR": str(tmp_path / "core-sessions"),
+                    **(env or {}),
+                }
+            ),
         )
         agents.append(agent)
         if port is not None:

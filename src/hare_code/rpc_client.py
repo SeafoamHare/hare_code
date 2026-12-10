@@ -247,6 +247,16 @@ class RpcClient:
                 future.set_exception(error(f"{method}: {detail or why}"))
         self._writer.close()
 
+    async def wait_closed(self) -> str:
+        """Return once the connection has ended, from either side; say how it ended.
+
+        The answer finishes "the connection ...", e.g. "was closed by the agent". Someone
+        waiting only for events (a turn's end) needs this: no call fails to tell them.
+        Giving up on the wait (a cancel or a timeout) leaves the connection as it is.
+        """
+        await asyncio.wait({self._read_task})
+        return self._broken or "ended"
+
     async def close(self) -> None:
         """Fail any waiting call, stop the reader, close the connection. Safe to repeat."""
         self._fail(AgentUnavailable, "was closed by this client", "client closed the connection")
