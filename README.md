@@ -126,7 +126,7 @@ src/hare_code/
     events.py     agent 主動推送的事件
     transport.py  預設位址
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
-  core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session
+  core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
   rpc_client.py 所有 client 共用的連線與呼叫
   agent_setup.py 建 LLM 和 system prompt（--local 和 hare-core 共用）

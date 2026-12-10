@@ -1,4 +1,5 @@
-"""SessionRegistry: hare-core's sessions, served as the session.* and turn.* methods.
+"""SessionRegistry: hare-core's sessions, served as the session.*, turn.* and the
+overview's core.subscribe / core.unsubscribe methods.
 
     registry = SessionRegistry(config)
     registry.register(table)       # session.create, session.subscribe, turn.start, ...
@@ -15,17 +16,25 @@ A subscription sends the session's records to the connection that asked, through
 connection's forwarder (Connection.follow), and the connection keeps it and ends it when
 it closes. turn.start answers once the turn has started: the turn runs in its own task,
 and its progress and its end arrive as events (docs/design/s2-protocol.md).
+
+The registry also keeps a summary of each session (idle or running, turns, how the last
+one ended, tokens so far) by watching each session's turn.* events, and announces every
+change on its OverviewBus: session.created, session.updated, session.closed. core.subscribe
+returns every summary and subscribes in one step, with no await between, so a client
+never misses a change between the snapshot and the events.
 """
 
 import asyncio
 import logging
 import secrets
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from hare_code import agent_setup
-from hare_code.agent.llm import LLM
+from hare_code.agent.events import Record, TurnCancelled, TurnFailed, TurnFinished, TurnStarted
+from hare_code.agent.llm import LLM, Usage
 from hare_code.agent.loop import DEFAULT_MAX_STEPS
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
@@ -33,7 +42,12 @@ from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
 from hare_code.agent_setup import SYSTEM_PROMPT, LLMChoice
 from hare_code.config import Config
 from hare_code.core.dispatch import Connection, DispatchTable, RpcError
+from hare_code.core.overview import OverviewBus
+from hare_code.core.wire import wire_usage
 from hare_code.protocol.commands import (
+    CoreSubscribeCommand,
+    CoreSubscribedResult,
+    CoreUnsubscribeCommand,
     EmptyResult,
     SessionCloseCommand,
     SessionCreateCommand,
@@ -46,6 +60,7 @@ from hare_code.protocol.commands import (
     TurnStartCommand,
     TurnStartResult,
 )
+from hare_code.protocol.common import SessionSummary, TurnOutcome
 from hare_code.protocol.envelope import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -53,8 +68,12 @@ from hare_code.protocol.envelope import (
     SESSION_NOT_FOUND,
     TURN_IN_PROGRESS,
 )
+from hare_code.protocol.events import SessionClosedEvent, SessionCreatedEvent, SessionUpdatedEvent
 
 log = logging.getLogger(__name__)
+
+# The connection's key for its overview subscription; session subscriptions use the id.
+OVERVIEW_KEY = "core"
 
 # (llm, model) -> (the LLM, or None when its API key is missing; a name to show for it)
 type LLMFactory = Callable[[LLMChoice, str | None], tuple[LLM | None, str]]
@@ -63,6 +82,51 @@ type LLMFactory = Callable[[LLMChoice, str | None], tuple[LLM | None, str]]
 def new_session_id() -> str:
     # Random, not counted: ids name session files, so they must not repeat across restarts.
     return f"s-{secrets.token_hex(4)}"
+
+
+@dataclass
+class _Session:
+    """A session's runner, and the summary the overview shows of it."""
+
+    session_id: str
+    runner: AgentRunner
+    workspace: str
+    llm_name: str
+    turns: int = 0
+    running: bool = False
+    last_outcome: TurnOutcome | None = None
+    usage: Usage | None = None  # turns that reported none are left out
+
+    def summary(self) -> SessionSummary:
+        return SessionSummary(
+            session_id=self.session_id,
+            workspace=self.workspace,
+            llm_name=self.llm_name,
+            state="running" if self.running else "idle",
+            turns=self.turns,
+            last_outcome=self.last_outcome,
+            usage=wire_usage(self.usage),
+        )
+
+    def observe(self, record: Record) -> bool:
+        """Update the summary from one of the session's events; True when it changed."""
+        match record.event:
+            case TurnStarted(turn=turn):
+                self.turns, self.running = turn, True
+            case TurnFinished(usage=usage):
+                self._ended("finished", usage)
+            case TurnFailed(usage=usage):
+                self._ended("failed", usage)
+            case TurnCancelled(usage=usage):
+                self._ended("cancelled", usage)
+            case _:
+                return False
+        return True
+
+    def _ended(self, outcome: TurnOutcome, usage: Usage | None) -> None:
+        self.running, self.last_outcome = False, outcome
+        if usage is not None:
+            self.usage = usage if self.usage is None else self.usage + usage
 
 
 class SessionRegistry:
@@ -79,9 +143,15 @@ class SessionRegistry:
             lambda choice, model: agent_setup.make_llm(choice, model, config)
         )
         self._new_id = new_id
-        self._runners: dict[str, AgentRunner] = {}
+        self._sessions: dict[str, _Session] = {}
+        self._overview = OverviewBus()
+        self._closed = False
 
     def register(self, table: DispatchTable) -> None:
+        table.register(CoreSubscribeCommand.METHOD, CoreSubscribeCommand, self.subscribe_overview)
+        table.register(
+            CoreUnsubscribeCommand.METHOD, CoreUnsubscribeCommand, self.unsubscribe_overview
+        )
         table.register(SessionCreateCommand.METHOD, SessionCreateCommand, self.create)
         table.register(SessionSubscribeCommand.METHOD, SessionSubscribeCommand, self.subscribe)
         table.register(
@@ -94,6 +164,8 @@ class SessionRegistry:
     # ---- the methods; each takes (params, connection) like any handler ----
 
     async def create(self, command: SessionCreateCommand, _: Connection) -> SessionCreatedResult:
+        if self._closed:
+            raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
         context = self._workspace(command.workspace)
         llm, llm_name = self._make_llm(command.llm, command.model)
         if llm is None:
@@ -103,13 +175,17 @@ class SessionRegistry:
             )
         session_id = self._new_id()
         recorder = self._recorder(session_id) if command.record else None
-        self._runners[session_id] = AgentRunner(
+        runner = AgentRunner(
             llm=llm,
             tools=ToolRegistry(default_tools(), context),
             system=SYSTEM_PROMPT,
             max_steps=command.max_steps or DEFAULT_MAX_STEPS,
             recorder=recorder,
         )
+        session = _Session(session_id, runner, str(context.workspace), llm_name)
+        runner.subscribe(lambda record: self._observe(session, record))
+        self._sessions[session_id] = session
+        self._overview.emit(session_id, SessionCreatedEvent(summary=session.summary()))
         session_file = str(recorder.path) if recorder else None
         log.info(
             "session created",
@@ -164,27 +240,55 @@ class SessionRegistry:
 
     async def close(self, command: SessionCloseCommand, _: Connection) -> EmptyResult:
         # Forget it first: from here on, every method on this id is SESSION_NOT_FOUND.
-        runner = self._runners.pop(command.session_id, None)
-        if runner is None:
+        session = self._sessions.pop(command.session_id, None)
+        if session is None:
             raise _not_found(command.session_id)
-        await runner.aclose()
-        log.info("session closed", extra={"session_id": command.session_id})
+        await self._end(session)
+        return EmptyResult()
+
+    async def subscribe_overview(
+        self, _: CoreSubscribeCommand, connection: Connection
+    ) -> CoreSubscribedResult:
+        # No await from here on: no change can slip between the snapshot and the subscription.
+        sessions = [session.summary() for session in self._sessions.values()]
+        connection.add_subscription(OVERVIEW_KEY, self._overview.subscribe(connection.send_event))
+        return CoreSubscribedResult(last_seq=self._overview.last_seq, sessions=sessions)
+
+    async def unsubscribe_overview(
+        self, _: CoreUnsubscribeCommand, connection: Connection
+    ) -> EmptyResult:
+        connection.drop_subscription(OVERVIEW_KEY)
         return EmptyResult()
 
     async def aclose(self) -> None:
-        """Close every session: cancel its turn, wait for it to end, close its file."""
-        runners, self._runners = self._runners, {}
-        if runners:
-            log.info("closing sessions", extra={"count": len(runners)})
-            await asyncio.gather(*(runner.aclose() for runner in runners.values()))
+        """Close every session: cancel its turn, wait for it to end, close its file.
+
+        From here on session.create is refused, so no session outlives this.
+        """
+        self._closed = True
+        sessions, self._sessions = self._sessions, {}
+        if sessions:
+            log.info("closing sessions", extra={"count": len(sessions)})
+            await asyncio.gather(*(self._end(session) for session in sessions.values()))
 
     # ---- helpers ----
 
+    async def _end(self, session: _Session) -> None:
+        """Cancel the turn and close the file (the turn's end updates the overview), then
+        announce the close."""
+        await session.runner.aclose()
+        self._overview.emit(session.session_id, SessionClosedEvent())
+        log.info("session closed", extra={"session_id": session.session_id})
+
+    def _observe(self, session: _Session, record: Record) -> None:
+        if session.observe(record):
+            self._overview.emit(session.session_id, SessionUpdatedEvent(summary=session.summary()))
+
     def _runner(self, session_id: str) -> AgentRunner:
-        runner = self._runners.get(session_id)
-        if runner is None:
+        session = self._sessions.get(session_id)
+        if session is None:
             raise _not_found(session_id)
-        return runner
+        return session.runner
 
     def _workspace(self, workspace: str) -> ToolContext:
         path = Path(workspace)

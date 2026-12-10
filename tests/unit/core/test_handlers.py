@@ -3,6 +3,7 @@ from collections.abc import Callable
 from hare_code.agent.events import Record
 from hare_code.core.handlers import make_ping_handler
 from hare_code.protocol.commands import PingCommand, PongResult
+from hare_code.protocol.events import EventParams
 
 
 class FakeConnection:
@@ -10,6 +11,9 @@ class FakeConnection:
 
     def follow(self, session_id: str) -> Callable[[Record], None]:
         return lambda record: None
+
+    def send_event(self, params: EventParams) -> None:
+        pass
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
         pass

@@ -136,14 +136,14 @@ def render() -> str:
     ]
     out += _method_sections(METHODS)
 
-    out += [
-        "## 預留方法（S2，尚未提供）",
-        "",
-        "格式已經固定，但 agent 還沒有提供：呼叫會得到 `METHOD_NOT_FOUND`。"
-        "設計見 [S2 協定規劃](design/s2-protocol.md)。",
-        "",
-    ]
-    out += _method_sections(PLANNED_METHODS)
+    if PLANNED_METHODS:
+        out += [
+            "## 預留方法（尚未提供）",
+            "",
+            "格式已經固定，但 agent 還沒有提供：呼叫會得到 `METHOD_NOT_FOUND`。",
+            "",
+        ]
+        out += _method_sections(PLANNED_METHODS)
 
     out += [
         "## 事件",
@@ -163,8 +163,8 @@ def render() -> str:
         "",
         "- session 的事件流（`session.subscribe`）：`turn.*`、`llm.*`、`tool.*`，"
         "一對一對應 agent 內部的事件。",
-        "- daemon 的概覽事件流（`core.subscribe`，尚未提供）：`session.created`、"
-        "`session.updated`、`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。",
+        "- daemon 的概覽事件流（`core.subscribe`）：`session.created`、`session.updated`、"
+        "`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。",
         "",
     ]
     for event_model in _event_models():

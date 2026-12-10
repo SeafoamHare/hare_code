@@ -23,7 +23,6 @@ call by `id`) or an event:
         case EventNotification(params=params): show(params.event)
         case response: deliver(response)
 
-Nothing sends these yet: hare-core starts to in S2, once sessions run there.
 """
 
 from typing import Annotated, Final, Literal, Self
@@ -156,7 +155,8 @@ class SessionCreatedEvent(_Model):
 class SessionUpdatedEvent(_Model):
     """A turn started (running, turns + 1) or ended (idle, last_outcome and usage updated).
 
-    Sent after the turn's own turn.* event, so a client on both streams may see that first.
+    Sent as the turn's own turn.* event is, on another stream: a client on both must not
+    rely on which of the two arrives first.
     """
 
     type: Literal["session.updated"] = "session.updated"

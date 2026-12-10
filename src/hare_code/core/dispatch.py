@@ -42,6 +42,7 @@ from hare_code.protocol.envelope import (
     RequestId,
     make_error,
 )
+from hare_code.protocol.events import EventParams
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,10 @@ class Connection(Protocol):
 
     def follow(self, session_id: str) -> Callable[[Record], None]:
         """An EventBus handler that sends that session's records to this connection."""
+        ...
+
+    def send_event(self, params: EventParams) -> None:
+        """Send one event that is already in its wire form (the overview's)."""
         ...
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:

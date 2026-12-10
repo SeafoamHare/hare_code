@@ -9,8 +9,8 @@ import pytest
 from pydantic import SecretStr
 
 from hare_code.agent.events import Record
-from hare_code.agent.llm import LLM, LLMReply
-from hare_code.agent.messages import Message, validate_history
+from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
+from hare_code.agent.messages import Message, assistant, validate_history
 from hare_code.agent.recorder import read_records
 from hare_code.agent.tools import ToolSpec
 from hare_code.config import Config
@@ -18,6 +18,8 @@ from hare_code.core.dispatch import DispatchTable, RpcError
 from hare_code.core.sessions import SessionRegistry
 from hare_code.protocol.commands import (
     PLANNED_METHODS,
+    CoreSubscribeCommand,
+    CoreUnsubscribeCommand,
     SessionCloseCommand,
     SessionCreateCommand,
     SessionSubscribeCommand,
@@ -25,11 +27,17 @@ from hare_code.protocol.commands import (
     TurnCancelCommand,
     TurnStartCommand,
 )
+from hare_code.protocol.common import SessionSummary, TokenUsage
 from hare_code.protocol.envelope import (
+    INTERNAL_ERROR,
     INVALID_PARAMS,
     LLM_UNAVAILABLE,
     SESSION_NOT_FOUND,
     TURN_IN_PROGRESS,
+)
+from hare_code.protocol.events import (
+    EventParams,
+    SessionClosedEvent,
 )
 
 
@@ -38,6 +46,7 @@ class FakeConnection:
 
     def __init__(self) -> None:
         self.records: list[Record] = []
+        self.overview: list[EventParams] = []
         self.subscriptions: dict[str, Callable[[], None]] = {}
         self.dropped: list[str] = []
         self._changed = asyncio.Event()
@@ -48,6 +57,10 @@ class FakeConnection:
             self._changed.set()
 
         return forward
+
+    def send_event(self, params: EventParams) -> None:
+        self.overview.append(params)
+        self._changed.set()
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
         self.subscriptions[key] = unsubscribe
@@ -62,6 +75,13 @@ class FakeConnection:
     @property
     def kinds(self) -> list[str]:
         return [r.event.type for r in self.records]
+
+    @property
+    def summaries(self) -> list[tuple[str, str, SessionSummary | None]]:
+        """The overview so far: (type, session_id, summary or None for session.closed)."""
+        return [
+            (p.event.type, p.session_id, getattr(p.event, "summary", None)) for p in self.overview
+        ]
 
     async def until(self, kind: str) -> None:
         async with asyncio.timeout(2):
@@ -388,12 +408,14 @@ async def test_aclose_closes_every_session(hanging: SessionRegistry, workspace: 
 # ---- the methods it serves ----
 
 
-def test_it_registers_every_session_and_turn_method(registry: SessionRegistry) -> None:
+def test_it_registers_every_session_turn_and_overview_method(registry: SessionRegistry) -> None:
     table = DispatchTable()
 
     registry.register(table)
 
     assert table.methods() == {
+        "core.subscribe",
+        "core.unsubscribe",
         "session.create",
         "session.subscribe",
         "session.unsubscribe",
@@ -401,4 +423,155 @@ def test_it_registers_every_session_and_turn_method(registry: SessionRegistry) -
         "turn.start",
         "turn.cancel",
     }
-    assert table.methods().isdisjoint(PLANNED_METHODS)
+    assert PLANNED_METHODS == {}
+
+
+# ---- the overview (core.subscribe) ----
+
+
+def summary(session_id: str, workspace: Path, **fields: object) -> SessionSummary:
+    values: dict[str, object] = {
+        "session_id": session_id,
+        "workspace": str(workspace.resolve()),
+        "llm_name": "fake LLM",
+        "state": "idle",
+        "turns": 0,
+        "last_outcome": None,
+        "usage": None,
+    }
+    return SessionSummary.model_validate(values | fields)
+
+
+async def watch(registry: SessionRegistry) -> tuple[FakeConnection, list[SessionSummary], int]:
+    connection = FakeConnection()
+    result = await registry.subscribe_overview(CoreSubscribeCommand(), connection)
+    return connection, result.sessions, result.last_seq
+
+
+async def test_the_overview_of_no_sessions(registry: SessionRegistry) -> None:
+    connection, sessions, last_seq = await watch(registry)
+
+    assert (sessions, last_seq) == ([], 0)
+    assert set(connection.subscriptions) == {"core"}
+
+
+async def test_the_snapshot_has_every_session(registry: SessionRegistry, workspace: Path) -> None:
+    first = await create(registry, workspace)
+    second = await create(registry, workspace)
+
+    _, sessions, last_seq = await watch(registry)
+
+    assert sessions == [summary(first, workspace), summary(second, workspace)]
+    assert last_seq == 2  # one session.created each
+
+
+async def test_a_new_session_is_announced(registry: SessionRegistry, workspace: Path) -> None:
+    connection, _, _ = await watch(registry)
+
+    session_id = await create(registry, workspace)
+
+    assert connection.summaries == [("session.created", session_id, summary(session_id, workspace))]
+    assert [p.seq for p in connection.overview] == [1]
+
+
+async def test_a_turn_updates_the_summary_twice(registry: SessionRegistry, workspace: Path) -> None:
+    session_id = await create(registry, workspace)
+    connection, _, _ = await watch(registry)
+
+    await registry.start_turn(TurnStartCommand(session_id=session_id, text="hi"), connection)
+    async with asyncio.timeout(2):
+        while len(connection.overview) < 2:
+            connection._changed.clear()
+            await connection._changed.wait()
+
+    assert connection.summaries == [
+        ("session.updated", session_id, summary(session_id, workspace, state="running", turns=1)),
+        (
+            "session.updated",
+            session_id,
+            summary(session_id, workspace, turns=1, last_outcome="finished"),
+        ),
+    ]
+    # The overview does not carry the turn itself.
+    assert connection.records == []
+
+
+async def test_the_snapshot_shows_a_running_turn(hanging: SessionRegistry, workspace: Path) -> None:
+    session_id = await create(hanging, workspace)
+    await hanging.start_turn(TurnStartCommand(session_id=session_id, text="hi"), CONNECTION)
+
+    _, sessions, _ = await watch(hanging)
+
+    assert sessions == [
+        summary(session_id, workspace, llm_name="hanging LLM", state="running", turns=1)
+    ]
+
+
+async def test_close_ends_the_turn_then_announces_the_close(
+    hanging: SessionRegistry, workspace: Path
+) -> None:
+    session_id = await create(hanging, workspace)
+    await hanging.start_turn(TurnStartCommand(session_id=session_id, text="hi"), CONNECTION)
+    connection, _, _ = await watch(hanging)
+
+    await hanging.close(SessionCloseCommand(session_id=session_id), CONNECTION)
+
+    cancelled = summary(
+        session_id, workspace, llm_name="hanging LLM", turns=1, last_outcome="cancelled"
+    )
+    assert connection.summaries == [
+        ("session.updated", session_id, cancelled),
+        ("session.closed", session_id, None),
+    ]
+    assert isinstance(connection.overview[-1].event, SessionClosedEvent)
+    _, sessions, _ = await watch(hanging)
+    assert sessions == []
+
+
+async def test_aclose_announces_every_close_and_refuses_new_sessions(
+    registry: SessionRegistry, workspace: Path
+) -> None:
+    ids = [await create(registry, workspace) for _ in range(2)]
+    connection, _, _ = await watch(registry)
+
+    await registry.aclose()
+
+    assert sorted(connection.summaries) == sorted(("session.closed", i, None) for i in ids)
+    command = SessionCreateCommand(workspace=str(workspace))
+    assert await error_code(registry.create(command, CONNECTION)) == INTERNAL_ERROR
+
+
+async def test_unsubscribe_stops_the_overview(registry: SessionRegistry, workspace: Path) -> None:
+    connection, _, _ = await watch(registry)
+
+    await registry.unsubscribe_overview(CoreUnsubscribeCommand(), connection)
+    await create(registry, workspace)
+
+    assert connection.dropped == ["core"]
+    assert connection.overview == []
+
+
+async def test_usage_adds_up_over_turns(sessions_dir: Path, workspace: Path) -> None:
+    usage = Usage(input_tokens=10, output_tokens=3, reasoning_tokens=1)
+
+    def make_llm(choice: str, model: str | None) -> tuple[LLM | None, str]:
+        return ScriptedLLM([assistant("one"), assistant("two")], usage=usage), "scripted"
+
+    registry = SessionRegistry(Config(session_dir=None, log_dir=None), make_llm=make_llm)
+    session_id = await create(registry, workspace)
+    connection, _, _ = await watch(registry)
+    for text in ("first", "second"):
+        await registry.start_turn(TurnStartCommand(session_id=session_id, text=text), CONNECTION)
+        async with asyncio.timeout(2):
+            while (
+                connection.summaries[-1][2] is None or connection.summaries[-1][2].state != "idle"
+            ):
+                connection._changed.clear()
+                await connection._changed.wait()
+
+    last = connection.summaries[-1][2]
+    assert last is not None
+    assert last.usage == TokenUsage(
+        input_tokens=20, output_tokens=6, cache_read_tokens=None, reasoning_tokens=2
+    )
+    await registry.aclose()

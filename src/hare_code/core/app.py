@@ -5,9 +5,10 @@ Lifecycle:
     start     read config, set up logging, log the banner and the full effective config
     bind      address taken -> ping whoever holds it, say who that is, exit 1
     serve     until SIGINT (Ctrl+C) or SIGTERM (kill)
-    shutdown  stop accepting, let in-flight requests finish (SHUTDOWN_GRACE_S), then
-              close every session: cancel its turn, close its session file; exit 0.
-              A second signal skips the wait (Ctrl+C: exit 130, SIGTERM: killed)
+    shutdown  close every session (cancel its turn, close its session file, tell the
+              overview), then stop accepting and let in-flight requests finish
+              (SHUTDOWN_GRACE_S); exit 0. A second signal skips the wait (Ctrl+C: exit
+              130, SIGTERM: killed)
 """
 
 import argparse
@@ -105,9 +106,10 @@ async def serve(config: Config, stop: asyncio.Event, grace: float = SHUTDOWN_GRA
         await stop.wait()
     finally:
         log.info("shutting down", extra={"grace_s": grace})
-        # Connections first, so no request can create a session while they are closed.
-        await server.close(grace)
+        # Sessions first, while the connections are open: their clients see turn.cancelled
+        # and session.closed. From then on session.create is refused.
         await sessions.aclose()
+        await server.close(grace)
         log.info("stopped")
 
 

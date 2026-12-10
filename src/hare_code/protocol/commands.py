@@ -199,6 +199,8 @@ type Registry = dict[str, tuple[type[BaseModel], type[BaseModel]]]
 # a method that is missing here.
 METHODS: Final[Registry] = {
     PingCommand.METHOD: (PingCommand, PongResult),
+    CoreSubscribeCommand.METHOD: (CoreSubscribeCommand, CoreSubscribedResult),
+    CoreUnsubscribeCommand.METHOD: (CoreUnsubscribeCommand, EmptyResult),
     SessionCreateCommand.METHOD: (SessionCreateCommand, SessionCreatedResult),
     SessionSubscribeCommand.METHOD: (SessionSubscribeCommand, SubscribedResult),
     SessionUnsubscribeCommand.METHOD: (SessionUnsubscribeCommand, EmptyResult),
@@ -209,7 +211,4 @@ METHODS: Final[Registry] = {
 
 # Defined and documented, but hare-core does not serve them yet: calling one gets
 # METHOD_NOT_FOUND. Move a method to METHODS in the change that registers its handler.
-PLANNED_METHODS: Final[Registry] = {
-    CoreSubscribeCommand.METHOD: (CoreSubscribeCommand, CoreSubscribedResult),
-    CoreUnsubscribeCommand.METHOD: (CoreUnsubscribeCommand, EmptyResult),
-}
+PLANNED_METHODS: Final[Registry] = {}

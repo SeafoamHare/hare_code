@@ -57,7 +57,7 @@ def wire_event(event: AgentEvent) -> Event:
                 stop_reason=event.stop_reason,
                 text=event.message.text,
                 tool_uses=tuple(_call(call) for call in event.message.tool_uses),
-                usage=_usage(event.usage),
+                usage=wire_usage(event.usage),
             )
         case ToolStarted():
             return wire.ToolStartedEvent(turn=event.turn, call=_call(event.call))
@@ -76,14 +76,14 @@ def wire_event(event: AgentEvent) -> Event:
             )
         case TurnFinished():
             return wire.TurnFinishedEvent(
-                turn=event.turn, steps=event.steps, usage=_usage(event.usage)
+                turn=event.turn, steps=event.steps, usage=wire_usage(event.usage)
             )
         case TurnFailed():
             return wire.TurnFailedEvent(
-                turn=event.turn, error=event.error, usage=_usage(event.usage)
+                turn=event.turn, error=event.error, usage=wire_usage(event.usage)
             )
         case TurnCancelled():
-            return wire.TurnCancelledEvent(turn=event.turn, usage=_usage(event.usage))
+            return wire.TurnCancelledEvent(turn=event.turn, usage=wire_usage(event.usage))
         case _:
             assert_never(event)
 
@@ -92,5 +92,5 @@ def _call(call: ToolUseBlock) -> wire.ToolCall:
     return wire.ToolCall(id=call.id, name=call.name, input=call.input)
 
 
-def _usage(usage: Usage | None) -> wire.TokenUsage | None:
+def wire_usage(usage: Usage | None) -> wire.TokenUsage | None:
     return None if usage is None else wire.TokenUsage(**usage.model_dump())

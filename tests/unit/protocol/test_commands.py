@@ -133,6 +133,8 @@ def test_registries_are_disjoint_and_keyed_by_method() -> None:
 def test_s2_method_names() -> None:
     assert set(METHODS) == {
         "core.ping",
+        "core.subscribe",
+        "core.unsubscribe",
         "session.create",
         "session.subscribe",
         "session.unsubscribe",
@@ -140,7 +142,7 @@ def test_s2_method_names() -> None:
         "turn.start",
         "turn.cancel",
     }
-    assert set(PLANNED_METHODS) == {"core.subscribe", "core.unsubscribe"}
+    assert PLANNED_METHODS == {}  # every S2 method is served
 
 
 def test_session_create_defaults() -> None:

@@ -18,6 +18,7 @@ from hare_code.protocol.envelope import (
     METHOD_NOT_FOUND,
     PARSE_ERROR,
 )
+from hare_code.protocol.events import EventParams
 
 
 class FakeConnection:
@@ -25,6 +26,9 @@ class FakeConnection:
 
     def follow(self, session_id: str) -> Callable[[Record], None]:
         return lambda record: None
+
+    def send_event(self, params: EventParams) -> None:
+        pass
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
         pass
