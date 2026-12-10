@@ -101,10 +101,14 @@ class SessionCreateCommand(_Payload):
     workspace: str = Field(min_length=1, description="Absolute path; the client's cwd")
     llm: Literal["echo", "nim"] = "echo"
     model: Annotated[str, Field(min_length=1)] | None = Field(
-        None, description="null: hare-core's configured NIM model"
+        default=None, description="null: hare-core's configured NIM model"
     )
-    max_steps: PositiveInt | None = Field(None, description="null: the agent loop's default")
-    record: bool = Field(True, description="Write a session file to hare-core's session_dir")
+    max_steps: PositiveInt | None = Field(
+        default=None, description="null: the agent loop's default"
+    )
+    record: bool = Field(
+        default=True, description="Write a session file to hare-core's session_dir"
+    )
 
 
 class SessionCreatedResult(_Payload):
@@ -125,7 +129,7 @@ class SessionSubscribeCommand(_SessionCommand):
     METHOD: ClassVar[str] = "session.subscribe"
 
     since_seq: NonNegativeInt | None = Field(
-        None, description="null: new events only; n: first replay those with seq > n"
+        default=None, description="null: new events only; n: first replay those with seq > n"
     )
 
 
@@ -195,6 +199,12 @@ type Registry = dict[str, tuple[type[BaseModel], type[BaseModel]]]
 # a method that is missing here.
 METHODS: Final[Registry] = {
     PingCommand.METHOD: (PingCommand, PongResult),
+    SessionCreateCommand.METHOD: (SessionCreateCommand, SessionCreatedResult),
+    SessionSubscribeCommand.METHOD: (SessionSubscribeCommand, SubscribedResult),
+    SessionUnsubscribeCommand.METHOD: (SessionUnsubscribeCommand, EmptyResult),
+    SessionCloseCommand.METHOD: (SessionCloseCommand, EmptyResult),
+    TurnStartCommand.METHOD: (TurnStartCommand, TurnStartResult),
+    TurnCancelCommand.METHOD: (TurnCancelCommand, TurnCancelResult),
 }
 
 # Defined and documented, but hare-core does not serve them yet: calling one gets
@@ -202,10 +212,4 @@ METHODS: Final[Registry] = {
 PLANNED_METHODS: Final[Registry] = {
     CoreSubscribeCommand.METHOD: (CoreSubscribeCommand, CoreSubscribedResult),
     CoreUnsubscribeCommand.METHOD: (CoreUnsubscribeCommand, EmptyResult),
-    SessionCreateCommand.METHOD: (SessionCreateCommand, SessionCreatedResult),
-    SessionSubscribeCommand.METHOD: (SessionSubscribeCommand, SubscribedResult),
-    SessionUnsubscribeCommand.METHOD: (SessionUnsubscribeCommand, EmptyResult),
-    SessionCloseCommand.METHOD: (SessionCloseCommand, EmptyResult),
-    TurnStartCommand.METHOD: (TurnStartCommand, TurnStartResult),
-    TurnCancelCommand.METHOD: (TurnCancelCommand, TurnCancelResult),
 }

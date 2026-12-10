@@ -146,7 +146,7 @@ def render() -> str:
     out += _method_sections(PLANNED_METHODS)
 
     out += [
-        "## 事件（S2 預留，目前不會送出）",
+        "## 事件",
         "",
         "agent 主動推給 client 的訊息。每個事件是一則 JSON-RPC notification："
         f'`method` 固定為 `"{EVENT_METHOD}"`，沒有 `id`，client 不回應。',
@@ -163,8 +163,8 @@ def render() -> str:
         "",
         "- session 的事件流（`session.subscribe`）：`turn.*`、`llm.*`、`tool.*`，"
         "一對一對應 agent 內部的事件。",
-        "- daemon 的概覽事件流（`core.subscribe`）：`session.created`、`session.updated`、"
-        "`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。",
+        "- daemon 的概覽事件流（`core.subscribe`，尚未提供）：`session.created`、"
+        "`session.updated`、`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。",
         "",
     ]
     for event_model in _event_models():

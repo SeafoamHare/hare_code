@@ -35,13 +35,12 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import Record
 from hare_code.agent.llm import LLM
-from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
+from hare_code.agent_setup import SYSTEM_PROMPT, make_llm
 from hare_code.cli.render import TerminalRenderer
 from hare_code.config import Config
 from hare_code.core.wire import wire_event
@@ -49,9 +48,6 @@ from hare_code.logs import configure_logging
 
 log = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = (
-    "You are hare, a coding agent. Use the tools to look at the workspace before you answer."
-)
 EXIT_INTERRUPTED = 130
 
 
@@ -142,15 +138,7 @@ def _session_file(args: argparse.Namespace, config: Config) -> Path | None:
 
 def _make_llm(args: argparse.Namespace, config: Config) -> tuple[LLM | None, str]:
     """The LLM --llm asks for and a name for it; None when its API key is missing."""
-    if args.llm == "echo":
-        return EchoLLM(), "fake LLM"
-    model = args.model or config.nim_model
-    if config.nim_api_key is None:
-        return None, model
-    llm = OpenAIChatLLM(
-        api_key=config.nim_api_key.get_secret_value(), model=model, base_url=config.nim_base_url
-    )
-    return llm, f"NIM {model}"
+    return make_llm(args.llm, args.model, config)
 
 
 def _repl(runner: AgentRunner, interactive: bool) -> int:

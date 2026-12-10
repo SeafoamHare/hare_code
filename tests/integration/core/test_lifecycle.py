@@ -12,6 +12,7 @@ from hare_code.config import Config
 from hare_code.core.app import AlreadyRunning, build_dispatcher, serve
 from hare_code.core.dispatch import Connection, Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
+from hare_code.core.sessions import SessionRegistry
 from hare_code.protocol.commands import PingCommand, PongResult
 
 SLOW = b'{"jsonrpc": "2.0", "id": 1, "method": "test.slow"}\n'
@@ -61,7 +62,8 @@ async def test_close_ends_a_connection_accepted_at_shutdown_time(yields: int) ->
     """
     loop = asyncio.get_running_loop()
     for _ in range(10):
-        server = SocketServer(build_dispatcher(), port=0)
+        sessions = SessionRegistry(Config(session_dir=None, log_dir=None))
+        server = SocketServer(build_dispatcher(sessions), port=0)
         await server.start()
         with socket.create_connection(("127.0.0.1", server.port)) as client:
             client.setblocking(False)
