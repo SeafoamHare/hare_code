@@ -499,12 +499,12 @@ sequenceDiagram
 | `core/dispatch.py` | 現在 handler 只收到 params。`session.subscribe` 和 `core.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 18 步），所以 handler 要多收這條連線的 `EventForwarder` |
 | `agent/` 新增 `runner.py` | `AgentRunner`：保管 history、LLM、工具、session 的 `EventBus`、錄影檔、補發用的環狀緩衝區，並管理背景 turn task。不碰網路，`hare chat --local` 也用它（見第 7 節） |
 | `core/` 新增 `sessions.py` | `SessionRegistry`：`session_id` 對應到 `AgentRunner`，建立 session 時組出 LLM、工具和錄影檔。它持有 daemon 範圍的 `EventBus`，並訂閱每個 session 的 bus 來送出 `session.updated` |
-| `core/` 新增 `wire.py` | `to_wire()`：把 agent 的 `Record` 轉成 `EventParams`。`LLMReplied.message` 攤平成 `text` 和 `tool_uses`，工具結果截成 preview |
+| `core/` 新增 `wire.py` | **已完成。** `to_wire()` 把 agent 的 `Record` 轉成 `EventParams`，`wire_event()` 只轉事件本身。`LLMReplied.message` 攤平成 `text` 和 `tool_uses`，工具結果截成 preview。放在 `core/`，因為 `agent/` 和 `protocol/` 不能互相依賴 |
 | `core/app.py` | 關閉 daemon 時，除了等進行中的請求，還要取消所有正在跑的 turn、關閉錄影檔、送出 `session.closed` |
 | `core/` 新增 `forwarder.py` | `EventForwarder`：每條連線一個，負責 `to_wire` 轉換、有界佇列、寫出 task，並記下所有訂閱的 unsubscribe 函式，連線結束時全部呼叫 |
 | `protocol/` | **已完成。** 新的 commands（含 `core.subscribe` / `core.unsubscribe`、`since_seq` 和 `replay_from`）、`EventParams`、11 種推送事件、錯誤碼。`SessionId`、`TokenUsage`、`SessionSummary` 放在 `common.py`，因為 result 和事件都會用到，這樣 `commands.py` 和 `events.py` 不必互相 import。result 裡的陣列欄位用 `list`：client 和 dispatch 都是先解析 JSON 再驗證 `dict`，strict 模式下 `tuple` 欄位不接受 `list` |
 | `docs/adr/` | **已完成。** ADR 0002 的 S2 修訂記錄單行上限和 server 主動送出 notification；[ADR 0003](../adr/0003-push-events-as-notifications.md) 記錄事件格式、訂閱範圍、快照和補發的決定 |
-| `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話。`TerminalRenderer` 改成讀 wire 事件，`hare replay` 讀錄影檔時也先經過 `to_wire()`，即時顯示、重播和 TUI 共用一套渲染 |
+| `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話。**已完成的部分：** `TerminalRenderer` 改讀 wire 事件，`hare chat --local` 和 `hare replay` 都先經過 `wire_event()`，即時顯示、重播和之後的 client 共用一套渲染 |
 
 刻意延後、S2 不做的事：
 
@@ -568,7 +568,7 @@ await runner.aclose()
 每一步結束時 `make check` 都要通過。
 
 1. **`AgentRunner`，`--local` 改用它**：**已完成。** 純重構，行為不變。
-2. **`to_wire()`，`TerminalRenderer` 改讀 wire 事件**：`hare replay` 的輸出除了工具結果變成 preview 之外不變。
+2. **`to_wire()`，`TerminalRenderer` 改讀 wire 事件**：**已完成。** 終端機的輸出完全不變：工具錯誤本來就只顯示第一行的前 100 個字元，preview 的第一行和完整結果的第一行相同。
 3. **server 的單一寫出者，每條連線一個 `EventForwarder`**：handler 能拿到這條連線的 forwarder。
 4. **`SessionRegistry` 和 5 個 handler**（`session.create`、`session.subscribe`、`turn.start`、`turn.cancel`、`session.close`）：移到 `METHODS`，用 `RpcClient` 寫整合測試跑完一個 turn。
 5. **`hare chat` 不加 `--local` 時走 hare-core**：做完就完成 S2 的「搬進 daemon」。

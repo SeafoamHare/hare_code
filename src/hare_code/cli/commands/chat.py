@@ -36,6 +36,7 @@ from datetime import datetime
 from pathlib import Path
 
 from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import Record
 from hare_code.agent.llm import LLM
 from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.recorder import JsonlRecorder
@@ -43,6 +44,7 @@ from hare_code.agent.runner import AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
 from hare_code.cli.render import TerminalRenderer
 from hare_code.config import Config
+from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
 
 log = logging.getLogger(__name__)
@@ -96,7 +98,12 @@ def run(args: argparse.Namespace, config: Config) -> int:
         max_steps=args.max_steps,
         recorder=recorder,
     )
-    runner.subscribe(TerminalRenderer(sys.stdout, show_user_text=not interactive))
+    renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
+
+    def show(record: Record) -> None:
+        renderer(wire_event(record.event))  # what a client of hare-core would get
+
+    runner.subscribe(show)
     if interactive:
         _enable_line_editing()
         print(

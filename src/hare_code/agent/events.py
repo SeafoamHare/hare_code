@@ -16,7 +16,7 @@ rely on the message already being in the history. tool.finished is the exception
 ToolFinished.
 
 These are internal events, free to change. hare_code.protocol.events is the wire format;
-in S2, core translates one into the other.
+hare_code.core.wire translates one into the other.
 """
 
 import logging
