@@ -1,7 +1,8 @@
 """`hare chat --local`: talk to the agent loop in this process.
 
-The loop does not run in hare-core yet: --local runs run_turn right here with the
-built-in tools. Chatting through hare-core comes in S2. The LLM is EchoLLM (a fake, no
+The session does not run in hare-core yet: --local runs an AgentRunner right here with
+the built-in tools, the same class hare-core will run. Chatting through hare-core comes
+in S2. The LLM is EchoLLM (a fake, no
 network) unless `--llm nim` picks a real model on NVIDIA NIM; then every reply also shows
 the tokens it cost, and the session file records them:
 
@@ -35,12 +36,10 @@ from datetime import datetime
 from pathlib import Path
 
 from hare_code.agent.echo_llm import EchoLLM
-from hare_code.agent.events import EventBus
 from hare_code.agent.llm import LLM
-from hare_code.agent.loop import run_turn
-from hare_code.agent.messages import Message
 from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.recorder import JsonlRecorder
+from hare_code.agent.runner import AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
 from hare_code.cli.render import TerminalRenderer
 from hare_code.config import Config
@@ -90,8 +89,14 @@ def run(args: argparse.Namespace, config: Config) -> int:
         return 2
 
     interactive = sys.stdin.isatty()
-    bus = EventBus()
-    bus.subscribe(TerminalRenderer(sys.stdout, show_user_text=not interactive))
+    runner = AgentRunner(
+        llm=llm,
+        tools=ToolRegistry(default_tools(), context),
+        system=SYSTEM_PROMPT,
+        max_steps=args.max_steps,
+        recorder=recorder,
+    )
+    runner.subscribe(TerminalRenderer(sys.stdout, show_user_text=not interactive))
     if interactive:
         _enable_line_editing()
         print(
@@ -100,7 +105,6 @@ def run(args: argparse.Namespace, config: Config) -> int:
             file=sys.stderr,
         )
     if recorder is not None:
-        bus.subscribe(recorder)
         print(f"hare: recording to {recorder.path}", file=sys.stderr)
     log.info(
         "chat started",
@@ -113,11 +117,9 @@ def run(args: argparse.Namespace, config: Config) -> int:
     )
 
     try:
-        tools = ToolRegistry(default_tools(), context)
-        return _repl(bus, llm, tools, args.max_steps, interactive)
+        return _repl(runner, interactive)
     finally:
-        if recorder is not None:
-            recorder.close()
+        asyncio.run(runner.aclose())  # closes the session file
 
 
 def _session_file(args: argparse.Namespace, config: Config) -> Path | None:
@@ -144,8 +146,7 @@ def _make_llm(args: argparse.Namespace, config: Config) -> tuple[LLM | None, str
     return llm, f"NIM {model}"
 
 
-def _repl(bus: EventBus, llm: LLM, tools: ToolRegistry, max_steps: int, interactive: bool) -> int:
-    history: list[Message] = []
+def _repl(runner: AgentRunner, interactive: bool) -> int:
     while True:
         try:
             text = input("> " if interactive else "")
@@ -159,23 +160,22 @@ def _repl(bus: EventBus, llm: LLM, tools: ToolRegistry, max_steps: int, interact
         if not text.strip():
             continue
         try:
-            asyncio.run(
-                run_turn(
-                    history,
-                    text,
-                    llm=llm,
-                    tools=tools,
-                    system=SYSTEM_PROMPT,
-                    max_steps=max_steps,
-                    events=bus,
-                )
-            )
+            asyncio.run(_turn(runner, text))
         except KeyboardInterrupt:
             # asyncio.run cancelled the turn: it showed turn.cancelled and left the history
             # valid, so the chat goes on.
             continue
-        except Exception:
-            log.exception("turn failed")  # the renderer already showed turn.failed
+
+
+async def _turn(runner: AgentRunner, text: str) -> None:
+    """One turn, start to end. A failed turn does not raise: the runner logs it and the
+    renderer shows turn.failed.
+
+    Ctrl+C makes asyncio.run cancel this coroutine, then every task left, the turn's
+    included, and wait for them; so turn.cancelled is shown before KeyboardInterrupt.
+    """
+    runner.start_turn(text)
+    await runner.wait()
 
 
 def _enable_line_editing() -> None:

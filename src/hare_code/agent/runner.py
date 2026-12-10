@@ -1,0 +1,175 @@
+"""AgentRunner: one session, owned in one place: its history, LLM, tools, event bus and file.
+
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM, recorder=recorder)
+    runner.subscribe(display)            # since_seq=0 would first replay what it missed
+    turn = runner.start_turn("README?")  # returns at once; the turn runs in its own task
+    runner.cancel()                      # the turn ends with turn.cancelled
+    await runner.wait()
+    await runner.aclose()
+
+run_turn runs one turn for whoever owns the history; this class is that owner, so the
+same session works in `hare chat --local` and in hare-core. It knows nothing of sockets
+or the wire format: hare-core puts it behind JSON-RPC (docs/design/s2-protocol.md,
+section 7).
+
+Every turn that start_turn starts ends with exactly one of turn.finished, turn.failed or
+turn.cancelled, even one cancelled at once: the task starts eagerly, so start_turn returns
+only after the loop has taken the text and emitted turn.started. A failed turn is logged,
+not raised; watchers learn of it from turn.failed.
+
+The last `replay_size` records stay in memory, so a watcher that subscribes late can catch
+up (subscribe's since_seq). Anything older is only in the session file.
+"""
+
+import asyncio
+import logging
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from hare_code.agent.events import EventBus, Handler, Record, TurnStarted
+from hare_code.agent.llm import LLM
+from hare_code.agent.loop import DEFAULT_MAX_STEPS, run_turn
+from hare_code.agent.messages import Message
+from hare_code.agent.recorder import JsonlRecorder
+from hare_code.agent.tools import ToolRegistry
+
+log = logging.getLogger(__name__)
+
+REPLAY_BUFFER_EVENTS = 1000
+
+
+class TurnInProgressError(RuntimeError):
+    """start_turn while a turn is running: a session runs one turn at a time."""
+
+
+class RunnerClosedError(RuntimeError):
+    """start_turn after aclose."""
+
+
+@dataclass(frozen=True)
+class Subscription:
+    last_seq: int  # seq of the last event so far, 0 when none
+    replay_from: int | None  # seq of the first record replayed; None when none was
+    unsubscribe: Callable[[], None]
+
+
+class AgentRunner:
+    def __init__(
+        self,
+        *,
+        llm: LLM,
+        tools: ToolRegistry,
+        system: str,
+        max_steps: int = DEFAULT_MAX_STEPS,
+        recorder: JsonlRecorder | None = None,
+        replay_size: int = REPLAY_BUFFER_EVENTS,
+    ) -> None:
+        # Checked here: inside the turn task an error would only show up as turn.failed.
+        if max_steps < 1:
+            raise ValueError("max_steps must be at least 1")
+        if replay_size < 1:
+            raise ValueError("replay_size must be at least 1")
+        self._llm = llm
+        self._tools = tools
+        self._system = system
+        self._max_steps = max_steps
+        self._recorder = recorder
+        self._history: list[Message] = []
+        self._turns = 0
+        self._task: asyncio.Task[None] | None = None
+        self._closed = False
+        self._bus = EventBus()
+        self._buffer: deque[Record] = deque(maxlen=replay_size)
+        self._bus.subscribe(self._observe)
+        if recorder is not None:
+            self._bus.subscribe(recorder)
+
+    @property
+    def turns(self) -> int:
+        """Turns started so far, the running one included."""
+        return self._turns
+
+    @property
+    def turn_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    @property
+    def history(self) -> tuple[Message, ...]:
+        return tuple(self._history)
+
+    def start_turn(self, text: str) -> int:
+        """Start a turn and return its number. Call it from a running event loop."""
+        if self._closed:
+            raise RunnerClosedError("the session is closed")
+        if self.turn_running:
+            raise TurnInProgressError(f"turn {self._turns} is still running")
+        # eager_start: run up to the loop's first await now, so turn.started is out (and
+        # _turns updated) before this returns, and a cancel from here on reaches the loop.
+        task = asyncio.Task(self._run(text), loop=asyncio.get_running_loop(), eager_start=True)
+        self._task = task
+        task.add_done_callback(self._turn_done)
+        return self._turns
+
+    def cancel(self) -> bool:
+        """Ask the running turn to stop; False when none is running. turn.cancelled follows."""
+        if self._task is None or self._task.done():
+            return False
+        self._task.cancel()
+        return True
+
+    async def wait(self) -> None:
+        """Until the current turn, if any, has ended. Never raises the turn's error."""
+        # A done task may belong to an event loop that is already closed (`hare chat
+        # --local` runs each turn in its own asyncio.run), and asyncio.wait would touch it.
+        if self._task is not None and not self._task.done():
+            await asyncio.wait({self._task})
+
+    def subscribe(self, handler: Handler, *, since_seq: int | None = None) -> Subscription:
+        """Send handler every record from now on, after replaying those with seq > since_seq.
+
+        Replaying and subscribing happen with no await between them, so no record is
+        missed or sent twice. Like the bus, a handler that raises is logged and skipped.
+        """
+        replay = [] if since_seq is None else [r for r in self._buffer if r.seq > since_seq]
+        for record in replay:
+            try:
+                handler(record)
+            except Exception:
+                log.exception("event handler failed", extra={"seq": record.seq, "replay": True})
+        unsubscribe = self._bus.subscribe(handler)
+        return Subscription(
+            last_seq=self._bus.last_seq,
+            replay_from=replay[0].seq if replay else None,
+            unsubscribe=unsubscribe,
+        )
+
+    async def aclose(self) -> None:
+        """Cancel the running turn, wait for it, and close the session file. Idempotent."""
+        self._closed = True
+        self.cancel()
+        await self.wait()
+        if self._recorder is not None:
+            self._recorder.close()
+            self._recorder = None
+
+    async def _run(self, text: str) -> None:
+        await run_turn(
+            self._history,
+            text,
+            llm=self._llm,
+            tools=self._tools,
+            system=self._system,
+            max_steps=self._max_steps,
+            events=self._bus,
+        )
+
+    def _observe(self, record: Record) -> None:
+        self._buffer.append(record)
+        if isinstance(record.event, TurnStarted):
+            self._turns = record.event.turn
+
+    def _turn_done(self, task: asyncio.Task[None]) -> None:
+        # Retrieving the error here keeps asyncio from warning that it was never retrieved.
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log.error("turn failed", exc_info=error, extra={"turn": self._turns})

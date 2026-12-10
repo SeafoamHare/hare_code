@@ -1,0 +1,325 @@
+"""AgentRunner: one session's history, LLM, tools and event bus, with its turn in the background."""
+
+import asyncio
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from hare_code.agent.events import Record
+from hare_code.agent.llm import LLMReply, ScriptedLLM
+from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
+from hare_code.agent.recorder import JsonlRecorder, read_records
+from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
+from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools
+
+SYSTEM = "You are hare."
+
+
+class HangingLLM:
+    """Never answers: a turn that is still running."""
+
+    def __init__(self) -> None:
+        self.waiting = asyncio.Event()
+
+    async def complete(
+        self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+    ) -> LLMReply:
+        validate_history(messages)
+        self.waiting.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
+class Collect:
+    def __init__(self) -> None:
+        self.records: list[Record] = []
+
+    def __call__(self, record: Record) -> None:
+        self.records.append(record)
+
+    @property
+    def kinds(self) -> list[str]:
+        return [r.event.type for r in self.records]
+
+    @property
+    def seqs(self) -> list[int]:
+        return [r.seq for r in self.records]
+
+
+@pytest.fixture
+def tools(tmp_path: Path) -> ToolRegistry:
+    (tmp_path / "README.md").write_text("a\nb\nc\n")
+    return ToolRegistry(default_tools(), ToolContext(tmp_path))
+
+
+def scripted(
+    tools: ToolRegistry,
+    *replies: Message,
+    replay_size: int = 1000,
+    recorder: JsonlRecorder | None = None,
+) -> AgentRunner:
+    return AgentRunner(
+        llm=ScriptedLLM(replies),
+        tools=tools,
+        system=SYSTEM,
+        replay_size=replay_size,
+        recorder=recorder,
+    )
+
+
+def hanging(tools: ToolRegistry, llm: HangingLLM | None = None) -> AgentRunner:
+    return AgentRunner(llm=llm or HangingLLM(), tools=tools, system=SYSTEM)
+
+
+async def run(runner: AgentRunner, *texts: str) -> None:
+    for text in texts:
+        runner.start_turn(text)
+        await runner.wait()
+
+
+# ---- turns ----
+
+
+async def test_start_turn_returns_once_the_turn_has_started(tools: ToolRegistry) -> None:
+    runner = hanging(tools)
+    seen = Collect()
+    runner.subscribe(seen)
+
+    turn = runner.start_turn("hi")
+
+    # No await yet, and turn.started is already out: a cancel now still gets turn.cancelled.
+    assert turn == 1
+    assert seen.kinds == ["turn.started", "llm.requested"]
+    assert runner.turn_running
+    await runner.aclose()
+
+
+async def test_the_caller_does_not_wait_for_the_turn(tools: ToolRegistry) -> None:
+    # In hare-core the caller is a request handler: turn.start must answer at once.
+    llm = HangingLLM()
+    runner = hanging(tools, llm)
+
+    runner.start_turn("hi")
+    await asyncio.wait_for(llm.waiting.wait(), timeout=1)
+
+    assert runner.turn_running
+    await runner.aclose()
+
+
+async def test_turns_are_numbered_and_share_the_history(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("one"), assistant("two"))
+
+    assert runner.start_turn("first") == 1
+    await runner.wait()
+    assert runner.start_turn("second") == 2
+    await runner.wait()
+
+    assert runner.turns == 2
+    assert not runner.turn_running
+    assert [m.role for m in runner.history] == ["user", "assistant", "user", "assistant"]
+
+
+async def test_one_turn_at_a_time(tools: ToolRegistry) -> None:
+    runner = hanging(tools)
+    runner.start_turn("first")
+
+    with pytest.raises(TurnInProgressError):
+        runner.start_turn("second")
+
+    assert runner.turns == 1
+    await runner.aclose()
+
+
+async def test_cancel_stops_the_turn_and_the_session_goes_on(tools: ToolRegistry) -> None:
+    llm = HangingLLM()
+    runner = hanging(tools, llm)
+    seen = Collect()
+    runner.subscribe(seen)
+    runner.start_turn("first")
+    await llm.waiting.wait()
+
+    assert runner.cancel()
+    await runner.wait()
+
+    assert seen.kinds[-1] == "turn.cancelled"
+    assert not runner.turn_running
+    assert not runner.cancel()  # nothing left to cancel
+    validate_history(runner.history)
+    await runner.aclose()
+
+
+async def test_cancel_right_after_start_still_ends_the_turn(tools: ToolRegistry) -> None:
+    runner = hanging(tools)
+    seen = Collect()
+    runner.subscribe(seen)
+
+    runner.start_turn("hi")
+    runner.cancel()
+    await runner.wait()
+
+    assert seen.kinds == ["turn.started", "llm.requested", "turn.cancelled"]
+
+
+async def test_a_failed_turn_is_logged_not_raised(
+    tools: ToolRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    failing = scripted(tools)  # an empty script: the first call fails
+    seen = Collect()
+    failing.subscribe(seen)
+
+    failing.start_turn("hi")
+    await failing.wait()  # does not raise
+    await asyncio.sleep(0)  # let the task's done callback run
+
+    assert seen.kinds[-1] == "turn.failed"
+    assert any(r.message == "turn failed" and r.exc_info for r in caplog.records)
+    assert not failing.turn_running
+
+
+async def test_the_session_survives_a_failed_turn(tools: ToolRegistry) -> None:
+    runner = scripted(tools)  # the script runs out at once: every turn fails
+    seen = Collect()
+    runner.subscribe(seen)
+
+    await run(runner, "first", "second")
+
+    assert seen.kinds.count("turn.failed") == 2
+    assert runner.turns == 2
+
+
+async def test_wait_without_a_turn_returns(tools: ToolRegistry) -> None:
+    await scripted(tools).wait()
+
+
+def test_bad_settings_are_refused(tools: ToolRegistry) -> None:
+    with pytest.raises(ValueError, match="max_steps"):
+        AgentRunner(llm=ScriptedLLM([]), tools=tools, system=SYSTEM, max_steps=0)
+    with pytest.raises(ValueError, match="replay_size"):
+        scripted(tools, replay_size=0)
+
+
+# ---- subscribe and replay ----
+# Each finished turn emits 4 events: turn.started, llm.requested, llm.replied, turn.finished.
+
+
+async def test_subscribe_without_since_seq_gets_only_new_events(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("one"), assistant("two"))
+    await run(runner, "first", "second")
+    seen = Collect()
+
+    sub = runner.subscribe(seen)
+
+    assert (sub.last_seq, sub.replay_from) == (8, None)
+    assert seen.records == []
+
+
+async def test_since_seq_zero_replays_everything_then_goes_live(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("one"), assistant("two"), assistant("three"))
+    await run(runner, "first", "second")
+    seen = Collect()
+
+    sub = runner.subscribe(seen, since_seq=0)
+    await run(runner, "third")
+
+    assert (sub.last_seq, sub.replay_from) == (8, 1)
+    assert seen.seqs == list(range(1, 13))  # each event once, in order, no gap
+
+
+async def test_since_seq_replays_only_what_came_after(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("one"), assistant("two"))
+    await run(runner, "first", "second")
+    seen = Collect()
+
+    sub = runner.subscribe(seen, since_seq=5)
+
+    assert sub.replay_from == 6
+    assert seen.seqs == [6, 7, 8]
+
+
+async def test_replay_from_shows_what_left_the_buffer(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("one"), assistant("two"), replay_size=3)
+    await run(runner, "first", "second")
+    seen = Collect()
+
+    sub = runner.subscribe(seen, since_seq=0)
+
+    # Asked from 1, got from 6: events 1..5 are only in the session file now.
+    assert sub.replay_from == 6
+    assert seen.seqs == [6, 7, 8]
+
+
+async def test_since_seq_at_or_past_the_end_replays_nothing(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("one"))
+    await run(runner, "first")
+    for since_seq in (4, 99):
+        seen = Collect()
+        assert runner.subscribe(seen, since_seq=since_seq).replay_from is None
+        assert seen.records == []
+
+
+async def test_unsubscribe_stops_the_events(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("one"))
+    seen = Collect()
+    runner.subscribe(seen).unsubscribe()
+
+    await run(runner, "hi")
+
+    assert seen.records == []
+
+
+async def test_a_broken_subscriber_does_not_stop_the_replay_or_the_turn(
+    tools: ToolRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = scripted(tools, assistant("one"), assistant("two"))
+    await run(runner, "first")
+
+    def broken(_: Record) -> None:
+        raise RuntimeError("display crashed")
+
+    later = Collect()
+    runner.subscribe(broken, since_seq=0)  # does not raise
+    runner.subscribe(later)
+    await run(runner, "second")
+
+    assert later.kinds[-1] == "turn.finished"
+    assert any(r.message == "event handler failed" for r in caplog.records)
+
+
+# ---- session file and closing ----
+
+
+async def test_every_event_goes_to_the_session_file(tools: ToolRegistry, tmp_path: Path) -> None:
+    path = tmp_path / "session.jsonl"
+    read = ToolUseBlock(id="t1", name="read_file", input={"path": "README.md"})
+    runner = scripted(
+        tools, assistant("Reading", read), assistant("3 lines"), recorder=JsonlRecorder(path)
+    )
+    seen = Collect()
+    runner.subscribe(seen)
+
+    await run(runner, "How long is README.md?")
+    await runner.aclose()
+
+    assert list(read_records(path)) == seen.records
+
+
+async def test_aclose_cancels_the_turn_and_closes_the_session_file(
+    tools: ToolRegistry, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "session.jsonl"
+    llm = HangingLLM()
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM, recorder=JsonlRecorder(path))
+    runner.start_turn("hi")
+    await llm.waiting.wait()
+
+    with caplog.at_level(logging.WARNING):
+        await runner.aclose()
+        await runner.aclose()  # twice is harmless
+
+    assert [r.event.type for r in read_records(path)][-1] == "turn.cancelled"
+    assert not runner.turn_running
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]  # closing is normal
+    with pytest.raises(RunnerClosedError):
+        runner.start_turn("again")

@@ -63,6 +63,14 @@ def test_records_are_numbered_and_timestamped() -> None:
     ]
 
 
+def test_last_seq_counts_emitted_events_even_unwatched() -> None:
+    bus = EventBus()
+    assert bus.last_seq == 0
+    bus.emit(TurnStarted(turn=1, text="a"))  # no subscriber: still numbered
+    bus.emit(TurnCancelled(turn=1))
+    assert bus.last_seq == 2
+
+
 def test_handlers_run_in_subscription_order() -> None:
     bus = EventBus(clock=fixed_clock)
     order: list[str] = []

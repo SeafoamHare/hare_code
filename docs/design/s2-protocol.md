@@ -4,7 +4,7 @@
 後來補上的全域概覽（`core.subscribe`）和補發事件（`since_seq`）也已經定義在 `protocol/`。
 
 S2 的目標是把 agent loop 搬進 hare-core，讓 TUI 透過連線來對話和觀看過程。
-這份文件只規劃連線上的格式。daemon 內部的 `AgentRunner` 怎麼寫，不在這裡討論。
+這份文件主要規劃連線上的格式。把 agent 搬進 hare-core 的步驟，以及 `AgentRunner` 的介面，見第 7 節。
 
 ## 0. 現況與限制
 
@@ -223,7 +223,7 @@ TUI 可能同時顯示「所有 session 的概覽」和「單一 run 的詳細�
 
 `params.session_id` 和 `summary.session_id` 一定相同。
 
-`session.updated` 由 `AgentRunner` 在送出自己的 `turn.started`、`turn.finished`、`turn.failed`、`turn.cancelled` 之後，再送到 daemon 的 bus。所以同時訂閱兩邊的 client，可能先看到單一 run 的 `turn.finished`，再看到概覽的 `session.updated`。
+`session.updated` 由 `SessionRegistry` 送到 daemon 的 bus：它訂閱每個 session 的 bus，看到 `turn.started`、`turn.finished`、`turn.failed`、`turn.cancelled` 時更新摘要並送出。`AgentRunner` 不知道 daemon 的存在（見第 7 節）。所以同時訂閱兩邊的 client，看到 `turn.finished` 和 `session.updated` 的先後不保證。
 
 ### 64 KiB 單行上限
 
@@ -497,11 +497,14 @@ sequenceDiagram
 | `rpc_client.py` | **已完成。** 一個 `asyncio.Task` 執行 `RpcClient._read_loop()`，是連線唯一的讀取者：回應依 `id` 交給等待中的 `Future`，事件交給 `connect(on_event=...)` 傳入的處理函式（它必須很快、不阻塞），不認得的 notification 記 log 後略過。逾時或取消只讓那個呼叫失敗，晚到的回應依 `id` 丟掉，連線照常使用。流程見 [ping 一次往返](ping-round-trip.md) 的 C |
 | `core/server.py` | 連線建立時建立這條連線的 `EventForwarder`。每條連線只有一個寫出者，回應和事件都經過它，不能交錯寫成半行。daemon 推送事件時不能被 `writer.drain()` 卡住，所以 forwarder 有自己的有界佇列；佇列滿了就記 log 並關閉那條連線，不拖慢 agent。寫入失敗時接住整個 `OSError`，不只 `ConnectionError` |
 | `core/dispatch.py` | 現在 handler 只收到 params。`session.subscribe` 和 `core.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 18 步），所以 handler 要多收這條連線的 `EventForwarder` |
-| `core/` 新增 `sessions.py` | `SessionRegistry`：`session_id` 對應到 `AgentRunner`，並持有 daemon 範圍的 `EventBus`。`AgentRunner`：保管 history、LLM、工具、session 的 `EventBus`、錄影檔、補發用的環狀緩衝區，並管理背景 turn task；turn 狀態改變時送出 `session.updated` |
+| `agent/` 新增 `runner.py` | `AgentRunner`：保管 history、LLM、工具、session 的 `EventBus`、錄影檔、補發用的環狀緩衝區，並管理背景 turn task。不碰網路，`hare chat --local` 也用它（見第 7 節） |
+| `core/` 新增 `sessions.py` | `SessionRegistry`：`session_id` 對應到 `AgentRunner`，建立 session 時組出 LLM、工具和錄影檔。它持有 daemon 範圍的 `EventBus`，並訂閱每個 session 的 bus 來送出 `session.updated` |
+| `core/` 新增 `wire.py` | `to_wire()`：把 agent 的 `Record` 轉成 `EventParams`。`LLMReplied.message` 攤平成 `text` 和 `tool_uses`，工具結果截成 preview |
+| `core/app.py` | 關閉 daemon 時，除了等進行中的請求，還要取消所有正在跑的 turn、關閉錄影檔、送出 `session.closed` |
 | `core/` 新增 `forwarder.py` | `EventForwarder`：每條連線一個，負責 `to_wire` 轉換、有界佇列、寫出 task，並記下所有訂閱的 unsubscribe 函式，連線結束時全部呼叫 |
 | `protocol/` | **已完成。** 新的 commands（含 `core.subscribe` / `core.unsubscribe`、`since_seq` 和 `replay_from`）、`EventParams`、11 種推送事件、錯誤碼。`SessionId`、`TokenUsage`、`SessionSummary` 放在 `common.py`，因為 result 和事件都會用到，這樣 `commands.py` 和 `events.py` 不必互相 import。result 裡的陣列欄位用 `list`：client 和 dispatch 都是先解析 JSON 再驗證 `dict`，strict 模式下 `tuple` 欄位不接受 `list` |
 | `docs/adr/` | **已完成。** ADR 0002 的 S2 修訂記錄單行上限和 server 主動送出 notification；[ADR 0003](../adr/0003-push-events-as-notifications.md) 記錄事件格式、訂閱範圍、快照和補發的決定 |
-| `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話，渲染改成訂閱推送事件 |
+| `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話。`TerminalRenderer` 改成讀 wire 事件，`hare replay` 讀錄影檔時也先經過 `to_wire()`，即時顯示、重播和 TUI 共用一套渲染 |
 
 刻意延後、S2 不做的事：
 
@@ -518,3 +521,61 @@ sequenceDiagram
 5. 全域概覽用 `SessionRegistry` 持有的 daemon 範圍 `EventBus`，透過 `core.subscribe` 訂閱，訂閱時一併回傳快照；不另外提供 `session.list`，也不做中央廣播器。
 6. 補發事件用 `session.subscribe` 的 `since_seq`，加上每個 session 的環狀緩衝區。
 7. `EventForwarder` 以連線為單位，在連線建立時建立，連線結束時取消它的所有訂閱。
+8. `AgentRunner` 放在 `agent/runner.py`，不碰網路；`SessionRegistry` 和 `EventForwarder` 放在 `core/`。`hare chat --local` 也改用 `AgentRunner`，組裝 session 的程式碼只有一份（見第 7 節）。
+
+## 7. 把 agent 搬進 hare-core
+
+`agent/` 這個套件不用搬：loop、LLM、工具、`EventBus`、錄影檔本來就是不知道自己跑在哪個行程的程式庫。
+要搬的是 `cli/commands/chat.py` 裡「組裝並擁有一個 session」的那段程式碼：現在由 `hare` 行程擁有 history、LLM 和錄影檔，搬完後由 hare-core 擁有，client 只送文字、顯示事件。
+
+### 7.1 要搬的東西
+
+| 現在在 `chat.py` | 搬進 hare-core 後 |
+|---|---|
+| `_make_llm()`：依 `--llm` 建 LLM，讀 `NVIDIA_API_KEY` | `session.create` 的 `llm`、`model`；key 只在 daemon 端，缺 key 回 `LLM_UNAVAILABLE` |
+| `ToolContext(workspace)`、`ToolRegistry(default_tools())` | `session.create` 的 `workspace`；路徑不合法回 `INVALID_PARAMS` |
+| `_session_file()`、`JsonlRecorder` | daemon 的 `session_dir`；檔名改用 session id，因為 pid 現在是 daemon 的，多個 session 會撞名 |
+| `EventBus()`、`history`、`SYSTEM_PROMPT` | `AgentRunner`，活得跟 session 一樣久 |
+| `asyncio.run(run_turn(...))` | `turn.start`：在 daemon 的 event loop 建背景 task，立刻回應 |
+| Ctrl+C 讓 `asyncio.run` 取消 turn | `turn.cancel`：`task.cancel()`。`run_turn` 被取消時本來就會留下合法的 history |
+
+留在 client：參數解析、`input()` 的 REPL、readline、exit code、Ctrl+C（turn 進行中改送 `turn.cancel`），以及 `TerminalRenderer`（改讀 wire 事件）。
+
+### 7.2 `AgentRunner` 的介面
+
+```python
+runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM_PROMPT, max_steps=20, recorder=recorder)
+# 回傳 turn 編號；已有 turn 在跑時 raise TurnInProgressError
+turn = runner.start_turn("README?")
+# True：有 turn 被要求停止
+runner.cancel()
+# 等目前的 turn 結束；不 raise，失敗已經是 turn.failed
+await runner.wait()
+# 先補發緩衝區，再掛上 bus；回傳 last_seq、replay_from、unsubscribe
+sub = runner.subscribe(handler, since_seq=0)
+# 取消 turn、等它結束、關閉錄影檔
+await runner.aclose()
+```
+
+- **turn task 立即開始（`eager_start=True`）**：`start_turn` 回傳之前，`run_turn` 已經把文字放進 history 並送出 `turn.started`，直到第一次 `await` 才交還控制權。
+  如果 task 只是排進佇列，在它開始前被 `turn.cancel` 取消，coroutine 根本不會執行：client 拿到了 turn 編號，卻永遠等不到 `turn.cancelled`。立即開始讓「每個 `turn.start` 都恰好有一個結束事件」成立。
+  代價是 `turn.started` 可能比 `turn.start` 的回應先送出，ADR 0003 本來就不保證兩者的順序。
+- **失敗不往外丟**：turn 的例外由 task 的完成回呼記進 log。client 從 `turn.failed` 得知，不會出現「Task exception was never retrieved」。
+- **不認識 daemon**：`AgentRunner` 不 import `core/` 或 `protocol/`（`tests/unit/agent/test_dependencies.py` 會檢查）。概覽需要的狀態，由 `SessionRegistry` 訂閱它的 bus 自己算。
+
+### 7.3 步驟
+
+每一步結束時 `make check` 都要通過。
+
+1. **`AgentRunner`，`--local` 改用它**：**已完成。** 純重構，行為不變。
+2. **`to_wire()`，`TerminalRenderer` 改讀 wire 事件**：`hare replay` 的輸出除了工具結果變成 preview 之外不變。
+3. **server 的單一寫出者，每條連線一個 `EventForwarder`**：handler 能拿到這條連線的 forwarder。
+4. **`SessionRegistry` 和 5 個 handler**（`session.create`、`session.subscribe`、`turn.start`、`turn.cancel`、`session.close`）：移到 `METHODS`，用 `RpcClient` 寫整合測試跑完一個 turn。
+5. **`hare chat` 不加 `--local` 時走 hare-core**：做完就完成 S2 的「搬進 daemon」。
+6. **全域概覽**：daemon 範圍的 bus、`core.subscribe`、`session.updated`。TUI 需要時再做。
+7. **TUI**。
+
+### 7.4 搬完後行為會變的地方
+
+- **`.env` 和 API key 改由 daemon 讀**：`find_env_file()` 從 daemon 啟動時的 cwd 往上找，不是從執行 `hare chat` 的目錄。hare-core 要從有 `.env` 的地方啟動，或者 key 放在它的環境變數裡。要寫進 RUNBOOK。
+- **任何本機程式都能讓 daemon 讀任意目錄**：`workspace` 由 client 傳入。ADR 0002、0003 記下的「沒有驗證」從這一步起變成真的；S2 只有 `read_file` 還可以接受，S3 加入會寫檔的工具前一定要補上。

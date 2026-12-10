@@ -166,6 +166,11 @@ class EventBus:
         self._handlers: list[Handler] = []
         self._seq = 0
 
+    @property
+    def last_seq(self) -> int:
+        """seq of the last event emitted; 0 before the first."""
+        return self._seq
+
     def subscribe(self, handler: Handler) -> Callable[[], None]:
         """Returns a function that unsubscribes; calling it twice is harmless."""
         self._handlers.append(handler)
