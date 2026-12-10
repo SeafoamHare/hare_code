@@ -10,7 +10,7 @@ import pytest
 
 from hare_code.config import Config
 from hare_code.core.app import AlreadyRunning, build_dispatcher, serve
-from hare_code.core.dispatch import Dispatcher, DispatchTable
+from hare_code.core.dispatch import Connection, Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import PingCommand, PongResult
 
@@ -22,7 +22,7 @@ async def slow_server() -> AsyncIterator[tuple[SocketServer, asyncio.Event]]:
     """A server whose `test.slow` method answers only once the yielded event is set."""
     release = asyncio.Event()
 
-    async def slow(_: PingCommand) -> PongResult:
+    async def slow(_: PingCommand, __: Connection) -> PongResult:
         await release.wait()
         return PongResult(server_version="test", uptime_ms=0)
 

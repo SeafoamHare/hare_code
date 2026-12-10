@@ -1,12 +1,14 @@
 """Dispatcher: one raw line in, one JSON-RPC response out, with the right error code per layer."""
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
-from hare_code.core.dispatch import Dispatcher, DispatchTable, RpcError
+from hare_code.agent.events import Record
+from hare_code.core.dispatch import Connection, Dispatcher, DispatchTable, RpcError
 from hare_code.core.handlers import make_ping_handler
 from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.protocol.envelope import (
@@ -18,15 +20,31 @@ from hare_code.protocol.envelope import (
 )
 
 
-async def _crash(_: PingCommand) -> PongResult:
+class FakeConnection:
+    """Stands in for the connection a line came in on; these handlers never use it."""
+
+    def follow(self, session_id: str) -> Callable[[Record], None]:
+        return lambda record: None
+
+    def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
+        pass
+
+    def drop_subscription(self, key: str) -> bool:
+        return False
+
+
+CONNECTION = FakeConnection()
+
+
+async def _crash(_: PingCommand, __: Connection) -> PongResult:
     raise RuntimeError("secret detail")
 
 
-async def _refuse(_: PingCommand) -> PongResult:
+async def _refuse(_: PingCommand, __: Connection) -> PongResult:
     raise RpcError(-32001, "Busy", {"retry_after_ms": 100})
 
 
-async def _bad_result(_: PingCommand) -> PongResult:
+async def _bad_result(_: PingCommand, __: Connection) -> PongResult:
     return PongResult(server_version="x", uptime_ms=-1)
 
 
@@ -34,7 +52,7 @@ class _BinaryResult(BaseModel):
     content: bytes
 
 
-async def _unserializable_result(_: PingCommand) -> _BinaryResult:
+async def _unserializable_result(_: PingCommand, __: Connection) -> _BinaryResult:
     # A valid model whose non-UTF-8 bytes cannot become JSON: it fails only when serialized.
     return _BinaryResult(content=b"\xff\xfe")
 
@@ -52,7 +70,7 @@ def dispatcher() -> Dispatcher:
 
 async def call(dispatcher: Dispatcher, line: str | bytes) -> dict[str, Any]:
     raw = line.encode() if isinstance(line, str) else line
-    reply = await dispatcher.handle_line(raw)
+    reply = await dispatcher.handle_line(raw, CONNECTION)
     assert reply is not None, "expected a response, got none (handled as a notification?)"
     response: dict[str, Any] = json.loads(reply)
     return response
@@ -197,14 +215,16 @@ async def test_rpc_error_passes_through(dispatcher: Dispatcher) -> None:
 async def test_notification_runs_its_handler_and_gets_no_reply() -> None:
     seen: list[PingCommand] = []
 
-    async def record(params: PingCommand) -> PongResult:
+    async def record(params: PingCommand, _: Connection) -> PongResult:
         seen.append(params)
         return PongResult(server_version="x", uptime_ms=0)
 
     table = DispatchTable()
     table.register("test.record", PingCommand, record)
 
-    reply = await Dispatcher(table).handle_line(b'{"jsonrpc": "2.0", "method": "test.record"}')
+    reply = await Dispatcher(table).handle_line(
+        b'{"jsonrpc": "2.0", "method": "test.record"}', CONNECTION
+    )
 
     assert reply is None
     assert len(seen) == 1
@@ -224,8 +244,31 @@ async def test_failed_notification_is_logged_not_answered(
 ) -> None:
     line = json.dumps({"jsonrpc": "2.0", **notification}).encode()
 
-    assert await dispatcher.handle_line(line) is None
+    assert await dispatcher.handle_line(line, CONNECTION) is None
     assert f"notification {notification['method']} failed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(b'{"jsonrpc": "2.0", "id": 1, "method": "test.who"}', id="request"),
+        pytest.param(b'{"jsonrpc": "2.0", "method": "test.who"}', id="notification"),
+    ],
+)
+async def test_the_handler_gets_the_connection_the_line_came_in_on(line: bytes) -> None:
+    seen: list[Connection] = []
+
+    async def who(_: PingCommand, connection: Connection) -> PongResult:
+        seen.append(connection)
+        return PongResult(server_version="x", uptime_ms=0)
+
+    table = DispatchTable()
+    table.register("test.who", PingCommand, who)
+    mine = FakeConnection()
+
+    await Dispatcher(table).handle_line(line, mine)
+
+    assert seen == [mine]
 
 
 def test_register_rejects_duplicate_method() -> None:

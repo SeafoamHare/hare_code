@@ -495,13 +495,13 @@ sequenceDiagram
 | 位置 | 改動 |
 |---|---|
 | `rpc_client.py` | **已完成。** 一個 `asyncio.Task` 執行 `RpcClient._read_loop()`，是連線唯一的讀取者：回應依 `id` 交給等待中的 `Future`，事件交給 `connect(on_event=...)` 傳入的處理函式（它必須很快、不阻塞），不認得的 notification 記 log 後略過。逾時或取消只讓那個呼叫失敗，晚到的回應依 `id` 丟掉，連線照常使用。流程見 [ping 一次往返](ping-round-trip.md) 的 C |
-| `core/server.py` | 連線建立時建立這條連線的 `EventForwarder`。每條連線只有一個寫出者，回應和事件都經過它，不能交錯寫成半行。daemon 推送事件時不能被 `writer.drain()` 卡住，所以 forwarder 有自己的有界佇列；佇列滿了就記 log 並關閉那條連線，不拖慢 agent。寫入失敗時接住整個 `OSError`，不只 `ConnectionError` |
-| `core/dispatch.py` | 現在 handler 只收到 params。`session.subscribe` 和 `core.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 18 步），所以 handler 要多收這條連線的 `EventForwarder` |
+| `core/server.py` | **已完成。** 連線建立時建立這條連線的 `EventForwarder`。每條連線只有一個寫出者，回應和事件都經過它，不能交錯寫成半行。daemon 推送事件時不能被 `writer.drain()` 卡住，所以 forwarder 有自己的有界佇列；佇列滿了就記 log 並關閉那條連線，不拖慢 agent。寫入失敗時接住整個 `OSError`，不只 `ConnectionError` |
+| `core/dispatch.py` | **已完成。** handler 多收一個 `Connection`：`session.subscribe` 和 `core.subscribe` 需要知道是哪條連線發出的請求（見圖 A 第 18 步）。`Connection` 是只列出 `follow`、`add_subscription`、`drop_subscription` 的 Protocol，真正的實作是 `EventForwarder`，dispatcher 的測試可以換成替身 |
 | `agent/` 新增 `runner.py` | `AgentRunner`：保管 history、LLM、工具、session 的 `EventBus`、錄影檔、補發用的環狀緩衝區，並管理背景 turn task。不碰網路，`hare chat --local` 也用它（見第 7 節） |
 | `core/` 新增 `sessions.py` | `SessionRegistry`：`session_id` 對應到 `AgentRunner`，建立 session 時組出 LLM、工具和錄影檔。它持有 daemon 範圍的 `EventBus`，並訂閱每個 session 的 bus 來送出 `session.updated` |
 | `core/` 新增 `wire.py` | **已完成。** `to_wire()` 把 agent 的 `Record` 轉成 `EventParams`，`wire_event()` 只轉事件本身。`LLMReplied.message` 攤平成 `text` 和 `tool_uses`，工具結果截成 preview。放在 `core/`，因為 `agent/` 和 `protocol/` 不能互相依賴 |
 | `core/app.py` | 關閉 daemon 時，除了等進行中的請求，還要取消所有正在跑的 turn、關閉錄影檔、送出 `session.closed` |
-| `core/` 新增 `forwarder.py` | `EventForwarder`：每條連線一個，負責 `to_wire` 轉換、有界佇列、寫出 task，並記下所有訂閱的 unsubscribe 函式，連線結束時全部呼叫 |
+| `core/` 新增 `forwarder.py` | **已完成。** `EventForwarder`：每條連線一個，負責 `to_wire` 轉換、有界佇列、寫出 task，並記下所有訂閱的 unsubscribe 函式，連線結束時全部呼叫。佇列上限是補發緩衝區的 4 倍（`since_seq=0` 會一次排進整個緩衝區）；滿了就中斷連線（abort，不等 flush），並立刻退出所有訂閱。正常關閉時先把佇列寫完（最多 1 秒）再關，所以優雅關閉時進行中請求的回應仍會送出 |
 | `protocol/` | **已完成。** 新的 commands（含 `core.subscribe` / `core.unsubscribe`、`since_seq` 和 `replay_from`）、`EventParams`、11 種推送事件、錯誤碼。`SessionId`、`TokenUsage`、`SessionSummary` 放在 `common.py`，因為 result 和事件都會用到，這樣 `commands.py` 和 `events.py` 不必互相 import。result 裡的陣列欄位用 `list`：client 和 dispatch 都是先解析 JSON 再驗證 `dict`，strict 模式下 `tuple` 欄位不接受 `list` |
 | `docs/adr/` | **已完成。** ADR 0002 的 S2 修訂記錄單行上限和 server 主動送出 notification；[ADR 0003](../adr/0003-push-events-as-notifications.md) 記錄事件格式、訂閱範圍、快照和補發的決定 |
 | `hare chat` | 去掉 `--local` 也能用：透過 hare-core 對話。**已完成的部分：** `TerminalRenderer` 改讀 wire 事件，`hare chat --local` 和 `hare replay` 都先經過 `wire_event()`，即時顯示、重播和之後的 client 共用一套渲染 |
@@ -569,7 +569,7 @@ await runner.aclose()
 
 1. **`AgentRunner`，`--local` 改用它**：**已完成。** 純重構，行為不變。
 2. **`to_wire()`，`TerminalRenderer` 改讀 wire 事件**：**已完成。** 終端機的輸出完全不變：工具錯誤本來就只顯示第一行的前 100 個字元，preview 的第一行和完整結果的第一行相同。
-3. **server 的單一寫出者，每條連線一個 `EventForwarder`**：handler 能拿到這條連線的 forwarder。
+3. **server 的單一寫出者，每條連線一個 `EventForwarder`**：**已完成。** handler 透過 `Connection` 拿到這條連線的 forwarder。
 4. **`SessionRegistry` 和 5 個 handler**（`session.create`、`session.subscribe`、`turn.start`、`turn.cancel`、`session.close`）：移到 `METHODS`，用 `RpcClient` 寫整合測試跑完一個 turn。
 5. **`hare chat` 不加 `--local` 時走 hare-core**：做完就完成 S2 的「搬進 daemon」。
 6. **全域概覽**：daemon 範圍的 bus、`core.subscribe`、`session.updated`。TUI 需要時再做。

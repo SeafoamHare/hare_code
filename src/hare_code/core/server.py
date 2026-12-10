@@ -1,8 +1,10 @@
 """TCP server speaking newline-delimited JSON-RPC (docs/adr/0002-tcp-ndjson-transport.md).
 
 Owns connections and framing only. It never looks inside a message: every complete
-line goes to the Dispatcher, and whatever comes back is written out as one line
-(nothing, for a notification).
+line goes to the Dispatcher, and whatever comes back is sent as one line (nothing, for a
+notification). Each connection gets an EventForwarder, its only writer: replies and the
+events its subscriptions bring share one queue, and when the connection ends the
+forwarder ends its subscriptions.
 
 Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
 request already being handled finish and send its reply (up to `grace` seconds), then
@@ -10,10 +12,10 @@ cancel whatever is left.
 """
 
 import asyncio
-import contextlib
 import logging
 
 from hare_code.core.dispatch import Dispatcher
+from hare_code.core.forwarder import EventForwarder
 from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
 
 log = logging.getLogger(__name__)
@@ -28,7 +30,7 @@ class SocketServer:
         self._port = port
         self._server: asyncio.Server | None = None
         self._closing = False
-        # One task per connection; the busy ones are between reading a line and writing its reply.
+        # One task per connection; the busy ones are between reading a line and queuing its reply.
         self._connections: set[asyncio.Task[object]] = set()
         self._busy: set[asyncio.Task[object]] = set()
 
@@ -98,6 +100,7 @@ class SocketServer:
             writer.close()
             return
         self._connections.add(task)
+        forwarder = EventForwarder(writer, peer=peer)
         log.info("connection opened: %s", peer)
         try:
             while not self._closing:
@@ -113,17 +116,15 @@ class SocketServer:
                     continue
                 self._busy.add(task)
                 try:
-                    response = await self._dispatcher.handle_line(line)
+                    response = await self._dispatcher.handle_line(line, forwarder)
                     if response is not None:  # None: a notification, which gets no reply
-                        writer.write(response + b"\n")
-                        await writer.drain()
+                        forwarder.send_line(response)
                 finally:
                     self._busy.discard(task)
-        except ConnectionError:
+        except OSError:  # a reset, or any other socket error while reading
             log.info("connection lost: %s", peer)
         finally:
             self._connections.discard(task)
-            writer.close()
-            with contextlib.suppress(ConnectionError):
-                await writer.wait_closed()
+            # Ends this connection's subscriptions and sends what is still queued.
+            await forwarder.aclose()
             log.info("connection closed: %s", peer)

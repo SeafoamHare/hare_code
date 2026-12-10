@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from hare_code.core.dispatch import Dispatcher, DispatchTable
+from hare_code.core.dispatch import Connection, Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.protocol.envelope import METHOD_NOT_FOUND
@@ -49,7 +49,7 @@ SLOW = "test.slow"
 async def slow_agent(delay: float) -> AsyncIterator[int]:
     """The real agent server with one method, test.slow, that answers after `delay` seconds."""
 
-    async def slow(_: PingCommand) -> PongResult:
+    async def slow(_: PingCommand, __: Connection) -> PongResult:
         await asyncio.sleep(delay)
         return PongResult(server_version="x", uptime_ms=0)
 

@@ -4,11 +4,15 @@ import asyncio
 import contextlib
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from hare_code.agent.events import Record, TurnStarted
+from hare_code.core.dispatch import Connection, Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
+from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.protocol.envelope import PARSE_ERROR
 from hare_code.protocol.transport import MAX_LINE_BYTES
 
@@ -132,3 +136,32 @@ async def test_client_disconnect_closes_cleanly(agent_server: SocketServer) -> N
     assert await asyncio.wait_for(reader.read(), timeout=2) == b""
     writer.close()
     await writer.wait_closed()
+
+
+async def test_events_from_a_handler_reach_the_client_and_end_with_the_connection() -> None:
+    unsubscribed = asyncio.Event()
+
+    async def watch(_: PingCommand, connection: Connection) -> PongResult:
+        # What session.subscribe will do: follow a session, and keep the subscription.
+        connection.add_subscription("s-1", unsubscribed.set)
+        at = datetime(2026, 12, 10, tzinfo=UTC)
+        connection.follow("s-1")(Record(seq=1, at=at, event=TurnStarted(turn=1, text="hi")))
+        return PongResult(server_version="x", uptime_ms=0)
+
+    table = DispatchTable()
+    table.register("test.watch", PingCommand, watch)
+    server = SocketServer(Dispatcher(table), port=0)
+    await server.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+        writer.write(b'{"jsonrpc": "2.0", "id": 1, "method": "test.watch"}\n')
+
+        event, response = await read_message(reader), await read_message(reader)
+        assert event["method"] == "event"
+        assert event["params"]["session_id"] == "s-1"
+        assert response["id"] == 1
+
+        writer.close()  # the client leaves: its subscription must end with it
+        await asyncio.wait_for(unsubscribed.wait(), timeout=2)
+    finally:
+        await server.close()
