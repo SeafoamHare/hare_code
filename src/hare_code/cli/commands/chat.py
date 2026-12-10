@@ -96,14 +96,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
     def show(params: EventParams) -> None:
         renderer(params.event)
 
-    command = SessionCreateCommand(
-        # Absolute: hare-core would read a relative path against its own cwd.
-        workspace=str((args.workspace or Path.cwd()).absolute()),
-        llm=args.llm,
-        model=args.model,
-        max_steps=args.max_steps,
-        record=not args.no_record,
-    )
+    command = session_command(args)
     # One loop for the whole chat: the connection outlives every turn. Between turns the
     # loop is idle while input() waits, and hare-core's events wait in the socket.
     with asyncio.Runner() as loop:
@@ -159,6 +152,18 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
             # A second Ctrl+C here only leaves the session behind in hare-core.
             with contextlib.suppress(KeyboardInterrupt):
                 loop.run(session.aclose())
+
+
+def session_command(args: argparse.Namespace) -> SessionCreateCommand:
+    """The session.create a command's session flags ask for (hare chat's, hare tui's)."""
+    return SessionCreateCommand(
+        # Absolute: hare-core would read a relative path against its own cwd.
+        workspace=str((args.workspace or Path.cwd()).absolute()),
+        llm=args.llm,
+        model=args.model,
+        max_steps=args.max_steps,
+        record=not args.no_record,
+    )
 
 
 def _refused(exc: RpcCallError) -> int:

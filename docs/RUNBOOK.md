@@ -37,12 +37,12 @@ cp .env.example .env
 
 ### 結束碼
 
-| 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare replay` |
-|---|---|---|---|---|
-| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | 整個檔案都顯示完 |
-| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`，或對話途中和它斷線 | 沒有可回放的檔案，或檔案讀不到、已損壞 |
-| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效，或命令列參數錯誤 |
-| 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — |
+| 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare tui` | `hare replay` |
+|---|---|---|---|---|---|
+| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | Ctrl+Q | 整個檔案都顯示完 |
+| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`，或對話途中和它斷線 | 同左；原因在畫面還原後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
+| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效、命令列參數錯誤，或 log 無法寫入 | 設定無效，或命令列參數錯誤 |
+| 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — | — |
 
 ### hare chat 與 hare replay
 
@@ -70,6 +70,25 @@ cp .env.example .env
 - log 只寫到 `$HARE_LOG_DIR/hare-chat.log`，不寫 stderr，免得混進對話裡。
 - 從管線輸入（`hare chat < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
   輸出和 `hare replay` 一模一樣。
+
+### hare tui
+
+`hare tui` 連到 `hare-core`，畫面由上而下是：所有 session 的概覽（`core.subscribe`）、選中那個 session 的過程、
+狀態列（session、LLM、workspace）、輸入框。它接受和 `hare chat` 一樣的 `--host`、`--port`、`--timeout`，
+以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`，後面這幾個用在它自己建立的 session。
+
+| 按鍵 | 作用 |
+|---|---|
+| 方向鍵 | 選另一個 session：退訂原本的，訂閱新的並從頭重播（`since_seq=0`） |
+| Enter | 在選中的 session 開始一輪；還沒有 session 時先建立一個 |
+| Ctrl+N | 建立新的 session 並選中它 |
+| Esc | 停掉選中的 session 正在跑的這一輪（`turn.cancel`） |
+| Ctrl+W | 關閉選中的 session（`session.close`），不論是誰建立的 |
+| Ctrl+Q | 離開，並關閉這個 TUI 自己建立的 session；別人的 session 不動 |
+
+- session 是共用的：別的終端機的 `hare chat` 開的 session 也會出現在表格裡，也可以在 TUI 裡對它下指令。
+- 重播只到 `hare-core` 緩衝區保留的最近 1000 個事件；更早的事件只在 session 檔裡，畫面上會註明從第幾個事件開始。
+- log 只寫到 `$HARE_LOG_DIR/hare-tui.log`，不寫 stderr，免得弄亂畫面。
 
 #### token 用量
 

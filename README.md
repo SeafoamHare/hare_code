@@ -95,6 +95,29 @@ README.md has 135 lines.
 uv run hare replay
 ```
 
+### 終端機介面
+
+`hare tui` 也連到 `hare-core`。上方列出 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），
+下方是選中那個 session 的完整過程，最底下是輸入框：
+
+```bash
+uv run hare tui
+```
+
+```text
+ session     state    turns  last      tokens  llm       workspace
+ s-c49d9008  idle     1      finished  -       fake LLM  /Users/you/project
+ s-5723b8d3  running  2      finished  -       fake LLM  /Users/you/project
+─────────────────────────────────────────────────────────────────────────
+> README.md 有幾行？
+  -> read_file path=README.md
+  ok read_file  1ms
+(fake LLM) README.md: 135 lines
+```
+
+用方向鍵選另一個 session，會從它的第一個事件重播。Enter 在選中的 session 開始一輪（還沒有 session 時會先建立一個），
+Ctrl+N 開新的 session，Esc 停掉正在跑的這一輪，Ctrl+W 關閉 session，Ctrl+Q 離開。
+
 ## 開發
 
 | 指令 | 做什麼 |
@@ -128,6 +151,7 @@ src/hare_code/
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
   core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
+  tui/          hare tui：Textual 寫的終端機介面
   rpc_client.py 所有 client 共用的連線與呼叫
   agent_setup.py 建 LLM 和 system prompt（--local 和 hare-core 共用）
   config.py     環境變數與 .env

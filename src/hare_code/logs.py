@@ -1,4 +1,4 @@
-"""Logging setup for long-running processes (`hare-core` now, the TUI later).
+"""Logging setup for long-running processes (`hare-core`, `hare chat`, `hare tui`).
 
 Two formats, chosen by `HARE_LOG_FORMAT` / `--log-format`, applied to every destination:
 

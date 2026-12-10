@@ -1,6 +1,6 @@
 """Client side of the agent connection: typed calls, and the events the agent pushes.
 
-Shared by every client (CLI now, TUI later). One connection carries both answers to
+Shared by every client (the CLI and the TUI). One connection carries both answers to
 our calls and events nobody asked for, in any order. So nothing reads in `call`: one
 reader task per connection runs `_read_loop`, reads every line and routes it:
 
