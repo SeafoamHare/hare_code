@@ -31,6 +31,7 @@ from hare_code.protocol.commands import (
     TurnStartResult,
 )
 from hare_code.protocol.envelope import SESSION_NOT_FOUND
+from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.rpc_client import RpcCallError, RpcClient
 from hare_code.tui.app import HareTui
 
@@ -168,6 +169,19 @@ async def test_sessions_already_running_show_up_and_the_first_is_replayed(
 
         assert cells(app, session_id)[:4] == [session_id, "idle", "1", "finished"]
         assert transcript(app) == "> hello\n(fake LLM) You said: hello\n\n"
+
+
+async def test_a_session_with_a_text_too_long_for_a_line_can_be_watched(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    await other_session(agent_server.port, workspace, "x" * (MAX_LINE_BYTES - 150), "hello")
+
+    app = tui(agent_server.port, workspace)
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: "You said: hello" in transcript(app))
+        assert "too long to send whole" in transcript(app)
+
+    assert app.failure is None
 
 
 async def test_another_clients_new_session_appears(

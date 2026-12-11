@@ -1,6 +1,7 @@
 """to_wire: an agent Record as the event a client receives (hare_code.protocol.events).
 
-    params = to_wire(record, session_id="s-1")     # for an EventNotification
+    params = to_wire(record, session_id="s-1")
+    line = event_line(params)                      # the notification, ready to send
     event = wire_event(record.event)               # for a display that needs only the event
 
 Agent events are internal and free to change; the wire events are a contract. This is the
@@ -13,11 +14,17 @@ need and a line could not carry:
   with its full length and whether the preview is all of it. The whole result stays in
   the history and the session file.
 
+event_line is the last guard before the socket: a client cannot read a line longer than
+MAX_LINE_BYTES and drops the connection, and it would do so again on every replay. The
+limit on a request does not help, since the event wraps the same text in more bytes.
+
 It lives in core because agent and protocol may not depend on each other; the CLI uses it
 too, so the terminal, a replay and hare-core's clients all render the same wire events.
 """
 
 from typing import assert_never
+
+from pydantic import JsonValue
 
 from hare_code.agent.events import (
     AgentEvent,
@@ -34,7 +41,13 @@ from hare_code.agent.events import (
 from hare_code.agent.llm import Usage
 from hare_code.agent.messages import ToolUseBlock
 from hare_code.protocol import events as wire
-from hare_code.protocol.events import PREVIEW_MAX_CHARS, Event, EventParams
+from hare_code.protocol.events import PREVIEW_MAX_CHARS, Event, EventNotification, EventParams
+from hare_code.protocol.transport import MAX_LINE_BYTES
+
+# The longest string left in an event that is too long for a line, tried in turn until it
+# fits. One string always fits at the first: JSON needs at most 6 bytes for a character.
+# The smaller ones are for tool calls with many long strings.
+CUT_LIMITS = (64 * 1024, 4096, 256)
 
 
 def to_wire(record: Record, session_id: str) -> EventParams:
@@ -94,3 +107,70 @@ def _call(call: ToolUseBlock) -> wire.ToolCall:
 
 def wire_usage(usage: Usage | None) -> wire.TokenUsage | None:
     return None if usage is None else wire.TokenUsage(**usage.model_dump())
+
+
+def event_line(params: EventParams) -> bytes | None:
+    """The event notification as one line (without its newline) that a client can read.
+
+    An event too long for that is cut and marked `truncated`. None when even that does not
+    help (a tool call's id or name is the long part): the client sees the gap in seq.
+    """
+    line = _encode(params)
+    if _fits(line):
+        return line
+    for limit in CUT_LIMITS:
+        line = _encode(_cut(params, limit))
+        if _fits(line):
+            return line
+    # What is left is in the tool calls: numbers, long keys, or very many strings.
+    line = _encode(_cut(params, CUT_LIMITS[-1], drop_inputs=True))
+    return line if _fits(line) else None
+
+
+def _encode(params: EventParams) -> bytes:
+    return EventNotification(jsonrpc="2.0", params=params).model_dump_json().encode()
+
+
+def _fits(line: bytes) -> bool:
+    return len(line) + 1 <= MAX_LINE_BYTES  # + 1: the newline
+
+
+def _cut(params: EventParams, limit: int, *, drop_inputs: bool = False) -> EventParams:
+    """`params` with every text and tool input string cut to `limit` characters.
+
+    An id stays whole, since it pairs a call with its result; so does an event that carries
+    no text of its own.
+    """
+
+    def cut_call(call: wire.ToolCall) -> wire.ToolCall:
+        kept = {} if drop_inputs else _shorten(call.input, limit)
+        return call.model_copy(update={"input": kept})
+
+    event = params.event
+    update: dict[str, object]
+    match event:
+        case wire.TurnStartedEvent(text=text):
+            update = {"text": text[:limit]}
+        case wire.LLMRepliedEvent(text=text, tool_uses=calls):
+            update = {"text": text[:limit], "tool_uses": tuple(cut_call(c) for c in calls)}
+        case wire.ToolStartedEvent(call=call):
+            update = {"call": cut_call(call)}
+        case wire.TurnFailedEvent(error=error):
+            update = {"error": error[:limit]}
+        case _:
+            return params
+    cut = event.model_copy(update={**update, "truncated": True})
+    return params.model_copy(update={"event": cut})
+
+
+def _shorten(value: JsonValue, limit: int) -> JsonValue:
+    """`value` with every string in it, at any depth, cut to `limit` characters."""
+    match value:
+        case str():
+            return value[:limit]
+        case list():
+            return [_shorten(item, limit) for item in value]
+        case dict():
+            return {key: _shorten(item, limit) for key, item in value.items()}
+        case _:
+            return value

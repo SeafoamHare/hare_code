@@ -66,9 +66,11 @@ class TerminalRenderer:
             case TurnStartedEvent(text=text):
                 if self._show_user_text:
                     self._line(f"> {text}")
+                    self._note_if_cut(event)
             case LLMRepliedEvent(text=text, tool_uses=calls, stop_reason=stop_reason, usage=usage):
                 if text:
                     self._line(text)
+                self._note_if_cut(event)
                 if stop_reason == "max_tokens":
                     self._line(f"! {_cut_off_note(has_calls=bool(calls))}")
                 if usage is not None:
@@ -85,6 +87,7 @@ class TerminalRenderer:
                 self._end_turn(usage)
             case TurnFailedEvent(error=error, usage=usage):
                 self._line(f"! turn failed: {error}")
+                self._note_if_cut(event)
                 self._end_turn(usage)
             case TurnCancelledEvent(usage=usage):
                 self._line("! cancelled")
@@ -96,6 +99,10 @@ class TerminalRenderer:
         if usage is not None:
             self._line(f"  {describe_usage(usage, label='turn total')}")
         self._line("")
+
+    def _note_if_cut(self, event: TurnStartedEvent | LLMRepliedEvent | TurnFailedEvent) -> None:
+        if event.truncated:
+            self._line("! shown in part: too long to send whole")
 
     def _line(self, text: str) -> None:
         print(text, file=self._out, flush=True)

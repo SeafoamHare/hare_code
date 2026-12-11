@@ -207,6 +207,7 @@ TUI 可能同時顯示「所有 session 的概覽」和「單一 run 的詳細�
 | `turn.failed` | `turn`, `error`, `usage` | 相同 |
 | `turn.cancelled` | `turn`, `usage` | 相同 |
 
+- `turn.started`、`llm.replied`、`tool.started`、`turn.failed` 另有 `truncated`，平常是 `false`；事件長到一行放不下時才截斷並設為 `true`（見下面的「64 KiB 單行上限」）。
 - `usage` 和 `stop_reason` 在 `protocol` 裡各定義一份（`TokenUsage`，欄位和 `agent.llm.Usage` 相同）。另外加一個單元測試，確保兩邊欄位一致，避免日後只改了一邊。
 - core 新增一個轉換函式 `to_wire(record) -> EventParams`，只有它同時認得兩邊的 model。
 - `core.started`：TUI 用 `core.ping` 就能確認版本，不需要這個事件。**建議在 S2 移除它**，避免協定裡留著永遠不會送出的事件。
@@ -231,7 +232,12 @@ TUI 可能同時顯示「所有 session 的概覽」和「單一 run 的詳細�
 
 - `tool.finished` 改用 `preview`，解決最大的來源。
 - `llm.replied.text` 和 `tool_uses[].input` 的長度受 LLM 的 `max_tokens` 限制，但使用者貼上的長文字可能讓 `turn.started.text` 和 `turn.start` 的請求超過上限。
-- **建議**：S2 把 `MAX_LINE_BYTES` 提高到 1 MiB（ADR 0002 本來就預告要重新檢討這個上限），並在 daemon 端加一道防線：序列化後的事件如果還是超過上限，就把字串欄位截斷並設 `truncated: true`，絕不送出一行對方讀不了的訊息。
+- S2 把 `MAX_LINE_BYTES` 提高到 1 MiB（ADR 0002 本來就預告要重新檢討這個上限）。
+- **已完成。** 只提高上限還不夠：`turn.start` 的請求剛好放得下時，`turn.started` 用更多外層欄位包住同一段文字，就會超過上限。收到的 client 會斷線，而且之後每次補發都再斷一次，這個 session 就再也沒人能觀看。所以 daemon 端還有一道防線，`core/wire.py` 的 `event_line()`：
+  - 序列化後放得下的事件原樣送出。放不下時，把 `text`、`error` 和工具參數裡的字串截斷（依序試 64 Ki、4096、256 個字元），並設 `truncated: true`。
+  - 工具參數裡的字串都截短後仍放不下（例如一大串數字），就把 `input` 換成 `{}`。
+  - `id` 用來配對呼叫和結果，不截斷。萬一連這樣都放不下，就不送這個事件並記一筆 error log，client 從 `seq` 的缺口得知。
+  - 只影響送到 client 的那一行，history 和 session 錄影檔保留全文。
 
 ## 4. 概念與訊息流
 

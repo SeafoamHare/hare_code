@@ -31,7 +31,13 @@ from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
 from hare_code.cli.render import MAX_SUMMARY_CHARS, TerminalRenderer
 from hare_code.core.wire import wire_event
 from hare_code.protocol.common import SessionSummary
-from hare_code.protocol.events import SessionClosedEvent, SessionCreatedEvent
+from hare_code.protocol.events import (
+    LLMRepliedEvent,
+    SessionClosedEvent,
+    SessionCreatedEvent,
+    TurnFailedEvent,
+    TurnStartedEvent,
+)
 
 CALL = ToolUseBlock(id="t1", name="read_file", input={"path": "README.md", "limit": 3})
 
@@ -170,6 +176,21 @@ def test_failed_and_cancelled_turns() -> None:
         "! turn failed: ScriptExhaustedError: out\n\n"
     )
     assert render(TurnCancelled(turn=1)) == "! cancelled\n\n"
+
+
+def test_an_event_cut_to_fit_a_line_says_so() -> None:
+    out = io.StringIO()
+    renderer = TerminalRenderer(out)
+    renderer(TurnStartedEvent(turn=1, text="a long", truncated=True))
+    renderer(
+        LLMRepliedEvent(turn=1, step=1, stop_reason="end_turn", text="an answer", truncated=True)
+    )
+    renderer(TurnFailedEvent(turn=1, error="LLMError: a", truncated=True))
+    assert out.getvalue() == (
+        "> a long\n! shown in part: too long to send whole\n"
+        "an answer\n! shown in part: too long to send whole\n"
+        "! turn failed: LLMError: a\n! shown in part: too long to send whole\n\n"
+    )
 
 
 @pytest.mark.parametrize(

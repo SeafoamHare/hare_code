@@ -15,11 +15,13 @@ from typing import Any
 
 import pytest
 
-from hare_code.agent.events import Record, TurnStarted
+from hare_code.agent.events import Record, ToolStarted, TurnStarted
+from hare_code.agent.messages import ToolUseBlock
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
 from hare_code.core.forwarder import MAX_PENDING_LINES, EventForwarder
 from hare_code.core.wire import to_wire
 from hare_code.protocol.events import EventNotification, TurnStartedEvent, parse_server_line
+from hare_code.protocol.transport import MAX_LINE_BYTES
 
 AT = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
 
@@ -58,7 +60,7 @@ class Unsubscribed:
 async def make_pair(max_pending: int = MAX_PENDING_LINES) -> Pair:
     ours, theirs = socket.socketpair()
     _, writer = await asyncio.open_connection(sock=ours)
-    client, client_writer = await asyncio.open_connection(sock=theirs)
+    client, client_writer = await asyncio.open_connection(sock=theirs, limit=MAX_LINE_BYTES)
     return Pair(EventForwarder(writer, peer="test", max_pending=max_pending), client, client_writer)
 
 
@@ -92,6 +94,31 @@ async def test_follow_sends_what_to_wire_makes(pair: Pair) -> None:
     assert isinstance(sent, EventNotification)
     assert sent.params == to_wire(record(7), "s-1")
     assert sent.params.event == TurnStartedEvent(turn=1, text="line 7")
+
+
+async def test_an_event_too_long_for_a_line_is_cut(pair: Pair) -> None:
+    text = "x" * MAX_LINE_BYTES
+    pair.forwarder.follow("s-1")(Record(seq=1, at=AT, event=TurnStarted(turn=1, text=text)))
+
+    sent = parse_server_line(await pair.read_line())
+
+    assert isinstance(sent, EventNotification)
+    assert isinstance(sent.params.event, TurnStartedEvent)
+    assert sent.params.event.truncated
+
+
+async def test_an_event_that_cannot_be_cut_is_skipped_and_logged(
+    pair: Pair, caplog: pytest.LogCaptureFixture
+) -> None:
+    call = ToolUseBlock(id="t" * MAX_LINE_BYTES, name="read_file", input={})
+    follow = pair.forwarder.follow("s-1")
+
+    follow(Record(seq=1, at=AT, event=ToolStarted(turn=1, call=call)))
+    follow(record(2))
+
+    assert (await pair.read())["params"]["seq"] == 2  # the gap in seq tells the client
+    assert "too long to send" in caplog.text
+    assert not pair.forwarder.closed
 
 
 async def test_aclose_writes_what_is_queued_then_closes(pair: Pair) -> None:

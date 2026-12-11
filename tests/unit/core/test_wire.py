@@ -5,6 +5,7 @@ import typing
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import JsonValue
 
 from hare_code.agent.events import (
     AgentEvent,
@@ -20,9 +21,10 @@ from hare_code.agent.events import (
 )
 from hare_code.agent.llm import Usage
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock, assistant
-from hare_code.core.wire import to_wire, wire_event
+from hare_code.core.wire import event_line, to_wire, wire_event
 from hare_code.protocol import events as wire
 from hare_code.protocol.events import PREVIEW_MAX_CHARS, EventNotification, parse_server_line
+from hare_code.protocol.transport import MAX_LINE_BYTES
 
 AT = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
 CALL = ToolUseBlock(id="t1", name="read_file", input={"path": "README.md", "limit": 3})
@@ -165,3 +167,103 @@ def test_what_to_wire_makes_is_a_line_a_client_can_read(event: AgentEvent) -> No
     assert parse_server_line(line) == sent
     assert "\n" not in line
     assert json.loads(line)["method"] == "event"
+
+
+# ---- event_line: never a line the client could not read ----
+
+
+def params_of(event: AgentEvent) -> wire.EventParams:
+    return to_wire(Record(seq=7, at=AT, event=event), "s-1")
+
+
+def read_back(line: bytes | None) -> wire.EventParams:
+    assert line is not None
+    assert len(line) + 1 <= MAX_LINE_BYTES  # + 1: the newline counts
+    sent = parse_server_line(line)
+    assert isinstance(sent, EventNotification)
+    return sent.params
+
+
+def replied(*parts: ToolUseBlock | str) -> LLMReplied:
+    return LLMReplied(turn=1, step=1, message=assistant(*parts), stop_reason="tool_use")
+
+
+def call(id: str = "t1", **input: JsonValue) -> ToolUseBlock:
+    return ToolUseBlock(id=id, name="write_file", input=input)
+
+
+@pytest.mark.parametrize("event", ONE_OF_EACH, ids=lambda e: e.type)
+def test_an_event_that_fits_is_sent_as_it_is(event: AgentEvent) -> None:
+    params = params_of(event)
+    assert read_back(event_line(params)) == params
+
+
+def test_the_longest_line_that_fits_is_not_cut() -> None:
+    empty = event_line(params_of(TurnStarted(turn=1, text="")))
+    assert empty is not None
+    room = MAX_LINE_BYTES - 1 - len(empty)
+
+    fits = read_back(event_line(params_of(TurnStarted(turn=1, text="x" * room)))).event
+    over = read_back(event_line(params_of(TurnStarted(turn=1, text="x" * (room + 1))))).event
+
+    assert fits == wire.TurnStartedEvent(turn=1, text="x" * room)
+    assert isinstance(over, wire.TurnStartedEvent)
+    assert over.truncated
+
+
+# A character is 1 byte, 3 or 4 in UTF-8, or 6 when JSON escapes it (\u0001).
+@pytest.mark.parametrize(
+    "char", ["x", "字", "🐇", "\x01"], ids=["ascii", "cjk", "emoji", "escaped"]
+)
+def test_long_text_keeps_its_start_and_says_it_was_cut(char: str) -> None:
+    text = char * MAX_LINE_BYTES
+
+    started = read_back(event_line(params_of(TurnStarted(turn=3, text=text))))
+    failed = read_back(event_line(params_of(TurnFailed(turn=3, error=text)))).event
+    reply = read_back(event_line(params_of(replied(text)))).event
+
+    assert (started.session_id, started.seq, started.at) == ("s-1", 7, AT)
+    assert isinstance(started.event, wire.TurnStartedEvent)
+    assert isinstance(failed, wire.TurnFailedEvent)
+    assert isinstance(reply, wire.LLMRepliedEvent)
+    for kept, cut in (
+        (started.event.text, started.event.truncated),
+        (failed.error, failed.truncated),
+        (reply.text, reply.truncated),
+    ):
+        assert cut
+        assert kept and text.startswith(kept)
+
+
+@pytest.mark.parametrize(
+    "big",
+    [
+        call(path="a.txt", content="x" * MAX_LINE_BYTES),
+        call(edits=[{"old": "x" * 5000, "new": "y" * 5000} for _ in range(200)]),
+        call(numbers=list(range(300_000))),  # no string to cut: the input goes
+        ToolUseBlock(id="t1", name="write_file", input={"k" * MAX_LINE_BYTES: 1}),
+    ],
+    ids=["one-string", "many-strings", "no-strings", "long-key"],
+)
+def test_a_large_tool_call_still_says_which_call_it_is(big: ToolUseBlock) -> None:
+    started = read_back(event_line(params_of(ToolStarted(turn=1, call=big)))).event
+    reply = read_back(event_line(params_of(replied("Writing", big, call("t2"))))).event
+
+    assert isinstance(started, wire.ToolStartedEvent)
+    assert isinstance(reply, wire.LLMRepliedEvent)
+    assert started.truncated and reply.truncated
+    assert (started.call.id, started.call.name) == ("t1", "write_file")
+    assert [c.id for c in reply.tool_uses] == ["t1", "t2"]
+    assert reply.text == "Writing"
+
+
+def test_cutting_a_tool_call_keeps_its_short_arguments() -> None:
+    big = call(path="a.txt", content="x" * MAX_LINE_BYTES)
+    started = read_back(event_line(params_of(ToolStarted(turn=1, call=big)))).event
+    assert isinstance(started, wire.ToolStartedEvent)
+    assert started.call.input["path"] == "a.txt"
+
+
+def test_an_event_that_cannot_be_cut_to_fit_gives_no_line() -> None:
+    # An id pairs a call with its result, so it is never cut.
+    assert event_line(params_of(ToolStarted(turn=1, call=call("t" * MAX_LINE_BYTES)))) is None

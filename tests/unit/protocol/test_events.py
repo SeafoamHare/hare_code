@@ -133,6 +133,7 @@ def test_llm_replied_wire_format() -> None:
     assert EXAMPLES[2].model_dump(mode="json") == {
         "type": "llm.replied",
         "turn": 1,
+        "truncated": False,
         "step": 1,
         "stop_reason": "tool_use",
         "text": "Reading it",
@@ -232,6 +233,7 @@ def test_event_notification_wire_format() -> None:
             "event": {
                 "type": "tool.started",
                 "turn": 1,
+                "truncated": False,
                 "call": {"id": "t1", "name": "read_file", "input": {"path": "README.md"}},
             },
         },

@@ -10,7 +10,8 @@ Every event goes out as a JSON-RPC notification (no `id`, so nothing answers it)
   the agent's own events (hare_code.agent.events) one to one; core translates each into
   its wire form here. The wire form leaves out what a display does not need and could
   not carry: a reply is flattened to text and tool calls, and a tool result is cut to a
-  preview, its full content staying in the session file.
+  preview, its full content staying in the session file. Any other event too long for
+  one line is cut to fit, and says so with `truncated`.
 - hare-core's overview stream (core.subscribe): session.created, session.updated and
   session.closed, each a summary of one session's state, never the content of a turn.
 
@@ -68,7 +69,18 @@ class _TurnEvent(_Model):
     turn: PositiveInt = Field(description="1 for the first turn of a session")
 
 
-class TurnStartedEvent(_TurnEvent):
+class _CuttableEvent(_TurnEvent):
+    """Carries text of any length: what the user typed, or what the LLM wrote."""
+
+    truncated: bool = Field(
+        default=False,
+        description="true: the event was too long for one line (MAX_LINE_BYTES), so its "
+        "long strings keep only their start, or a tool call's input is left empty. "
+        "The session file has it whole",
+    )
+
+
+class TurnStartedEvent(_CuttableEvent):
     """The user's text is in the history."""
 
     type: Literal["turn.started"] = "turn.started"
@@ -82,7 +94,7 @@ class LLMRequestedEvent(_TurnEvent):
     step: PositiveInt
 
 
-class LLMRepliedEvent(_TurnEvent):
+class LLMRepliedEvent(_CuttableEvent):
     """The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its calls."""
 
     type: Literal["llm.replied"] = "llm.replied"
@@ -93,7 +105,7 @@ class LLMRepliedEvent(_TurnEvent):
     usage: TokenUsage | None = None
 
 
-class ToolStartedEvent(_TurnEvent):
+class ToolStartedEvent(_CuttableEvent):
     type: Literal["tool.started"] = "tool.started"
     call: ToolCall
 
@@ -131,7 +143,7 @@ class TurnFinishedEvent(_TurnEvent):
     usage: TokenUsage | None = None
 
 
-class TurnFailedEvent(_TurnEvent):
+class TurnFailedEvent(_CuttableEvent):
     """The step limit or an error ended the turn."""
 
     type: Literal["turn.failed"] = "turn.failed"

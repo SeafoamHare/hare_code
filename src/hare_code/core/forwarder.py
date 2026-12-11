@@ -26,8 +26,8 @@ from collections.abc import Callable
 
 from hare_code.agent.events import Record
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
-from hare_code.core.wire import to_wire
-from hare_code.protocol.events import EventNotification, EventParams
+from hare_code.core.wire import event_line, to_wire
+from hare_code.protocol.events import EventParams
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +75,19 @@ class EventForwarder:
             self._drop("the client reads too slowly to keep up")
 
     def send_event(self, params: EventParams) -> None:
-        self.send_line(EventNotification(jsonrpc="2.0", params=params).model_dump_json().encode())
+        """Queue one event, cut if it is too long for a line the client could read."""
+        line = event_line(params)
+        if line is None:
+            log.error(
+                "event too long to send; skipping it",
+                extra={
+                    "session_id": params.session_id,
+                    "seq": params.seq,
+                    "event": params.event.type,
+                },
+            )
+            return
+        self.send_line(line)
 
     def follow(self, session_id: str) -> Callable[[Record], None]:
         """An EventBus handler that sends each record of `session_id` to this connection."""

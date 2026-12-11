@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from hare_code.agent.events import TurnStarted
 from hare_code.agent.recorder import read_records
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import (
@@ -18,7 +19,8 @@ from hare_code.protocol.commands import (
     TurnStartResult,
 )
 from hare_code.protocol.envelope import LLM_UNAVAILABLE, SESSION_NOT_FOUND
-from hare_code.protocol.events import EventParams
+from hare_code.protocol.events import EventParams, TurnStartedEvent
+from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.rpc_client import RpcCallError, RpcClient
 
 
@@ -119,6 +121,41 @@ async def test_another_connection_can_watch_and_replay(
 
     assert (result.last_seq, result.replay_from, result.turn_running) == (4, 1, False)
     assert watcher.events == driver.events
+
+
+async def test_a_text_almost_as_long_as_a_line_does_not_make_the_session_unwatchable(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    """The request fits a line, but turn.started wraps the same text in more bytes."""
+    driver = Inbox()
+    watcher = Inbox()
+    text = "x" * (MAX_LINE_BYTES - 150)
+    port = agent_server.port
+    async with (
+        await RpcClient.connect("127.0.0.1", port, on_event=driver) as client,
+        await RpcClient.connect("127.0.0.1", port, on_event=watcher) as other,
+    ):
+        created = await create(client, workspace)
+        session_id = created.session_id
+        subscribe = SessionSubscribeCommand(session_id=session_id)
+        await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
+        start = TurnStartCommand(session_id=session_id, text=text)
+        await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+        await driver.until("turn.finished")
+
+        replay = SessionSubscribeCommand(session_id=session_id, since_seq=0)
+        await other.call(SessionSubscribeCommand.METHOD, replay, SubscribedResult)
+        await watcher.until("turn.finished")
+
+    assert watcher.events == driver.events
+    started = driver.events[0].event
+    assert isinstance(started, TurnStartedEvent)
+    assert started.truncated and text.startswith(started.text)
+    # Only the line is cut: the session file keeps every character.
+    assert created.session_file is not None
+    recorded = next(read_records(Path(created.session_file))).event
+    assert isinstance(recorded, TurnStarted)
+    assert recorded.text == text
 
 
 async def test_errors_reach_the_client_and_keep_the_connection(

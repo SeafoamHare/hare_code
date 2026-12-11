@@ -1190,6 +1190,7 @@ The user's text is in the history.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"turn.started"` | 是 | `"turn.started"` |  |
 | `text` | `string` | 是 |  |  |
 
@@ -1205,6 +1206,12 @@ The user's text is in the history.
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
     },
     "type": {
       "const": "turn.started",
@@ -1285,6 +1292,7 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"llm.replied"` | 是 | `"llm.replied"` |  |
 | `step` | `integer` | 是 |  | > 0 |
 | `stop_reason` | `"end_turn"` \| `"tool_use"` \| `"max_tokens"` | 是 |  |  |
@@ -1406,6 +1414,12 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
       "title": "Turn",
       "type": "integer"
     },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
+    },
     "type": {
       "const": "llm.replied",
       "default": "llm.replied",
@@ -1464,6 +1478,7 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"tool.started"` | 是 | `"tool.started"` |  |
 | `call` | `ToolCall` | 是 |  |  |
 
@@ -1510,6 +1525,12 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
     },
     "type": {
       "const": "tool.started",
@@ -1756,6 +1777,7 @@ The step limit or an error ended the turn.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"turn.failed"` | 是 | `"turn.failed"` |  |
 | `error` | `string` | 是 |  |  |
 | `usage` | `TokenUsage` \| `null` | 否 | `null` |  |
@@ -1835,6 +1857,12 @@ The step limit or an error ended the turn.
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
     },
     "type": {
       "const": "turn.failed",
@@ -2395,6 +2423,12 @@ session.close, or hare-core shutting down, ended the session.
           "title": "Turn",
           "type": "integer"
         },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
+        },
         "type": {
           "const": "llm.replied",
           "default": "llm.replied",
@@ -2768,6 +2802,12 @@ session.close, or hare-core shutting down, ended the session.
           "title": "Turn",
           "type": "integer"
         },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
+        },
         "type": {
           "const": "tool.started",
           "default": "tool.started",
@@ -2827,6 +2867,12 @@ session.close, or hare-core shutting down, ended the session.
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
         },
         "type": {
           "const": "turn.failed",
@@ -2914,6 +2960,12 @@ session.close, or hare-core shutting down, ended the session.
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
         },
         "type": {
           "const": "turn.started",
