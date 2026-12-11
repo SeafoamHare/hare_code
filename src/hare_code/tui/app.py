@@ -20,7 +20,8 @@ transcript is replayed from hare-core's buffer before the live events follow.
 
 Enter with no session chosen creates one (with the `hare tui` flags), as Ctrl+N does.
 Sessions are shared: the table shows every client's, and any of them can be watched or
-driven. Quitting closes only the sessions this TUI created.
+driven. However the TUI ends (Ctrl+Q, the terminal closed, `kill`, an error in it), it
+closes only the sessions it created.
 
 What is typed goes to the session being watched, so only the user changes which one that
 is. The one exception is an empty table at the start: the first session to appear is
@@ -34,6 +35,7 @@ handler updates widgets directly.
 import asyncio
 import contextlib
 import io
+import signal
 from collections.abc import Iterator
 from typing import ClassVar
 
@@ -41,9 +43,11 @@ from pydantic import BaseModel
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
+from textual.driver import Driver
 from textual.widgets import DataTable, Footer, Header, Input, Log, Static
 
 from hare_code.cli.render import TerminalRenderer
+from hare_code.cli.signals import end_signals, exit_code
 from hare_code.protocol.commands import (
     CoreSubscribeCommand,
     CoreSubscribedResult,
@@ -67,6 +71,7 @@ from hare_code.protocol.events import (
     SessionUpdatedEvent,
 )
 from hare_code.rpc_client import AgentUnavailable, ClientError, RpcCallError, RpcClient
+from hare_code.tui.driver import outliving_the_terminal
 from hare_code.tui.table import COLUMNS, row
 
 OVERVIEW_EVENTS = (SessionCreatedEvent, SessionUpdatedEvent, SessionClosedEvent)
@@ -121,11 +126,14 @@ class HareTui(App[None]):
         # Overview events that arrive before the snapshot is in the table; then None.
         self._early: list[EventParams] | None = []
         self._switching = asyncio.Lock()  # one switch of the watched session at a time
-        self._mine: set[str] = set()  # sessions this TUI created, closed when it quits
-        self._quitting = False
+        self._mine: set[str] = set()  # sessions this TUI created, closed when it ends
+        self._quitting = False  # from here on nothing that happens is news to the user
         self._renderer: TerminalRenderer | None = None
         self.failure: str | None = None
         """Why the TUI ended with exit code 1, for the CLI to print; None otherwise."""
+
+    def get_driver_class(self) -> type[Driver]:
+        return outliving_the_terminal(super().get_driver_class())
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -136,6 +144,7 @@ class HareTui(App[None]):
         yield Footer()
 
     async def on_mount(self) -> None:
+        self._exit_on_signals()
         self.sub_title = f"hare-core {self._host}:{self._port}"
         table = self._table()
         for column in COLUMNS:
@@ -169,8 +178,14 @@ class HareTui(App[None]):
             self._status(f"No session yet: Enter starts one in {self._new_session.workspace}")
 
     async def on_unmount(self) -> None:
-        if self._client is not None:
-            await self._client.close()
+        # Here, not in action_quit: every way out comes through, also a signal and an error
+        # inside Textual. Whatever was creating a session has finished, so _mine is whole.
+        self._quitting = True
+        if self._client is None:
+            return
+        # All at once: with a hare-core that does not answer, one timeout for them all.
+        await asyncio.gather(*(self._close(session_id) for session_id in self._mine))
+        await self._client.close()
 
     # ---- what the user does ----
 
@@ -223,16 +238,13 @@ class HareTui(App[None]):
         # session.closed takes the row away.
 
     async def action_quit(self) -> None:
-        self._quitting = True
-        for session_id in sorted(self._mine):
-            with contextlib.suppress(ClientError):
-                command = SessionCloseCommand(session_id=session_id)
-                await self._call(SessionCloseCommand.METHOD, command, EmptyResult)
-        self.exit(return_code=0)
+        self._quit(0)
 
     # ---- what hare-core sends ----
 
     def _on_event(self, params: EventParams) -> None:
+        if self._quitting:
+            return  # the widgets may be gone
         if isinstance(params.event, OVERVIEW_EVENTS):
             if self._early is not None:
                 self._early.append(params)
@@ -264,6 +276,30 @@ class HareTui(App[None]):
         why = await self._client.wait_closed()
         if not self._quitting:
             self._fail(f"lost the connection to hare-core: it {why}")
+
+    # ---- the end ----
+
+    def _exit_on_signals(self) -> None:
+        loop = asyncio.get_running_loop()
+        for sig in end_signals():
+            # Not on Windows; there `kill` ends the TUI at once.
+            with contextlib.suppress(NotImplementedError):
+                # Kept until the loop closes: a repeated signal must not stop on_unmount.
+                loop.add_signal_handler(sig, self._on_end_signal, sig)
+
+    def _on_end_signal(self, sig: signal.Signals) -> None:
+        if not self._quitting:
+            self._quit(exit_code(sig))
+
+    def _quit(self, return_code: int) -> None:
+        """End the TUI; on_unmount closes its sessions."""
+        self._quitting = True
+        self.exit(return_code=return_code)
+
+    async def _close(self, session_id: str) -> None:
+        command = SessionCloseCommand(session_id=session_id)
+        with contextlib.suppress(ClientError):
+            await self._call(SessionCloseCommand.METHOD, command, EmptyResult)
 
     # ---- helpers ----
 

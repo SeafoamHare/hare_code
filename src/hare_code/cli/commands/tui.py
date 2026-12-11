@@ -1,7 +1,8 @@
 """`hare tui`: the terminal UI on hare-core (hare_code.tui.app).
 
 Exit codes: 0 on Ctrl+Q; 1 when hare-core cannot be reached or goes away (the reason is
-printed once the screen is restored); 2 for a bad flag or an unwritable log.
+printed once the screen is restored); 2 for a bad flag or an unwritable log; 129 when its
+terminal was closed (SIGHUP) and 143 on `kill` (SIGTERM), after closing its sessions.
 """
 
 import argparse

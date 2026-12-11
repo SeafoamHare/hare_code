@@ -29,6 +29,10 @@ file, or a session hare-core refuses (missing API key, bad workspace); 1 when ha
 cannot be reached or goes away, or another client closed the session; 130 on Ctrl+C at the
 prompt. Ctrl+C during a turn only stops that turn, and a turn hare-core refuses (another
 client's is running in this session) is reported and the chat goes on.
+
+Closing the terminal (SIGHUP) or `kill` (SIGTERM) also closes the session in hare-core
+before the chat ends, with exit code 129 or 143 (hare_code.cli.signals). --local has no
+session there, so they simply end it.
 """
 
 import argparse
@@ -50,6 +54,7 @@ from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
 from hare_code.agent_setup import SYSTEM_PROMPT, make_llm
 from hare_code.cli.remote import RemoteSession
 from hare_code.cli.render import TerminalRenderer
+from hare_code.cli.signals import Ended, EndSignals
 from hare_code.config import Config
 from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
@@ -65,6 +70,8 @@ LOG_FILE_NAME = "hare-chat.log"
 
 # Runs one turn to its end. Ctrl+C during it raises KeyboardInterrupt once it has stopped.
 type RunTurn = Callable[[str], None]
+# input(), or something that behaves like it: shows the prompt, returns the line.
+type ReadLine = Callable[[str], str]
 
 
 def run(args: argparse.Namespace, config: Config) -> int:
@@ -93,14 +100,18 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
         return 2
     interactive = sys.stdin.isatty()
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
+    ending = EndSignals()
 
     def show(params: EventParams) -> None:
-        renderer(params.event)
+        if ending.received is None:  # else the terminal may be gone
+            renderer(params.event)
 
     command = session_command(args)
     # One loop for the whole chat: the connection outlives every turn. Between turns the
     # loop is idle while input() waits, and hare-core's events wait in the socket.
-    with asyncio.Runner() as loop:
+    with asyncio.Runner() as loop, ending:
+        # A signal during open() waits for it (at most three times --timeout): stopping
+        # halfway could leave a session whose id never arrived.
         try:
             session = loop.run(
                 RemoteSession.open(
@@ -119,33 +130,11 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
             print(f"hare: {exc}", file=sys.stderr)
             return 1
 
-        created = session.created
-        if interactive:
-            _enable_line_editing()
-            print(
-                f"hare chat: hare-core {args.host}:{args.port}, {created.llm_name}, "
-                f"workspace {created.workspace}. Ctrl+D quits, Ctrl+C stops a turn.",
-                file=sys.stderr,
-            )
-        if created.session_file is not None:
-            print(f"hare: hare-core is recording to {created.session_file}", file=sys.stderr)
-        log.info(
-            "chat started",
-            extra={
-                "agent": f"{args.host}:{args.port}",
-                "session_id": created.session_id,
-                "llm": created.llm_name,
-                "workspace": created.workspace,
-                "session_file": created.session_file,
-                "log_file": str(log_file) if log_file else None,
-            },
-        )
-
         def turn(text: str) -> None:
             # Only this turn failed, not the chat: sessions are shared, so another client
             # (hare tui) may be running a turn in this one.
             try:
-                loop.run(session.run_turn(text))
+                loop.run(ending.guard(session.run_turn(text), on_end=session.leave))
             except RpcCallError as exc:
                 if exc.error.code == SESSION_NOT_FOUND:
                     raise
@@ -154,7 +143,32 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                 print(f"hare: {exc}", file=sys.stderr)
 
         try:
-            return _repl(turn, interactive)
+            created = session.created
+            if interactive:
+                _enable_line_editing()
+                print(
+                    f"hare chat: hare-core {args.host}:{args.port}, {created.llm_name}, "
+                    f"workspace {created.workspace}. Ctrl+D quits, Ctrl+C stops a turn.",
+                    file=sys.stderr,
+                )
+            if created.session_file is not None:
+                print(f"hare: hare-core is recording to {created.session_file}", file=sys.stderr)
+            log.info(
+                "chat started",
+                extra={
+                    "agent": f"{args.host}:{args.port}",
+                    "session_id": created.session_id,
+                    "llm": created.llm_name,
+                    "workspace": created.workspace,
+                    "session_file": created.session_file,
+                    "log_file": str(log_file) if log_file else None,
+                },
+            )
+            return _repl(turn, interactive, ending.read_line)
+        except Ended as exc:
+            if interactive:
+                _end_prompt_line()
+            return exc.exit_code
         except RpcCallError:  # turn() lets only SESSION_NOT_FOUND through
             print("hare: another client closed this session in hare-core", file=sys.stderr)
             return 1
@@ -261,7 +275,7 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         asyncio.run(_turn(runner, text))
 
     try:
-        return _repl(turn, interactive)
+        return _repl(turn, interactive, input)
     finally:
         asyncio.run(runner.aclose())  # closes the session file
 
@@ -292,13 +306,13 @@ def _make_llm(args: argparse.Namespace, config: Config) -> tuple[LLM | None, str
 # ---- shared ----
 
 
-def _repl(turn: RunTurn, interactive: bool) -> int:
+def _repl(turn: RunTurn, interactive: bool, read_line: ReadLine) -> int:
     while True:
         try:
-            text = input("> " if interactive else "")
+            text = read_line("> " if interactive else "")
         except EOFError:
             if interactive:
-                print(file=sys.stderr)  # end the prompt line Ctrl+D left open
+                _end_prompt_line()
             return 0
         except KeyboardInterrupt:
             print(file=sys.stderr)
@@ -310,6 +324,12 @@ def _repl(turn: RunTurn, interactive: bool) -> int:
         except KeyboardInterrupt:
             # The turn showed turn.cancelled and left the history valid: the chat goes on.
             continue
+
+
+def _end_prompt_line() -> None:
+    """Start a new line after a prompt nobody answered."""
+    with contextlib.suppress(OSError):  # a closed terminal also ends the input
+        print(file=sys.stderr)
 
 
 def _enable_line_editing() -> None:

@@ -289,6 +289,25 @@ async def test_quitting_closes_only_the_sessions_it_created(
     assert await exists(agent_server.port, theirs)
 
 
+async def test_an_error_in_the_tui_closes_its_sessions_too(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    def fail() -> None:
+        raise RuntimeError("a bug in the TUI")
+
+    app = tui(agent_server.port, workspace)
+    with pytest.raises(RuntimeError, match="a bug in the TUI"):
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+n")
+            await until(pilot, lambda: table(app).row_count == 1)
+            (mine,) = [str(key.value) for key in table(app).rows]
+
+            app.call_next(fail)
+            await until(pilot, lambda: app.return_code is not None)
+
+    assert not await exists(agent_server.port, mine)
+
+
 # ---- hare-core missing or gone ----
 
 

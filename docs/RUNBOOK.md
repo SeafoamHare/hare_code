@@ -42,13 +42,15 @@ cp .env.example .env
 | 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | Ctrl+Q | 整個檔案都顯示完 |
 | 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`、對話途中和它斷線，或 session 被別的 client 關掉 | 連不到 `hare-core`，或途中和它斷線；原因在畫面還原後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
 | 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效、命令列參數錯誤，或 log 無法寫入 | 設定無效，或命令列參數錯誤 |
+| 129 | — | — | 終端機被關掉（SIGHUP），已關閉自己的 session | 同左 | — |
 | 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — | — |
+| 143 | — | — | 收到 `kill`（SIGTERM），已關閉自己的 session | 同左 | — |
 
 ### hare chat 與 hare replay
 
 `hare chat` 預設透過 `hare-core` 對話：先啟動 `uv run hare-core`，`hare chat` 再連過去，
 在 `hare-core` 裡建立一個 session，每輸入一句就開始一輪，把推回來的事件顯示出來。
-離開時（Ctrl+D、輸入結束、在提示字元按 Ctrl+C）會關閉這個 session。
+離開時（Ctrl+D、輸入結束、在提示字元按 Ctrl+C、關掉終端機、`kill`）會關閉這個 session。
 `--local` 則不經過 `hare-core`，直接在 `hare` 的行程裡跑同一套 agent 迴圈。
 
 預設用假 LLM（`EchoLLM`）：訊息裡提到檔名就呼叫 `read_file` 讀它，否則把話原樣回給你。
@@ -91,6 +93,18 @@ cp .env.example .env
 - 選中的 session 關閉之後，不會自動改選別的 session，免得打到一半的字送進別人的 session；在表格裡選一個，或直接輸入來開新的。
 - 重播只到 `hare-core` 緩衝區保留的最近 1000 個事件；更早的事件只在 session 檔裡，畫面上會註明從第幾個事件開始。
 - log 只寫到 `$HARE_LOG_DIR/hare-tui.log`，不寫 stderr，免得弄亂畫面。
+
+#### 關掉終端機或 `kill` 時
+
+`hare chat` 和 `hare tui` 收到 SIGHUP（終端機被關掉）或 SIGTERM（`kill <pid>`）時，會先關閉自己建立的 session 再結束，
+正在跑的一輪也會停掉；別人的 session 不動。
+
+- 只有第一個訊號算數。關一次視窗可能送來好幾個 SIGHUP（系統、shell、`uv run` 各送一次），後來的會被忽略，免得清理到一半被打斷。
+- `hare-core` 沒有回應時，最多等 `--timeout` 就放棄並結束（還在連線、建立 session 時，是每個請求各等一次）。等不及就用 `kill -9`。
+- 用 `nohup` 啟動的不理會 SIGHUP，終端機關掉後繼續跑。
+- 終端機已經消失時，結束碼可能是 120（Python 無法把剩下的輸出寫出去），不影響清理。
+- `hare chat --local` 在 `hare-core` 裡沒有 session，收到訊號就直接結束。
+- `kill -9` 和當機沒有機會清理，見[故障排查](#hare-tui-的表格裡有沒人在用的-session)。
 
 #### token 用量
 
@@ -207,6 +221,11 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 ### `hare: another client closed this session in hare-core`
 
 別的 client 關掉了這個 session（例如在 `hare tui` 按 Ctrl+W），結束碼 1。重新執行 `hare chat` 會開一個新的。
+
+### `hare tui` 的表格裡有沒人在用的 session
+
+建立它的 client 沒有機會清理就結束了：被 `kill -9`、當掉，或當時 `hare-core` 沒有回應。它會一直留著，
+直到有人關閉它或 `hare-core` 停止。在 `hare tui` 裡選中它，按 Ctrl+W 關閉；記錄檔不受影響。
 
 ### `hare: turn.start: the message is too long to send (...)`
 

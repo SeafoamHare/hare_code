@@ -11,7 +11,8 @@ run_turn returns.
 
 Cancelling run_turn (Ctrl+C) sends turn.cancel and waits for that turn's
 turn.cancelled before the cancel goes on: hare-core keeps the session, and the next
-turn starts from a valid history, as with `hare chat --local`.
+turn starts from a valid history, as with `hare chat --local`. After leave(), it returns
+at once instead: aclose() comes next, and closing the session stops its turn.
 
 If the connection ends while run_turn waits, it raises AgentUnavailable instead of
 waiting forever.
@@ -59,6 +60,7 @@ class RemoteSession:
         self._ended = 0
         self._changed = asyncio.Event()
         self._lost: str | None = None  # how the connection ended, once it has
+        self._leaving = False
         self._watch: asyncio.Task[None] | None = None
 
     @classmethod
@@ -108,8 +110,16 @@ class RemoteSession:
             started = await self._call(TurnStartCommand.METHOD, command, TurnStartResult)
             await self._until_ended(started.turn)
         except asyncio.CancelledError:
-            await self._cancel_turn()
+            if not self._leaving:
+                await self._cancel_turn()
             raise
+
+    def leave(self) -> None:
+        """The session is about to be closed: a cancelled run_turn need not stop its turn.
+
+        _cancel_turn waits as long as the turn takes to stop; aclose() waits `timeout`.
+        """
+        self._leaving = True
 
     async def aclose(self) -> None:
         """Close the session in hare-core (its turn, its file), then the connection.
