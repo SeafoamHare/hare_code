@@ -4,7 +4,7 @@
     uv run python scripts/gen_protocol_doc.py --check   # exit 1 if the file is stale
 
 The models in hare_code.protocol are the source of truth; the document is a rendering of
-them. `--check` runs in `make verify-s0`, so changing a model without regenerating fails.
+them. `--check` runs in `make verify`, so changing a model without regenerating fails.
 """
 
 import argparse
@@ -90,7 +90,7 @@ def main() -> int:
 def render() -> str:
     out: list[str] = [
         "<!-- 由 scripts/gen_protocol_doc.py 從 hare_code.protocol 的模型產生。",
-        "     不要手動編輯：改模型後執行 `make docs`。`make verify-s0` 會檢查這份文件是否過期。 -->",
+        "     不要手動編輯：改模型後執行 `make docs`。`make verify` 會檢查這份文件是否過期。 -->",
         "",
         "# Wire Protocol",
         "",

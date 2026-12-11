@@ -255,7 +255,7 @@ agent 沒有回應就斷線了。
 - 送出的那一行超過 1 MiB（`MAX_LINE_BYTES`）：agent 已經無法判斷訊息在哪裡結束，只能斷線。
 - agent 當掉或被結束了：看它的 stderr。
 
-## `make verify-s0` 失敗
+## `make verify` 失敗
 
 各步驟依序執行，遇到第一個失敗就停下來。
 

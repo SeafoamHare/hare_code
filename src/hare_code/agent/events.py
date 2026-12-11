@@ -163,7 +163,8 @@ class EventBus:
         if clock().tzinfo is None:
             raise ValueError("clock must return timezone-aware datetimes")
         self._clock = clock
-        self._handlers: list[Handler] = []
+        # Keyed by subscription, not by handler: the same handler may subscribe twice.
+        self._handlers: dict[object, Handler] = {}
         self._seq = 0
 
     @property
@@ -173,11 +174,11 @@ class EventBus:
 
     def subscribe(self, handler: Handler) -> Callable[[], None]:
         """Returns a function that unsubscribes; calling it twice is harmless."""
-        self._handlers.append(handler)
+        key = object()
+        self._handlers[key] = handler
 
         def unsubscribe() -> None:
-            if handler in self._handlers:
-                self._handlers.remove(handler)
+            self._handlers.pop(key, None)
 
         return unsubscribe
 
@@ -189,7 +190,7 @@ class EventBus:
     def emit(self, event: AgentEvent) -> None:
         self._seq += 1
         record = Record(seq=self._seq, at=self._clock(), event=event)
-        for handler in tuple(self._handlers):  # a copy: handlers may unsubscribe meanwhile
+        for handler in tuple(self._handlers.values()):  # a copy: handlers may unsubscribe meanwhile
             try:
                 handler(record)
             except Exception:

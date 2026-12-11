@@ -2,8 +2,8 @@
 
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
-目前在 **S0**：`hare` CLI 透過 TCP 上的 JSON-RPC 2.0 呼叫 `hare-core`，完成一次 `ping` 往返。
-還沒有接上 LLM。
+目前在 **S2**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型；工具目前只有讀檔的 `read_file`。
 
 ## 快速開始
 
@@ -125,11 +125,11 @@ Ctrl+N 開新的 session，Esc 停掉正在跑的這一輪，Ctrl+W 關閉 sessi
 | `make check` | ruff、mypy、全部測試（日常用） |
 | `make fmt` | 自動修正 lint 並排版 |
 | `make docs` | 從協議模型重新產生 [`docs/WIRE_PROTOCOL.md`](docs/WIRE_PROTOCOL.md) |
-| `make live` | 只跑呼叫真 LLM 的測試（`live_api`）：要 `NVIDIA_API_KEY`、要連網、會花 token，所以不在 `check` 和 `verify-s0` 裡 |
-| `make verify-s0` | S0 驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
+| `make live` | 只跑呼叫真 LLM 的測試（`live_api`）：要 `NVIDIA_API_KEY`、要連網、會花 token，所以不在 `check` 和 `verify` 裡 |
+| `make verify` | 完整驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
-否則 `make verify-s0` 的文件檢查會失敗。
+否則 `make verify` 的文件檢查會失敗。
 
 測試依資料夾分層，標記由 `tests/conftest.py` 自動加上：
 

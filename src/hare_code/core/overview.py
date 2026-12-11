@@ -40,7 +40,8 @@ class OverviewBus:
 
     def __init__(self, clock: Callable[[], datetime] = _now) -> None:
         self._clock = clock
-        self._handlers: list[OverviewHandler] = []
+        # Keyed by subscription, not by handler: the same handler may subscribe twice.
+        self._handlers: dict[object, OverviewHandler] = {}
         self._seq = 0
 
     @property
@@ -50,18 +51,18 @@ class OverviewBus:
 
     def subscribe(self, handler: OverviewHandler) -> Callable[[], None]:
         """Returns a function that unsubscribes; calling it twice is harmless."""
-        self._handlers.append(handler)
+        key = object()
+        self._handlers[key] = handler
 
         def unsubscribe() -> None:
-            if handler in self._handlers:
-                self._handlers.remove(handler)
+            self._handlers.pop(key, None)
 
         return unsubscribe
 
     def emit(self, session_id: str, event: OverviewEvent) -> None:
         self._seq += 1
         params = EventParams(session_id=session_id, seq=self._seq, at=self._clock(), event=event)
-        for handler in tuple(self._handlers):  # a copy: handlers may unsubscribe meanwhile
+        for handler in tuple(self._handlers.values()):  # a copy: handlers may unsubscribe meanwhile
             try:
                 handler(params)
             except Exception:

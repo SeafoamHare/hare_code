@@ -128,6 +128,23 @@ def test_unsubscribe_twice_is_harmless() -> None:
     unsubscribe()
 
 
+def test_unsubscribe_twice_keeps_another_subscription_of_the_same_handler() -> None:
+    bus = EventBus(clock=fixed_clock)
+    got: list[int] = []
+
+    def handler(record: Record) -> None:
+        got.append(record.seq)
+
+    first = bus.subscribe(handler)
+    bus.subscribe(handler)
+    first()
+    first()
+
+    bus.emit(TurnCancelled(turn=1))
+
+    assert got == [1]
+
+
 def test_unsubscribe_all_ends_every_subscription() -> None:
     bus = EventBus(clock=fixed_clock)
     got: list[int] = []

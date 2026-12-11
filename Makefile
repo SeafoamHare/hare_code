@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test live docs verify-s0
+.PHONY: check lint fmt type test live docs verify
 
 # Run everything CI would run. Stops at the first failure.
 check: lint type test
@@ -20,7 +20,7 @@ test:
 
 # Only the tests marked live_api: they call a real LLM (NVIDIA NIM), so they need
 # NVIDIA_API_KEY (environment or .env) and the network, and cost tokens. Never part of
-# check or verify-s0, where they are skipped.
+# check or verify, where they are skipped.
 live:
 	uv run pytest -m live_api -v
 
@@ -28,8 +28,8 @@ live:
 docs:
 	uv run python scripts/gen_protocol_doc.py
 
-# S0 acceptance gate. --frozen everywhere: install exactly what uv.lock pins, never rewrite it.
-verify-s0:
+# Acceptance gate for every stage. --frozen everywhere: install exactly what uv.lock pins, never rewrite it.
+verify:
 	uv sync --frozen
 	uv run --frozen ruff check .
 	uv run --frozen ruff format --check .

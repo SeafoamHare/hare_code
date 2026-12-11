@@ -1,5 +1,5 @@
 <!-- 由 scripts/gen_protocol_doc.py 從 hare_code.protocol 的模型產生。
-     不要手動編輯：改模型後執行 `make docs`。`make verify-s0` 會檢查這份文件是否過期。 -->
+     不要手動編輯：改模型後執行 `make docs`。`make verify` 會檢查這份文件是否過期。 -->
 
 # Wire Protocol
 
