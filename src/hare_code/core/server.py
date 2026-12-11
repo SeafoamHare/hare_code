@@ -7,6 +7,13 @@ events its subscriptions bring share one queue, and when the connection ends the
 forwarder ends its subscriptions. The next request is read only once that queue has room,
 so requests sent faster than their replies are read wait in the socket.
 
+One check comes before that: a connection must open with a JSON object. Any web page can
+make the browser POST a text body to a local port, without asking and without being able
+to read the answer. The HTTP headers would only be bad lines, each answered with an error,
+and then the body's lines would run as requests. An HTTP request never starts with `{`, so
+such a connection is closed after its first line. This is not authentication: any program
+on this machine can still connect.
+
 Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
 request already being handled finish and send its reply (up to `grace` seconds), then
 cancel whatever is left.
@@ -103,6 +110,7 @@ class SocketServer:
         self._connections.add(task)
         forwarder = EventForwarder(writer, peer=peer)
         log.info("connection opened: %s", peer)
+        opened = False  # has a first line that is a JSON object arrived?
         try:
             while not self._closing:
                 await forwarder.wait_for_room()
@@ -123,6 +131,10 @@ class SocketServer:
                         forwarder.send_line(response)
                 finally:
                     self._busy.discard(task)
+                if not opened and not line.lstrip().startswith(b"{"):
+                    log.warning("%s does not speak JSON-RPC; closing", peer)
+                    break
+                opened = True
         except OSError:  # a reset, or any other socket error while reading
             log.info("connection lost: %s", peer)
         finally:

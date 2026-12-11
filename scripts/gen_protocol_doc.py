@@ -102,6 +102,8 @@ def render() -> str:
         f"- TCP，預設 `{DEFAULT_HOST}:{DEFAULT_PORT}`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。",
         "- 一則訊息 = 一行單行 JSON，以 `\\n` 結尾；空白行忽略；"
         f"單行上限 {_size(MAX_LINE_BYTES)}（含換行，`MAX_LINE_BYTES`），超過就斷線。",
+        "- 連線的第一行必須是 JSON 物件（以 `{` 開頭），否則 agent 回一個錯誤就斷線，"
+        "後面的內容都不執行。這是為了擋下網頁透過瀏覽器送來的 HTTP 請求。",
         "- 同一條連線上的請求依序處理，回應順序與請求相同。",
         "- agent 隨時可能在回應之間送出事件（見「事件」），client 要依每一行的形狀分辨兩者。",
         "- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)。",

@@ -144,7 +144,9 @@ flowchart TD
     Blank -- 是 --> Read
     Blank -- 否 --> Handle[["Dispatcher.handle_line"]]
     Handle --> Write["交給 EventForwarder 排隊寫出"]
-    Write --> Read
+    Write --> First{"連線的第一行，而且不是以 { 開頭？"}
+    First -- 是 --> Drop
+    First -- 否 --> Read
     Closed --> End["EventForwarder.aclose()：退出所有訂閱，寫完佇列後關閉"]
 ```
 
@@ -173,6 +175,9 @@ flowchart TD
 只要讀到完整的一行，不論成功或失敗，agent 一定寫回一行回應。
 唯一的例外是一行超過 1 MiB（`MAX_LINE_BYTES`）：這時已經無法判斷一則訊息在哪裡結束，只能直接斷線。
 客戶端那邊會看到 EOF，變成 `AgentUnavailable`。
+
+連線的第一行如果不是 JSON 物件，agent 回一行錯誤後就斷線，不再讀後面的內容：網頁可以讓瀏覽器對本機的 port 送出 HTTP POST，
+不擋的話，標頭只是幾行壞掉的訊息，body 裡的 JSON 會被當成請求執行（[ADR 0002](../adr/0002-tcp-ndjson-transport.md)）。
 
 ### C：拆解並驗證回應
 

@@ -32,5 +32,6 @@ ADR 0001 決定了訊息格式用 JSON-RPC 2.0，但 JSON-RPC 只規範訊息本
 - **單行上限改為 1 MiB**。S2 起事件會帶著模型的回覆和使用者輸入的文字，可能超過 64 KiB。工具結果不會整份傳送，只送最多 4096 字元的 preview。
 - **server 會主動送出 notification**。事件以 `method: "event"`、沒有 `id` 的 JSON-RPC notification 推送，隨時可能夾在回應之間。client 依每一行有沒有 `id` 分辨回應和事件。
 - **請求仍然依序處理**。會跑很久的 `turn.start` 改成一開始執行就回應，turn 在背景執行，所以不會擋住後面的 `turn.cancel`。
+- **連線的第一行必須是 JSON 物件**，否則回一個錯誤就斷線（2026-12-11）。任何網頁都能讓瀏覽器對本機的 port 送出 `text/plain` 的 POST：HTTP 標頭只會被當成一行行壞掉的訊息，接著 body 裡的 JSON 就會被執行。HTTP 請求的第一行不可能以 `{` 開頭，所以看第一行就能擋下。這不是驗證身分：本機的任何行程仍然能連上來，上面「影響」提到的安全缺口還在。
 
 事件推送和訂閱的決定見 [ADR 0003](0003-push-events-as-notifications.md)，細節見 [S2 協定規劃](../design/s2-protocol.md)。
