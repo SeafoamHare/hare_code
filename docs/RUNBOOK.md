@@ -12,6 +12,7 @@
 | `HARE_LOG_MAX_BYTES` | `10485760` | 單一 log 檔的上限（bytes，至少 1024），超過就滾動 |
 | `HARE_LOG_BACKUP_COUNT` | `5` | 保留幾個舊檔（`hare-core.log.1` … `.5`），0 表示不保留 |
 | `HARE_SESSION_DIR` | `~/.hare/sessions` | 每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄。透過 `hare-core` 對話時由 `hare-core` 寫，看的是 `hare-core` 的設定；`hare chat --local` 才看 `hare` 這邊的 |
+| `HARE_SESSION_IDLE_HOURS` | `24` | `hare-core` 自動關閉連續這麼多小時沒人用的 session（[規則](#沒人用的-session)）；可以有小數，0 表示不自動關閉 |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
@@ -104,7 +105,21 @@ cp .env.example .env
 - 用 `nohup` 啟動的不理會 SIGHUP，終端機關掉後繼續跑。
 - 終端機已經消失時，結束碼可能是 120（Python 無法把剩下的輸出寫出去），不影響清理。
 - `hare chat --local` 在 `hare-core` 裡沒有 session，收到訊號就直接結束。
-- `kill -9` 和當機沒有機會清理，見[故障排查](#hare-tui-的表格裡有沒人在用的-session)。
+- `kill -9` 和當機沒有機會清理，由 `hare-core` 之後自動關閉，見下一節。
+
+#### 沒人用的 session
+
+client 被 `kill -9`、當掉，或結束時 `hare-core` 沒有回應，它的 session 就會留下來。session 是共用的，別人可能接手，
+原本的 client 也可能回來，所以 `hare-core` 不會在斷線時就關閉它，而是等下面三點連續成立 `HARE_SESSION_IDLE_HOURS`（預設 24 小時）：
+
+- 沒有 turn 在跑。
+- 沒有連線訂閱它，也就是沒有 `hare chat` 在用、沒有 `hare tui` 選中它。只出現在 TUI 的表格裡不算。
+- 建立它的那條連線已經斷了。所以 `hare tui` 開著時，它建立的 session 就算沒選中也不會被關。
+
+有人訂閱或開始一輪，就重新計時。電腦睡眠的時間不算。大約每分鐘檢查一次，關閉時 log 會有一筆
+`closing a session nobody uses`，`hare tui` 的表格也會移除那一列。
+
+關閉後對話歷史就沒了，不能接著聊；記錄檔還在，可以用 `hare replay` 看。用 `--no-record` 建立的沒有記錄檔，內容會完全消失。
 
 #### token 用量
 
@@ -224,8 +239,13 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 
 ### `hare tui` 的表格裡有沒人在用的 session
 
-建立它的 client 沒有機會清理就結束了：被 `kill -9`、當掉，或當時 `hare-core` 沒有回應。它會一直留著，
-直到有人關閉它或 `hare-core` 停止。在 `hare tui` 裡選中它，按 Ctrl+W 關閉；記錄檔不受影響。
+建立它的 client 沒有機會清理就結束了：被 `kill -9`、當掉，或當時 `hare-core` 沒有回應。24 小時沒人用，`hare-core` 就會自動關閉它
+（[規則](#沒人用的-session)）。不想等的話，在 `hare tui` 裡選中它，按 Ctrl+W 關閉；記錄檔不受影響。
+
+### session 自己不見了，`hare-core.log` 有 `closing a session nobody uses`
+
+它超過 `HARE_SESSION_IDLE_HOURS` 沒人用，被自動關閉了。內容用 `hare replay` 看記錄檔。想留久一點就調大這個設定，
+或設成 0 不自動關閉，再重新啟動 `hare-core`。
 
 ### `hare: turn.start: the message is too long to send (...)`
 

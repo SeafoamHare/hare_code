@@ -22,11 +22,19 @@ one ended, tokens so far) by watching each session's turn.* events, and announce
 change on its OverviewBus: session.created, session.updated, session.closed. core.subscribe
 returns every summary and subscribes in one step, with no await between, so a client
 never misses a change between the snapshot and the events.
+
+A client that crashed never closes its session, and sessions are shared, so hare-core
+cannot tell at once that nobody wants it. It closes a session on its own only after
+session_idle_hours in a row in which no turn ran, no connection was subscribed to it, and
+the connection that created it was gone. The last one matters: hare tui subscribes to the
+chosen session only, yet the others it created are still its. Watching the overview is not
+using a session. The clock is monotonic: the time a laptop sleeps does not count.
 """
 
 import asyncio
 import logging
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -74,6 +82,8 @@ log = logging.getLogger(__name__)
 
 # The connection's key for its overview subscription; session subscriptions use the id.
 OVERVIEW_KEY = "core"
+# How often to look for sessions nobody uses (sooner when the limit itself is shorter).
+UNUSED_CHECK_S = 60.0
 
 # (llm, model) -> (the LLM, or None when its API key is missing; a name to show for it)
 type LLMFactory = Callable[[LLMChoice, str | None], tuple[LLM | None, str]]
@@ -84,12 +94,44 @@ def new_session_id() -> str:
     return f"s-{secrets.token_hex(4)}"
 
 
+class _Use:
+    """Who is using a session, or how long nobody has.
+
+    Apart from _Session, because connections keep what hold() returns until they end, and
+    must not keep a closed session's history with it.
+    """
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._holders: set[object] = set()
+        self._last_used = clock()
+
+    def hold(self) -> Callable[[], None]:
+        """Count as used until the function returned is called; twice is harmless."""
+        holder = object()
+        self._holders.add(holder)
+
+        def release() -> None:
+            if holder in self._holders:
+                self._holders.remove(holder)
+                self.touch()
+
+        return release
+
+    def touch(self) -> None:
+        self._last_used = self._clock()
+
+    def unused_s(self) -> float:
+        return 0.0 if self._holders else self._clock() - self._last_used
+
+
 @dataclass
 class _Session:
     """A session's runner, and the summary the overview shows of it."""
 
     session_id: str
     runner: AgentRunner
+    use: _Use
     workspace: str
     llm_name: str
     turns: int = 0
@@ -136,13 +178,17 @@ class SessionRegistry:
         *,
         make_llm: LLMFactory | None = None,
         new_id: Callable[[], str] = new_session_id,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """make_llm is for tests; by default the LLM comes from config, as in `hare chat`."""
+        """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
+        as in `hare chat`."""
         self._config = config
         self._make_llm: LLMFactory = make_llm or (
             lambda choice, model: agent_setup.make_llm(choice, model, config)
         )
         self._new_id = new_id
+        self._clock = clock
+        self._idle_limit_s = config.session_idle_hours * 3600
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -163,7 +209,9 @@ class SessionRegistry:
 
     # ---- the methods; each takes (params, connection) like any handler ----
 
-    async def create(self, command: SessionCreateCommand, _: Connection) -> SessionCreatedResult:
+    async def create(
+        self, command: SessionCreateCommand, connection: Connection
+    ) -> SessionCreatedResult:
         if self._closed:
             raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
         context = self._workspace(command.workspace)
@@ -182,9 +230,12 @@ class SessionRegistry:
             max_steps=command.max_steps or DEFAULT_MAX_STEPS,
             recorder=recorder,
         )
-        session = _Session(session_id, runner, str(context.workspace), llm_name)
+        use = _Use(self._clock)
+        session = _Session(session_id, runner, use, str(context.workspace), llm_name)
         runner.subscribe(lambda record: self._observe(session, record))
         self._sessions[session_id] = session
+        # Not the key of a subscription: the creator may also subscribe, and unsubscribe.
+        connection.add_subscription(f"created {session_id}", use.hold())
         self._overview.emit(session_id, SessionCreatedEvent(summary=session.summary()))
         session_file = str(recorder.path) if recorder else None
         log.info(
@@ -206,12 +257,19 @@ class SessionRegistry:
     async def subscribe(
         self, command: SessionSubscribeCommand, connection: Connection
     ) -> SubscribedResult:
-        runner = self._runner(command.session_id)
+        session = self._session(command.session_id)
+        runner = session.runner
         # No await from here on: no record can slip between the replay and the subscription.
         subscription = runner.subscribe(
             connection.follow(command.session_id), since_seq=command.since_seq
         )
-        connection.add_subscription(command.session_id, subscription.unsubscribe)
+        unsubscribe, release = subscription.unsubscribe, session.use.hold()
+
+        def end() -> None:  # the connection keeps this: it must not refer to the session
+            unsubscribe()
+            release()
+
+        connection.add_subscription(command.session_id, end)
         return SubscribedResult(
             last_seq=subscription.last_seq,
             turn_running=runner.turn_running,
@@ -271,6 +329,34 @@ class SessionRegistry:
             log.info("closing sessions", extra={"count": len(sessions)})
             await asyncio.gather(*(self._end(session) for session in sessions.values()))
 
+    # ---- closing what nobody uses ----
+
+    async def close_unused_forever(self) -> None:
+        """Run close_unused every so often, until cancelled. Returns at once when
+        session_idle_hours is 0."""
+        while self._idle_limit_s > 0:
+            await asyncio.sleep(min(UNUSED_CHECK_S, max(self._idle_limit_s, 1.0)))
+            try:
+                await self.close_unused()
+            except Exception:
+                log.exception("closing unused sessions failed")  # try again next time
+
+    async def close_unused(self) -> None:
+        """Close every session nobody has used for session_idle_hours."""
+        if self._idle_limit_s <= 0:
+            return
+        for session_id, session in tuple(self._sessions.items()):
+            unused_s = session.use.unused_s()
+            if session.runner.turn_running or unused_s < self._idle_limit_s:
+                continue
+            log.info(
+                "closing a session nobody uses",
+                extra={"session_id": session_id, "unused_hours": round(unused_s / 3600, 1)},
+            )
+            # Forgotten first, as in close(). No turn runs, so _end has nothing to wait for.
+            if self._sessions.pop(session_id, None) is not None:
+                await self._end(session)
+
     # ---- helpers ----
 
     async def _end(self, session: _Session) -> None:
@@ -282,13 +368,17 @@ class SessionRegistry:
 
     def _observe(self, session: _Session, record: Record) -> None:
         if session.observe(record):
+            session.use.touch()  # a turn started or ended
             self._overview.emit(session.session_id, SessionUpdatedEvent(summary=session.summary()))
 
-    def _runner(self, session_id: str) -> AgentRunner:
+    def _session(self, session_id: str) -> _Session:
         session = self._sessions.get(session_id)
         if session is None:
             raise _not_found(session_id)
-        return session.runner
+        return session
+
+    def _runner(self, session_id: str) -> AgentRunner:
+        return self._session(session_id).runner
 
     def _workspace(self, workspace: str) -> ToolContext:
         path = Path(workspace)

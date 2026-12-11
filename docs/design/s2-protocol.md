@@ -143,6 +143,11 @@ API key 只存在 daemon 端的環境變數或 `.env`，**client 永遠不傳送
 
 如果有 turn 正在執行，先取消它，接著關閉錄影檔，再移除 session。daemon 關閉時，對所有 session 做同樣的事。
 
+client 當掉時沒有人會送 `session.close`。session 是共用的，所以斷線本身不會關閉它；daemon 只在它連續 24 小時沒人用之後自動關閉
+（`HARE_SESSION_IDLE_HOURS`）。「有人用」是指有 turn 在跑、有連線訂閱它，或建立它的連線還在。最後一項不能省：
+TUI 只訂閱選中的那個 session，只看訂閱的話，會關掉它建立的其他 session。client 看到的和別人關閉它時一樣，都是 `session.closed`，協定不變。
+沒有採用的做法：斷線後很快關閉（client 可能回來）、限制總數並關掉最舊的（關閉的時機取決於別人，難以預期）。
+
 ### 全域概覽：`core.subscribe` / `core.unsubscribe`
 
 TUI 可能同時顯示「所有 session 的概覽」和「單一 run 的詳細過程」。兩者需要的東西不同：

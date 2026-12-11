@@ -65,7 +65,15 @@ class FakeConnection:
         self._changed.set()
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
+        if (old := self.subscriptions.pop(key, None)) is not None:
+            old()
         self.subscriptions[key] = unsubscribe
+
+    def hang_up(self) -> None:
+        """What the end of a real connection does to its subscriptions."""
+        subscriptions, self.subscriptions = self.subscriptions, {}
+        for unsubscribe in subscriptions.values():
+            unsubscribe()
 
     def drop_subscription(self, key: str) -> bool:
         self.dropped.append(key)
@@ -434,6 +442,142 @@ async def test_aclose_closes_every_session(hanging: SessionRegistry, workspace: 
     for session_id in ids:
         cancel = hanging.cancel_turn(TurnCancelCommand(session_id=session_id), CONNECTION)
         assert await error_code(cancel) == SESSION_NOT_FOUND
+
+
+# ---- closing what nobody uses (session_idle_hours) ----
+
+HOUR = 3600.0
+
+
+class Expiring:
+    """A registry with a clock to turn, sessions that expire after 24 hours, and one
+    session made over a connection of its own."""
+
+    def __init__(self, make_llm: LLM | None = None, hours: float = 24) -> None:
+        self.now = 1000.0
+        llm = make_llm or ScriptedLLM([assistant("done") for _ in range(5)])
+        self.registry = SessionRegistry(
+            Config(session_dir=None, log_dir=None, session_idle_hours=hours),
+            make_llm=lambda choice, model: (llm, "fake LLM"),
+            clock=lambda: self.now,
+        )
+        self.creator = FakeConnection()
+        self.session_id = ""
+
+    async def create(self, workspace: Path) -> None:
+        command = SessionCreateCommand(workspace=str(workspace))
+        self.session_id = (await self.registry.create(command, self.creator)).session_id
+
+    async def subscribe(self, connection: FakeConnection) -> None:
+        command = SessionSubscribeCommand(session_id=self.session_id)
+        await self.registry.subscribe(command, connection)
+
+    async def start_turn(self, connection: FakeConnection) -> None:
+        command = TurnStartCommand(session_id=self.session_id, text="hi")
+        await self.registry.start_turn(command, connection)
+
+    async def is_there_after(self, hours: float) -> bool:
+        self.now += hours * HOUR
+        await self.registry.close_unused()
+        snapshot = await self.registry.subscribe_overview(CoreSubscribeCommand(), FakeConnection())
+        return self.session_id in [s.session_id for s in snapshot.sessions]
+
+
+@pytest.fixture
+async def expiring(workspace: Path) -> AsyncIterator[Expiring]:
+    expiring = Expiring()
+    await expiring.create(workspace)
+    yield expiring
+    await expiring.registry.aclose()
+
+
+async def test_a_session_nobody_uses_is_closed_after_the_limit(expiring: Expiring) -> None:
+    watcher = FakeConnection()
+    await expiring.registry.subscribe_overview(CoreSubscribeCommand(), watcher)
+    expiring.creator.hang_up()
+
+    assert await expiring.is_there_after(hours=23.9)
+    assert not await expiring.is_there_after(hours=0.2)
+    assert [(kind, id_) for kind, id_, _ in watcher.summaries] == [
+        ("session.closed", expiring.session_id)
+    ]
+
+
+async def test_it_stays_while_its_creator_is_connected(expiring: Expiring) -> None:
+    """hare tui subscribes to the chosen session only; its others are in use all the same."""
+    assert await expiring.is_there_after(hours=1000)
+
+    expiring.creator.hang_up()  # the time starts here
+    assert await expiring.is_there_after(hours=23.9)
+    assert not await expiring.is_there_after(hours=0.2)
+
+
+async def test_it_stays_while_anyone_is_subscribed(expiring: Expiring) -> None:
+    first, second = FakeConnection(), FakeConnection()
+    await expiring.subscribe(first)
+    await expiring.subscribe(first)  # again, which replaces the first one
+    await expiring.subscribe(second)
+    expiring.creator.hang_up()
+
+    assert await expiring.is_there_after(hours=1000)
+    first.hang_up()
+    assert await expiring.is_there_after(hours=1000)
+
+    command = SessionUnsubscribeCommand(session_id=expiring.session_id)
+    await expiring.registry.unsubscribe(command, second)  # still connected, not watching
+    assert await expiring.is_there_after(hours=23.9)
+    assert not await expiring.is_there_after(hours=0.2)
+
+
+async def test_coming_back_starts_the_time_again(expiring: Expiring) -> None:
+    expiring.creator.hang_up()
+    assert await expiring.is_there_after(hours=23)
+
+    visitor = FakeConnection()
+    await expiring.subscribe(visitor)
+    visitor.hang_up()
+
+    assert await expiring.is_there_after(hours=23)
+    assert not await expiring.is_there_after(hours=1.1)
+
+
+async def test_a_turn_starts_the_time_again(expiring: Expiring) -> None:
+    """turn.start needs no subscription."""
+    expiring.creator.hang_up()
+    assert await expiring.is_there_after(hours=23)
+
+    await expiring.start_turn(FakeConnection())
+    await asyncio.sleep(0.01)
+
+    assert await expiring.is_there_after(hours=23)
+    assert not await expiring.is_there_after(hours=1.1)
+
+
+async def test_a_running_turn_keeps_the_session(workspace: Path) -> None:
+    expiring = Expiring(HangingLLM())
+    await expiring.create(workspace)
+    await expiring.start_turn(expiring.creator)
+    expiring.creator.hang_up()
+
+    assert await expiring.is_there_after(hours=1000)
+    await expiring.registry.cancel_turn(
+        TurnCancelCommand(session_id=expiring.session_id), FakeConnection()
+    )
+    await asyncio.sleep(0.01)
+
+    assert await expiring.is_there_after(hours=23.9)
+    assert not await expiring.is_there_after(hours=0.2)
+
+
+async def test_zero_hours_keeps_every_session(workspace: Path) -> None:
+    expiring = Expiring(hours=0)
+    await expiring.create(workspace)
+    expiring.creator.hang_up()
+
+    assert await expiring.is_there_after(hours=100_000)
+    async with asyncio.timeout(1):
+        await expiring.registry.close_unused_forever()  # nothing to do: returns at once
+    await expiring.registry.aclose()
 
 
 # ---- the methods it serves ----

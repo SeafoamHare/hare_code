@@ -1,7 +1,8 @@
 """SIGHUP (the terminal was closed) and SIGTERM (kill) on `hare chat` and `hare tui`.
 
 Both must leave no session of theirs in hare-core. They run on a pseudo-terminal, as they
-do under a real one, and hare-core is asked what is left.
+do under a real one, and hare-core is asked what is left. After `kill -9`, which no client
+can clean up after, hare-core closes the session itself in time.
 """
 
 import asyncio
@@ -360,6 +361,27 @@ def test_a_session_being_created_is_closed_too(open_terminal: OpenTerminal, app:
         server.join(timeout=5)
 
     assert methods[-1] == "session.close"
+
+
+def test_after_kill_9_hare_core_closes_the_session_in_time(
+    start_agent: StartAgent, free_port: Callable[[], int], open_terminal: OpenTerminal
+) -> None:
+    port = free_port()
+    agent = start_agent(port=port, env={"HARE_SESSION_IDLE_HOURS": str(1.5 / 3600)})
+    killed, alive = open_terminal("chat", port), open_terminal("chat", port)
+    until(lambda: len(sessions(port)) == 2, "two sessions")
+
+    killed.process.kill()
+    killed.process.wait(timeout=5)
+
+    assert len(sessions(port)) == 2  # not at once
+    until(lambda: len(sessions(port)) == 1, "session closed")
+    time.sleep(2)
+    assert len(sessions(port)) == 1  # the other one is in use
+    assert alive.process.poll() is None
+    agent.terminate()
+    _, log = agent.communicate(timeout=5)
+    assert "closing a session nobody uses" in log
 
 
 @pytest.mark.parametrize("app", APPS)

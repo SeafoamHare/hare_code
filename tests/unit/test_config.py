@@ -41,6 +41,12 @@ def test_unrelated_variables_are_ignored() -> None:
         pytest.param(
             {"HARE_LOG_BACKUP_COUNT": "-1"}, "HARE_LOG_BACKUP_COUNT", id="backups-negative"
         ),
+        pytest.param(
+            {"HARE_SESSION_IDLE_HOURS": "-1"}, "HARE_SESSION_IDLE_HOURS", id="idle-negative"
+        ),
+        pytest.param(
+            {"HARE_SESSION_IDLE_HOURS": "nan"}, "HARE_SESSION_IDLE_HOURS", id="idle-not-a-number"
+        ),
     ],
 )
 def test_bad_value_names_the_variable(environ: dict[str, str], variable: str) -> None:

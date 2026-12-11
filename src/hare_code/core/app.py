@@ -4,7 +4,8 @@ Lifecycle:
 
     start     read config, set up logging, log the banner and the full effective config
     bind      address taken -> ping whoever holds it, say who that is, exit 1
-    serve     until SIGINT (Ctrl+C) or SIGTERM (kill)
+    serve     until SIGINT (Ctrl+C) or SIGTERM (kill); meanwhile, close sessions that
+              nobody has used for HARE_SESSION_IDLE_HOURS
     shutdown  close every session (cancel its turn, close its session file, tell the
               overview), then stop accepting and let in-flight requests finish
               (SHUTDOWN_GRACE_S); exit 0. A second signal skips the wait (Ctrl+C: exit
@@ -102,10 +103,12 @@ async def serve(config: Config, stop: asyncio.Event, grace: float = SHUTDOWN_GRA
         raise
 
     log.info("listening", extra={"host": config.host, "port": server.port, "pid": os.getpid()})
+    closing_unused = asyncio.create_task(sessions.close_unused_forever())
     try:
         await stop.wait()
     finally:
         log.info("shutting down", extra={"grace_s": grace})
+        closing_unused.cancel()
         # Sessions first, while the connections are open: their clients see turn.cancelled
         # and session.closed. From then on session.create is refused.
         await sessions.aclose()
