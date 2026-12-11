@@ -145,10 +145,13 @@ class AgentRunner:
         )
 
     async def aclose(self) -> None:
-        """Cancel the running turn, wait for it, and close the session file. Idempotent."""
+        """Cancel the running turn, wait for it, end every subscription, and close the
+        session file. Idempotent."""
         self._closed = True
         self.cancel()
         await self.wait()
+        # After the wait: turn.cancelled still reaches the subscribers.
+        self._bus.unsubscribe_all()
         if self._recorder is not None:
             self._recorder.close()
             self._recorder = None

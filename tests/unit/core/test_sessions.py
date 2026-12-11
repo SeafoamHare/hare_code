@@ -1,6 +1,8 @@
 """SessionRegistry: hare-core's sessions behind the session.* and turn.* methods."""
 
 import asyncio
+import gc
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -388,6 +390,35 @@ async def test_close_cancels_the_turn_closes_the_file_and_forgets_the_session(
         hanging.start_turn(TurnStartCommand(session_id=session_id, text="again"), CONNECTION)
     )
     assert code == SESSION_NOT_FOUND
+
+
+async def test_a_closed_session_is_freed_while_its_watcher_stays_connected(
+    workspace: Path,
+) -> None:
+    """The connection keeps its unsubscribe functions until it ends. They must not keep the
+    sessions: a TUI left open would hold the history of every session it ever watched."""
+    llms: list[weakref.ref[ScriptedLLM]] = []
+
+    def make_llm(choice: str, model: str | None) -> tuple[LLM | None, str]:
+        llm = ScriptedLLM([assistant("done")])
+        llms.append(weakref.ref(llm))
+        return llm, "scripted LLM"
+
+    registry = SessionRegistry(Config(session_dir=None, log_dir=None), make_llm=make_llm)
+    watcher = FakeConnection()
+    created = await registry.create(SessionCreateCommand(workspace=str(workspace)), watcher)
+    session_id = created.session_id
+    await registry.subscribe(SessionSubscribeCommand(session_id=session_id), watcher)
+    await registry.start_turn(TurnStartCommand(session_id=session_id, text="hi"), watcher)
+    await watcher.until("turn.finished")
+
+    await registry.close(SessionCloseCommand(session_id=session_id), watcher)
+    await asyncio.sleep(0)  # the turn task's done callback, still queued, holds the runner
+    gc.collect()  # a runner and its bus refer to each other
+
+    assert session_id in watcher.subscriptions  # still held, as a real connection does
+    assert [llm() for llm in llms] == [None]
+    watcher.subscriptions[session_id]()  # what the connection does when it ends: harmless
 
 
 async def test_aclose_closes_every_session(hanging: SessionRegistry, workspace: Path) -> None:

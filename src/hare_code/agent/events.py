@@ -181,6 +181,11 @@ class EventBus:
 
         return unsubscribe
 
+    def unsubscribe_all(self) -> None:
+        """End every subscription. An unsubscribe function its owner still holds refers to
+        this bus, so without this it would keep every subscriber in memory too."""
+        self._handlers.clear()
+
     def emit(self, event: AgentEvent) -> None:
         self._seq += 1
         record = Record(seq=self._seq, at=self._clock(), event=event)

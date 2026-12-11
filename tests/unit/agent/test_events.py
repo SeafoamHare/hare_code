@@ -128,6 +128,21 @@ def test_unsubscribe_twice_is_harmless() -> None:
     unsubscribe()
 
 
+def test_unsubscribe_all_ends_every_subscription() -> None:
+    bus = EventBus(clock=fixed_clock)
+    got: list[int] = []
+    unsubscribe = bus.subscribe(lambda record: got.append(record.seq))
+    bus.subscribe(lambda record: got.append(record.seq))
+    bus.emit(TurnCancelled(turn=1))
+
+    bus.unsubscribe_all()
+    bus.emit(TurnCancelled(turn=1))
+    unsubscribe()  # its handler is gone already: harmless
+
+    assert got == [1, 1]
+    assert bus.last_seq == 2
+
+
 def test_naive_clock_is_rejected_up_front() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         EventBus(clock=lambda: datetime(2026, 12, 7, 16, 0))
