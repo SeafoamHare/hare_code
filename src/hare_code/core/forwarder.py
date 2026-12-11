@@ -13,6 +13,10 @@ from inside its turn and must not be held up by a slow client. A client that fal
 MAX_PENDING_LINES behind is dropped instead; it can reconnect and catch up with
 session.subscribe's since_seq.
 
+What a client asks for can wait, unlike what the agent emits. So the server calls
+wait_for_room before it handles the next request: a client that sends many requests at
+once, each with a long replay, gets them answered as it reads instead of being dropped.
+
 The forwarder also keeps every subscription made for its connection, and ends them all
 when the connection ends however it ends: the client leaving, a write failing, the queue
 overflowing, hare-core shutting down. EventBus never drops a handler on its own, so
@@ -31,8 +35,9 @@ from hare_code.protocol.events import EventParams
 
 log = logging.getLogger(__name__)
 
-# A subscription with since_seq=0 queues the whole replay buffer at once, while the turn
-# may go on emitting; four times the buffer leaves room for both.
+# A request is handled with up to half of this still queued (wait_for_room). A subscription
+# with since_seq=0 then queues the whole replay buffer at once, while turns may go on
+# emitting; four times the buffer leaves room for all three.
 MAX_PENDING_LINES = 4 * REPLAY_BUFFER_EVENTS
 # How long aclose waits for queued lines to reach a client that is still reading.
 FLUSH_TIMEOUT_S = 1.0
@@ -50,6 +55,9 @@ class EventForwarder:
         self._peer = peer
         # None is the last item: it tells the writer task to stop.
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=max_pending)
+        self._room_limit = max_pending // 2
+        self._room = asyncio.Event()  # set while at most _room_limit lines are queued
+        self._room.set()
         self._subscriptions: dict[str, Callable[[], None]] = {}
         self._closed = False
         self._task = asyncio.get_running_loop().create_task(
@@ -73,6 +81,13 @@ class EventForwarder:
             self._queue.put_nowait(line)
         except asyncio.QueueFull:
             self._drop("the client reads too slowly to keep up")
+            return
+        if self._queue.qsize() > self._room_limit:
+            self._room.clear()
+
+    async def wait_for_room(self) -> None:
+        """Until at most half the queue is waiting to be written, or nothing more will be."""
+        await self._room.wait()
 
     def send_event(self, params: EventParams) -> None:
         """Queue one event, cut if it is too long for a line the client could read."""
@@ -118,7 +133,9 @@ class EventForwarder:
     async def aclose(self, flush_timeout: float = FLUSH_TIMEOUT_S) -> None:
         """End every subscription, write what is queued (within flush_timeout), close.
 
-        Idempotent. A connection that was dropped or broke has nothing left to flush.
+        Idempotent. A connection that was dropped or broke has nothing left to flush. A
+        client that has stopped reading loses what is left: close() alone would wait for it
+        without end, and hare-core could not shut down.
         """
         if not self._closed:
             self._stop("closing")
@@ -129,16 +146,25 @@ class EventForwarder:
                 self._task.cancel()
             else:
                 await asyncio.wait({self._task}, timeout=flush_timeout)
-                self._task.cancel()
+                if not self._task.done():
+                    self._task.cancel()
+                    self._writer.transport.abort()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
         self._writer.close()
-        with contextlib.suppress(OSError):
-            await self._writer.wait_closed()
+        # The writer task is done, but its last lines may still be in the transport's buffer.
+        abort = asyncio.get_running_loop().call_later(flush_timeout, self._writer.transport.abort)
+        try:
+            with contextlib.suppress(OSError):
+                await self._writer.wait_closed()
+        finally:
+            abort.cancel()
 
     async def _write_lines(self) -> None:
         try:
             while (line := await self._queue.get()) is not None:
+                if self._queue.qsize() <= self._room_limit:
+                    self._room.set()
                 self._writer.write(line + b"\n")
                 await self._writer.drain()
         except OSError as exc:  # not only ConnectionError: a socket timeout is an OSError too
@@ -156,6 +182,7 @@ class EventForwarder:
     def _stop(self, why: str) -> None:
         """No more sending, and no more events: end every subscription now."""
         self._closed = True
+        self._room.set()  # nothing to wait for anymore
         subscriptions, self._subscriptions = self._subscriptions, {}
         for key, unsubscribe in subscriptions.items():
             try:

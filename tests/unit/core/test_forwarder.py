@@ -171,9 +171,62 @@ async def test_a_full_queue_drops_the_connection_and_its_subscriptions(
     pair.client_writer.close()
 
 
-def test_a_full_replay_fits_in_the_queue() -> None:
-    # session.subscribe with since_seq=0 queues the whole replay buffer at once.
-    assert MAX_PENDING_LINES > REPLAY_BUFFER_EVENTS
+def test_a_full_replay_fits_on_top_of_a_backlog_that_has_room() -> None:
+    # The server handles a request with up to half the queue waiting, and a
+    # session.subscribe with since_seq=0 then queues the whole replay buffer and a reply.
+    assert MAX_PENDING_LINES // 2 + REPLAY_BUFFER_EVENTS + 1 < MAX_PENDING_LINES
+
+
+async def test_there_is_room_until_the_queue_is_over_half_full() -> None:
+    pair = await make_pair(max_pending=4)
+    big = b"x" * 4_000_000  # more than the socket buffers hold: the writer stops on it
+    pair.forwarder.send_line(big)
+    await asyncio.sleep(0.01)  # the writer has taken it off the queue
+
+    for _ in range(2):
+        pair.forwarder.send_line(b"{}")
+    await asyncio.wait_for(pair.forwarder.wait_for_room(), timeout=0.5)
+
+    pair.forwarder.send_line(b"{}")
+    waiting = asyncio.create_task(pair.forwarder.wait_for_room())
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+
+    await pair.client.readexactly(len(big))  # the client reads again
+    await asyncio.wait_for(waiting, timeout=2)
+    await pair.forwarder.aclose()
+    pair.client_writer.close()
+
+
+async def test_waiting_for_room_ends_when_the_connection_is_dropped() -> None:
+    pair = await make_pair(max_pending=2)
+    pair.forwarder.send_line(b"x" * 4_000_000)
+    await asyncio.sleep(0.01)
+    for _ in range(2):
+        pair.forwarder.send_line(b"{}")
+    waiting = asyncio.create_task(pair.forwarder.wait_for_room())
+    await asyncio.sleep(0.01)
+    assert not waiting.done()
+
+    pair.forwarder.send_line(b"{}")  # one too many: dropped
+
+    await asyncio.wait_for(waiting, timeout=0.5)
+    assert pair.forwarder.closed
+    await pair.forwarder.aclose()
+    pair.client_writer.close()
+
+
+@pytest.mark.parametrize("size", [100_000, 4_000_000], ids=["last-bytes", "writer-stuck"])
+async def test_aclose_does_not_wait_for_a_client_that_stopped_reading(size: int) -> None:
+    """Otherwise one such client would keep hare-core from shutting down."""
+    pair = await make_pair()
+    pair.client_writer.transport.pause_reading()  # type: ignore[attr-defined]
+    pair.forwarder.send_line(b"x" * size)
+    pair.forwarder.send_line(b"{}")
+
+    await asyncio.wait_for(pair.forwarder.aclose(flush_timeout=0.1), timeout=2)
+
+    pair.client_writer.close()
 
 
 # ---- subscriptions ----

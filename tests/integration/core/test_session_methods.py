@@ -4,9 +4,11 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from pydantic import JsonValue
 
 from hare_code.agent.events import TurnStarted
 from hare_code.agent.recorder import read_records
+from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import (
     EmptyResult,
@@ -18,8 +20,13 @@ from hare_code.protocol.commands import (
     TurnStartCommand,
     TurnStartResult,
 )
-from hare_code.protocol.envelope import LLM_UNAVAILABLE, SESSION_NOT_FOUND
-from hare_code.protocol.events import EventParams, TurnStartedEvent
+from hare_code.protocol.envelope import LLM_UNAVAILABLE, SESSION_NOT_FOUND, JsonRpcRequest
+from hare_code.protocol.events import (
+    EventNotification,
+    EventParams,
+    TurnStartedEvent,
+    parse_server_line,
+)
 from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.rpc_client import RpcCallError, RpcClient
 
@@ -156,6 +163,41 @@ async def test_a_text_almost_as_long_as_a_line_does_not_make_the_session_unwatch
     recorded = next(read_records(Path(created.session_file))).event
     assert isinstance(recorded, TurnStarted)
     assert recorded.text == text
+
+
+async def test_requests_sent_together_do_not_overflow_the_connection(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    """Each replay alone fits the connection's queue; ten at once are far more than it holds."""
+    subscribes = 10
+    async with await RpcClient.connect("127.0.0.1", agent_server.port) as client:
+        session_id = (await create(client, workspace)).session_id
+        start = TurnStartCommand(session_id=session_id, text="hi")
+        for _ in range(REPLAY_BUFFER_EVENTS // 4):  # 4 events a turn
+            await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+
+        params: dict[str, JsonValue] = {"session_id": session_id, "since_seq": 0}
+        lines = [
+            JsonRpcRequest(jsonrpc="2.0", id=i, method="session.subscribe", params=params)
+            for i in range(subscribes)
+        ]
+        reader, writer = await asyncio.open_connection("127.0.0.1", agent_server.port)
+        writer.write(b"".join(line.model_dump_json().encode() + b"\n" for line in lines))
+        await asyncio.sleep(0.1)  # all of them arrive before this client reads a line
+
+        seqs: list[int] = []
+        replies: list[object] = []
+        async with asyncio.timeout(10):
+            while len(replies) < subscribes:
+                message = parse_server_line(await reader.readline())
+                if isinstance(message, EventNotification):
+                    seqs.append(message.params.seq)
+                else:
+                    replies.append(message.id)
+        writer.close()
+
+    assert replies == list(range(subscribes))
+    assert seqs == list(range(1, REPLAY_BUFFER_EVENTS + 1)) * subscribes
 
 
 async def test_errors_reach_the_client_and_keep_the_connection(

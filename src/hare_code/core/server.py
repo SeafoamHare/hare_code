@@ -4,7 +4,8 @@ Owns connections and framing only. It never looks inside a message: every comple
 line goes to the Dispatcher, and whatever comes back is sent as one line (nothing, for a
 notification). Each connection gets an EventForwarder, its only writer: replies and the
 events its subscriptions bring share one queue, and when the connection ends the
-forwarder ends its subscriptions.
+forwarder ends its subscriptions. The next request is read only once that queue has room,
+so requests sent faster than their replies are read wait in the socket.
 
 Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
 request already being handled finish and send its reply (up to `grace` seconds), then
@@ -104,6 +105,7 @@ class SocketServer:
         log.info("connection opened: %s", peer)
         try:
             while not self._closing:
+                await forwarder.wait_for_room()
                 try:
                     line = await reader.readline()
                 except ValueError:
