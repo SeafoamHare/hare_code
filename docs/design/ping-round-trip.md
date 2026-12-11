@@ -70,8 +70,10 @@ sequenceDiagram
     C->>Rq: model_dump_json()
     Rq-->>C: {"jsonrpc":"2.0","id":1,"method":"core.ping","params":{}}（str）
     Note over C: .encode() 再加上 b"\n"，成為一行 bytes
+    C->>C: «create» Future，放進 _pending[1]
+    Note right of C: 先登記再送出：回應可能在 call() 開始等待之前就到
     C->>Net: writer.write(一行 bytes)，然後 drain()
-    C->>Net: reader.readline()，開始等待回應
+    Note over C: 接著等待 _pending[1] 的 Future，自己不讀連線（見 C）
     deactivate C
 ```
 
@@ -92,9 +94,11 @@ sequenceDiagram
     participant PR as :PongResult
     participant Rs as :JsonRpcSuccess
     participant Er as :JsonRpcError
+    participant F as :EventForwarder
+    participant W as writer :Task
 
     Net->>S: reader.readline() 讀到一行 bytes
-    S->>D: handle_line(line)
+    S->>D: handle_line(line, forwarder)
     activate D
     D->>D: handle(line)
     alt 五層驗證都通過
@@ -102,7 +106,7 @@ sequenceDiagram
         D->>T: lookup("core.ping")
         T-->>D: Route(params_model=PingCommand, handler)
         D->>PC: «create» PingCommand.model_validate(request.params)
-        D->>H: await handler(params)
+        D->>H: await handler(params, forwarder)
         H->>PR: «create» PongResult(server_version, uptime_ms)
         H-->>D: PongResult
         D->>PR: model_dump(mode="json")
@@ -114,21 +118,24 @@ sequenceDiagram
     Note over D: 對回應物件呼叫 model_dump_json()，再 .encode()
     D-->>S: bytes（handle_line 的回傳值）
     deactivate D
-    S->>Net: writer.write(bytes + b"\n")，然後 drain()
+    S->>F: send_line(bytes)
+    F->>W: 放進有界佇列（不等待）
+    W->>Net: writer.write(bytes + b"\n")，然後 drain()
 ```
 
-`SocketServer` 從頭到尾不看信封內容，只負責「切出一行、交出去、把回應寫成一行」。
-handler 只拿到 `PingCommand`、只回傳 `PongResult`，完全不知道 `id` 和連線的存在。
+`SocketServer` 從頭到尾不看信封內容，只負責「切出一行、交出去、把回應交給這條連線的 `EventForwarder`」。
+`EventForwarder` 每條連線一個，是唯一的寫出者：回應和推送事件排在同一個佇列，由 `writer :Task`（執行 `EventForwarder._write_lines()`）依序寫出，所以不會交錯成半行。
+handler 只拿到 `PingCommand` 和這條連線（`Connection`），只回傳 `PongResult`，完全不知道 `id`。ping 用不到連線；`session.subscribe` 這類 handler 會用它來訂閱事件。
 
 B 的分支細節分成兩張流程圖，都只畫 agent 行程內部，箭頭全部是控制流程。
 
-**B-1：SocketServer 連線迴圈**。對應循序圖 B 的第一則和最後一則訊息：讀到一行、交給 Dispatcher、把回應寫回去。
+**B-1：SocketServer 連線迴圈**。對應循序圖 B 的第一則和最後幾則訊息：讀到一行、交給 Dispatcher、把回應交給 forwarder。
 `[[ ]]` 的 `Dispatcher.handle_line` 展開在 B-2。
 
 ```mermaid
 flowchart TD
     Open([連線建立]) --> Read[讀取一行]
-    Read --> TooLong{超過 64 KiB？}
+    Read --> TooLong{超過 1 MiB？}
     TooLong -- 是 --> Drop[關閉連線]
     Drop --> Closed([連線結束])
     TooLong -- 否 --> Eof{EOF？}
@@ -136,8 +143,11 @@ flowchart TD
     Eof -- 否 --> Blank{空白行？}
     Blank -- 是 --> Read
     Blank -- 否 --> Handle[["Dispatcher.handle_line"]]
-    Handle --> Write["加上 \n 後寫回"]
-    Write --> Read
+    Handle --> Write["交給 EventForwarder 排隊寫出"]
+    Write --> First{"連線的第一行，而且不是以 { 開頭？"}
+    First -- 是 --> Drop
+    First -- 否 --> Read
+    Closed --> End["EventForwarder.aclose()：退出所有訂閱，寫完佇列後關閉"]
 ```
 
 **B-2：Dispatcher 五層驗證**。也就是循序圖 B 的 `alt` 裡，「哪一層失敗、回什麼錯誤碼」的判斷順序。
@@ -163,10 +173,17 @@ flowchart TD
 ```
 
 只要讀到完整的一行，不論成功或失敗，agent 一定寫回一行回應。
-唯一的例外是一行超過 64 KiB：這時已經無法判斷一則訊息在哪裡結束，只能直接斷線。
+唯一的例外是一行超過 1 MiB（`MAX_LINE_BYTES`）：這時已經無法判斷一則訊息在哪裡結束，只能直接斷線。
 客戶端那邊會看到 EOF，變成 `AgentUnavailable`。
 
+連線的第一行如果不是 JSON 物件，agent 回一行錯誤後就斷線，不再讀後面的內容：網頁可以讓瀏覽器對本機的 port 送出 HTTP POST，
+不擋的話，標頭只是幾行壞掉的訊息，body 裡的 JSON 會被當成請求執行（[ADR 0002](../adr/0002-tcp-ndjson-transport.md)）。
+
 ### C：拆解並驗證回應
+
+同一條連線上，回應和 agent 主動推送的事件可能交錯送來，所以 `call()` 自己不讀連線。
+`RpcClient` 建立時會啟動一個 `asyncio.Task`（下圖的 `reader :Task`），由它執行 `RpcClient._read_loop()`。
+它是整條連線唯一的讀取者，依每一行的形狀分派：回應依 `id` 交給等待中的 `Future`，事件交給建立 client 時傳入的 `on_event`。
 
 ```mermaid
 sequenceDiagram
@@ -174,32 +191,37 @@ sequenceDiagram
     actor U as 使用者
     participant CLI as hare CLI<br/>(cli.commands.ping)
     participant C as :RpcClient
+    participant F as :Future
+    participant R as reader :Task
     participant Rs as :JsonRpcSuccess
     participant PR as :PongResult
     participant Net as TCP 連線
 
-    Net-->>C: readline() 回傳一行 bytes
+    Note over R,Net: connect() 起就一直在 readline()
+    Net-->>R: readline() 回傳一行 bytes
+    R->>Rs: «create» parse_server_line(line)
+    Note right of R: TypeAdapter 依欄位判斷是 Success、Error 還是事件
+    R->>F: _pending.pop(1).set_result(response)
+    F-->>C: response（call() 從等待中醒來）
     activate C
-    C->>Rs: «create» parse_response(line)
-    Note right of C: TypeAdapter 依欄位判斷是 Success 還是 Error
-    C->>C: 檢查 response.id == 1
     C->>PR: «create» PongResult.model_validate(response.result)
     C-->>CLI: PongResult
     deactivate C
     CLI->>C: close()（async with 結束）
+    C->>R: cancel()
     C->>Net: writer.close()
     CLI->>CLI: 比對 pong.server_version 和 __version__
     CLI-->>U: 印出 pong
 ```
 
-**C 的檢查**：整體流程圖裡的「回應有效？」由 `RpcClient.call()` 依序做這四項檢查，任何一項失敗就拋出例外、不再往下：
+**C 的檢查**：整體流程圖裡的「回應有效？」分成兩段。前兩項由讀取 task 檢查，後兩項由 `RpcClient.call()` 檢查：
 
-| 順序 | 檢查 | 失敗時拋出 |
-|---|---|---|
-| 1 | 這一行是合法的 JSON-RPC 回應（JSON 正確、信封形狀正確） | `ProtocolError` |
-| 2 | `response.id` 等於送出的 id | `ProtocolError` |
-| 3 | 回應不是 `JsonRpcError` | `RpcCallError`（附上 agent 回傳的 `ErrorObject`） |
-| 4 | `result` 符合呼叫者提供的 `PongResult` | `ProtocolError` |
+| 順序 | 誰檢查 | 檢查 | 失敗時 |
+|---|---|---|---|
+| 1 | 讀取 task | 這一行是合法的 JSON-RPC 回應或事件 | 所有等待中的呼叫拋出 `ProtocolError`，連線關閉 |
+| 2 | 讀取 task | `response.id` 是某個送出過的 id | 從沒送出過的 id：同上。已經逾時或取消的呼叫的 id：丟掉這一行，連線照常使用 |
+| 3 | `call()` | 回應不是 `JsonRpcError` | `RpcCallError`（附上 agent 回傳的 `ErrorObject`） |
+| 4 | `call()` | `result` 符合呼叫者提供的 `PongResult` | `ProtocolError`，連線照常使用 |
 
 JSON-RPC 的回應裡沒有 `method`，只有 `id`。客戶端靠 `id` 確認「這是我剛才那個請求的回應」，
 但 `result` 該轉成哪個類別，只有呼叫者知道，所以 `call()` 要由呼叫者傳入 `PongResult`。
@@ -212,8 +234,8 @@ JSON-RPC 的回應裡沒有 `method`，只有 `id`。客戶端靠 `id` 確認「
 | ↕ | `.model_dump(mode="json")` → `dict` | 從信封取出 `params` / `result` → `dict` |
 | 外層信封 | `JsonRpcRequest(...)` / `JsonRpcSuccess(...)` | `JsonRpcRequest.model_validate_json(bytes)` / `parse_response(bytes)` |
 | ↕ | `.model_dump_json()` → `str` | 一次完成 JSON 解析和驗證 |
-| 切分（framing） | `.encode() + b"\n"` → `bytes` | `reader.readline()` → `bytes` |
-| 傳輸 | `writer.write()` + `drain()` | TCP |
+| 切分（framing） | `.encode() + b"\n"` → `bytes` | `reader.readline()` → `bytes`（client 端在讀取 task 裡） |
+| 傳輸 | `writer.write()` + `drain()`（agent 端在 `EventForwarder` 的寫出 task 裡） | TCP |
 
 內層用 `model_dump` 轉成 **dict**，不是字串。如果內層先轉成字串，外層 JSON 裡就會出現
 「字串裡包著 JSON」，接收方得解析兩次。
@@ -223,6 +245,7 @@ JSON-RPC 的回應裡沒有 `method`，只有 `id`。客戶端靠 `id` 確認「
 | 元件 | 看得到什麼 | 看不到什麼 |
 |---|---|---|
 | `SocketServer` | 一行一行的 bytes | 信封的內容 |
+| `EventForwarder` | 要寫出的一行行 bytes、這條連線的訂閱 | 信封的內容（回應），事件只經過 `to_wire()` 轉換 |
 | `Dispatcher` | 信封（`id`、`method`、`params`）和錯誤碼 | 各個 method 的業務邏輯 |
-| ping handler | `PingCommand`、`PongResult` | 信封、`id`、連線 |
+| ping handler | `PingCommand`、`PongResult`、這條連線（用不到） | 信封、`id` |
 | `RpcClient` | 信封、`id` 對應、連線 | 指令的意義（由呼叫者提供 `result_model`） |

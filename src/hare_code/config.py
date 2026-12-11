@@ -33,6 +33,7 @@ ENV_VARS = {
     "log_max_bytes": "HARE_LOG_MAX_BYTES",
     "log_backup_count": "HARE_LOG_BACKUP_COUNT",
     "session_dir": "HARE_SESSION_DIR",
+    "session_idle_hours": "HARE_SESSION_IDLE_HOURS",
     # The provider's own variable name, so a key already exported for other tools works.
     "nim_api_key": "NVIDIA_API_KEY",
     "nim_model": "HARE_NIM_MODEL",
@@ -65,6 +66,8 @@ class Config(BaseModel):
     log_backup_count: int = Field(default=5, ge=0)
     # Where `hare chat` records sessions for `hare replay`. None (set to empty): no recording.
     session_dir: Path | None = Path("~/.hare/sessions").expanduser()
+    # hare-core closes a session nobody has used for this long (core/sessions.py). 0: never.
+    session_idle_hours: float = Field(default=24, ge=0, allow_inf_nan=False)
 
     # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
     nim_api_key: SecretStr | None = None

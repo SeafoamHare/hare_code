@@ -2,20 +2,27 @@
 
 import pytest
 
+from hare_code.config import Config
 from hare_code.core.app import build_dispatch_table, format_uptime
+from hare_code.core.dispatch import DispatchTable
+from hare_code.core.sessions import SessionRegistry
 from hare_code.protocol.commands import METHODS
+
+
+def table() -> DispatchTable:
+    return build_dispatch_table(SessionRegistry(Config(session_dir=None, log_dir=None)))
 
 
 def test_every_served_method_is_in_the_registry() -> None:
     # WIRE_PROTOCOL.md is generated from METHODS; a method served but not listed there
     # would be missing from the documented contract.
-    assert build_dispatch_table().methods() == METHODS.keys()
+    assert table().methods() == METHODS.keys()
 
 
 def test_served_params_model_matches_the_registry() -> None:
-    table = build_dispatch_table()
+    served = table()
     for method, (params_model, _) in METHODS.items():
-        route = table.lookup(method)
+        route = served.lookup(method)
         assert route is not None
         assert route.params_model is params_model
 

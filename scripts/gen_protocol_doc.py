@@ -4,7 +4,7 @@
     uv run python scripts/gen_protocol_doc.py --check   # exit 1 if the file is stale
 
 The models in hare_code.protocol are the source of truth; the document is a rendering of
-them. `--check` runs in `make verify-s0`, so changing a model without regenerating fails.
+them. `--check` runs in `make verify`, so changing a model without regenerating fails.
 """
 
 import argparse
@@ -18,7 +18,8 @@ from typing import Any
 from pydantic import BaseModel
 
 from hare_code.protocol import envelope
-from hare_code.protocol.commands import METHODS
+from hare_code.protocol.commands import METHODS, PLANNED_METHODS
+from hare_code.protocol.common import SessionSummary, TokenUsage
 from hare_code.protocol.envelope import (
     ErrorObject,
     JsonRpcError,
@@ -26,7 +27,14 @@ from hare_code.protocol.envelope import (
     JsonRpcRequest,
     JsonRpcSuccess,
 )
-from hare_code.protocol.events import Event, event_adapter
+from hare_code.protocol.events import (
+    EVENT_METHOD,
+    Event,
+    EventNotification,
+    EventParams,
+    ToolCall,
+    event_adapter,
+)
 from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +49,9 @@ ERROR_CODES = [
     ("METHOD_NOT_FOUND", "`method` 沒有註冊；`data.method` 是收到的名稱"),
     ("INVALID_PARAMS", "`params` 不符合該方法的 params 模型；`data` 列出出錯的欄位"),
     ("INTERNAL_ERROR", "handler 內部失敗；細節只寫進 agent 的 log"),
+    ("SESSION_NOT_FOUND", "`session_id` 不存在或已經關閉"),
+    ("TURN_IN_PROGRESS", "這個 session 已經有 turn 在執行"),
+    ("LLM_UNAVAILABLE", "選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY`"),
 ]
 
 
@@ -79,7 +90,7 @@ def main() -> int:
 def render() -> str:
     out: list[str] = [
         "<!-- 由 scripts/gen_protocol_doc.py 從 hare_code.protocol 的模型產生。",
-        "     不要手動編輯：改模型後執行 `make docs`。`make verify-s0` 會檢查這份文件是否過期。 -->",
+        "     不要手動編輯：改模型後執行 `make docs`。`make verify` 會檢查這份文件是否過期。 -->",
         "",
         "# Wire Protocol",
         "",
@@ -91,7 +102,10 @@ def render() -> str:
         f"- TCP，預設 `{DEFAULT_HOST}:{DEFAULT_PORT}`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。",
         "- 一則訊息 = 一行單行 JSON，以 `\\n` 結尾；空白行忽略；"
         f"單行上限 {_size(MAX_LINE_BYTES)}（含換行，`MAX_LINE_BYTES`），超過就斷線。",
+        "- 連線的第一行必須是 JSON 物件（以 `{` 開頭），否則 agent 回一個錯誤就斷線，"
+        "後面的內容都不執行。這是為了擋下網頁透過瀏覽器送來的 HTTP 請求。",
         "- 同一條連線上的請求依序處理，回應順序與請求相同。",
+        "- agent 隨時可能在回應之間送出事件（見「事件」），client 要依每一行的形狀分辨兩者。",
         "- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)。",
         "",
         "## 信封（JSON-RPC 2.0）",
@@ -122,16 +136,37 @@ def render() -> str:
         "`params` 放在請求信封的 `params`，`result` 放在成功回應的 `result`。",
         "",
     ]
-    for method, (params_model, result_model) in sorted(METHODS.items()):
-        out += [f"### `{method}`", ""]
-        out += _model_section(params_model, level=4, label="params")
-        out += _model_section(result_model, level=4, label="result")
+    out += _method_sections(METHODS)
+
+    if PLANNED_METHODS:
+        out += [
+            "## 預留方法（尚未提供）",
+            "",
+            "格式已經固定，但 agent 還沒有提供：呼叫會得到 `METHOD_NOT_FOUND`。",
+            "",
+        ]
+        out += _method_sections(PLANNED_METHODS)
 
     out += [
-        "## 事件（S2 預留，目前不會送出）",
+        "## 事件",
         "",
-        "agent 主動推給 client 的訊息，以 `type` 欄位區分（discriminated union）。",
-        "S2 實作串流時才會開始送出；這裡先固定格式。",
+        "agent 主動推給 client 的訊息。每個事件是一則 JSON-RPC notification："
+        f'`method` 固定為 `"{EVENT_METHOD}"`，沒有 `id`，client 不回應。',
+        "",
+        "client 讀到的每一行，有 `id` 的是回應，`method` 為 "
+        f'`"{EVENT_METHOD}"` 而沒有 `id` 的是事件（`parse_server_line`）。',
+        "",
+    ]
+    # Their schemas would each repeat the whole Event union, which is listed once below.
+    out += _model_section(EventNotification, level=3, required_extra={"method"}, with_schema=False)
+    out += _model_section(EventParams, level=3, with_schema=False)
+    out += [
+        "`params.event` 以 `type` 欄位區分（discriminated union），來自兩種事件流：",
+        "",
+        "- session 的事件流（`session.subscribe`）：`turn.*`、`llm.*`、`tool.*`，"
+        "一對一對應 agent 內部的事件。",
+        "- daemon 的概覽事件流（`core.subscribe`）：`session.created`、`session.updated`、"
+        "`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。",
         "",
     ]
     for event_model in _event_models():
@@ -140,7 +175,25 @@ def render() -> str:
         out += _model_section(event_model, level=4, label="event", required_extra={"type"})
     out += ["### `Event` 聯合的 JSON Schema", "", *_json_block(event_adapter.json_schema())]
 
+    out += [
+        "## 共用型別",
+        "",
+        "上面的欄位表引用到的巢狀型別。它們的 JSON Schema 已經包含在引用它們的段落裡。",
+        "",
+    ]
+    for shared in (SessionSummary, TokenUsage, ToolCall):
+        out += _model_section(shared, level=3, with_schema=False)
+
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _method_sections(registry: dict[str, tuple[type[BaseModel], type[BaseModel]]]) -> list[str]:
+    out: list[str] = []
+    for method, (params_model, result_model) in sorted(registry.items()):
+        out += [f"### `{method}`", ""]
+        out += _model_section(params_model, level=4, label="params")
+        out += _model_section(result_model, level=4, label="result")
+    return out
 
 
 def _size(n: int) -> str:
@@ -163,6 +216,7 @@ def _model_section(
     level: int,
     label: str | None = None,
     required_extra: set[str] | None = None,
+    with_schema: bool = True,
 ) -> list[str]:
     schema = model.model_json_schema()
     heading = f"{label}: `{model.__name__}`" if label else f"`{model.__name__}`"
@@ -170,7 +224,8 @@ def _model_section(
     if description := schema.get("description"):
         out += [description, ""]
     out += _field_table(schema, required_extra or set(), schema.get("$defs", {}))
-    out += _json_block(schema)
+    if with_schema:
+        out += _json_block(schema)
     return out
 
 
@@ -184,7 +239,7 @@ def _field_table(schema: Schema, required_extra: set[str], defs: dict[str, Schem
         default = f"`{json.dumps(prop['default'])}`" if "default" in prop else ""
         rows.append(
             f"| `{name}` | {_type_of(prop, defs)} | {'是' if name in required else '否'} "
-            f"| {default} | {_constraints(prop)} |"
+            f"| {default} | {_constraints(prop, defs)} |"
         )
     return [*rows, ""]
 
@@ -192,11 +247,14 @@ def _field_table(schema: Schema, required_extra: set[str], defs: dict[str, Schem
 def _type_of(prop: Schema, defs: dict[str, Schema]) -> str:
     if "const" in prop:
         return f"`{json.dumps(prop['const'])}`"
+    if "enum" in prop:
+        return " \\| ".join(f"`{json.dumps(v)}`" for v in prop["enum"])
     if "$ref" in prop:
         name = str(prop["$ref"]).rsplit("/", 1)[-1]
         target = defs.get(name, {})
-        # Models get their own section and are linked by name; aliases are inlined.
-        return f"`{name}`" if "properties" in target else _type_of(target, defs)
+        # Models and unions get their own section and are named; aliases are inlined.
+        named = "properties" in target or "oneOf" in target
+        return f"`{name}`" if named else _type_of(target, defs)
     if "anyOf" in prop:
         return " \\| ".join(_type_of(p, defs) for p in prop["anyOf"])
     kind = prop.get("type")
@@ -204,10 +262,12 @@ def _type_of(prop: Schema, defs: dict[str, Schema]) -> str:
         return f"array[{_type_of(prop['items'], defs)}]" if "items" in prop else "array"
     if kind == "object" and isinstance(prop.get("additionalProperties"), dict):
         return f"object[string → {_type_of(prop['additionalProperties'], defs)}]"
+    if kind and "format" in prop:
+        return f"`{kind}`（{prop['format']}）"
     return f"`{kind}`" if kind else "任意 JSON"
 
 
-def _constraints(prop: Schema) -> str:
+def _constraints(prop: Schema, defs: dict[str, Schema]) -> str:
     symbols = {
         "minimum": "≥",
         "maximum": "≤",
@@ -216,7 +276,13 @@ def _constraints(prop: Schema) -> str:
         "minLength": "長度 ≥",
         "maxLength": "長度 ≤",
     }
-    return ", ".join(f"{sym} {prop[key]}" for key, sym in symbols.items() if key in prop)
+    if "$ref" in prop:  # an alias such as SessionId keeps its limits in $defs
+        prop = defs.get(str(prop["$ref"]).rsplit("/", 1)[-1], {})
+    # `X | None` puts the limits on the X member of anyOf.
+    parts = [prop, *prop.get("anyOf", [])]
+    return ", ".join(
+        f"{sym} {part[key]}" for part in parts for key, sym in symbols.items() if key in part
+    )
 
 
 def _json_block(schema: Schema) -> list[str]:

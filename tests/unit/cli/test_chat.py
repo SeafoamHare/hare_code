@@ -1,15 +1,22 @@
-"""`hare chat --local` in-process: flag errors, piped input, recording, Ctrl+C."""
+"""`hare chat --local` in-process: flag errors, piped input, recording, Ctrl+C.
 
+Chatting through hare-core is in tests/integration/test_chat_remote.py.
+"""
+
+import asyncio
 import builtins
 import io
-import logging
 import re
-from collections.abc import Iterator
+import signal
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from hare_code.agent.loop import run_turn as real_run_turn
+from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.llm import LLMReply
+from hare_code.agent.messages import Message
+from hare_code.agent.tools import ToolSpec
 from hare_code.cli.commands import chat
 from hare_code.cli.main import main
 
@@ -23,25 +30,6 @@ EXPECTED = (
     "(fake LLM) README.md: 3 lines\n"
     "\n"
 )
-
-
-@pytest.fixture
-def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """cwd is a workspace with a README; logs and sessions go under it, never to ~/.hare.
-
-    chat configures the root logger, so its handlers and level are restored afterwards.
-    """
-    (clean_env / "README.md").write_text("a\nb\nc\n")
-    monkeypatch.setenv("HARE_LOG_DIR", str(clean_env / "logs"))
-    monkeypatch.setenv("HARE_SESSION_DIR", str(clean_env / "sessions"))
-    root = logging.getLogger()
-    handlers, level = root.handlers[:], root.level
-    yield clean_env
-    for handler in root.handlers:
-        if handler not in handlers:
-            handler.close()
-    root.handlers[:] = handlers
-    root.setLevel(level)
 
 
 def pipe(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
@@ -59,7 +47,10 @@ def untimed(text: str) -> str:
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        (["chat"], "use `hare chat --local`"),
+        # Refused before connecting: hare-core picks where its session files go.
+        (["chat", "--record", "x.jsonl"], "--record FILE needs --local"),
+        (["chat", "--port", "0"], "the port the agent listens on, not 0"),
+        (["chat", "--max-steps", "0"], "--max-steps 0: must be at least 1"),
         (["chat", "--local", "--max-steps", "0"], "--max-steps 0: must be at least 1"),
         (
             ["chat", "--local", "--workspace", "missing"],
@@ -157,17 +148,29 @@ def test_ctrl_c_at_the_prompt_exits_130(home: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_ctrl_c_during_a_turn_only_stops_that_turn(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    class CtrlCOnFirstCall:
+        """Presses Ctrl+C (a real SIGINT) while the first turn waits for its reply."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(
+            self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+        ) -> LLMReply:
+            self.calls += 1
+            if self.calls == 1:
+                signal.raise_signal(signal.SIGINT)
+                await asyncio.Event().wait()
+            return await EchoLLM().complete(system=system, messages=messages, tools=tools)
+
     pipe(monkeypatch, "first\nsecond\n")
-    texts: list[str] = []
+    monkeypatch.setattr(chat, "_make_llm", lambda *_: (CtrlCOnFirstCall(), "fake LLM"))
 
-    async def run_turn(history: list[object], text: str, **kwargs: object) -> object:
-        texts.append(text)
-        if text == "first":
-            raise KeyboardInterrupt  # what asyncio.run raises after Ctrl+C cancels the turn
-        return await real_run_turn(history, text, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(chat, "run_turn", run_turn)
     assert main(["chat", "--local", "--no-record"]) == 0
-    assert texts == ["first", "second"]
+    # The first turn showed its cancel, and the second went on from a valid history: the
+    # cancelled turn's text is still in it, joined with the new one (EchoLLM echoes both).
+    assert capsys.readouterr().out == (
+        "> first\n! cancelled\n\n> second\n(fake LLM) You said: firstsecond\n\n"
+    )

@@ -26,6 +26,12 @@ METHOD_NOT_FOUND: Final = -32601
 INVALID_PARAMS: Final = -32602
 INTERNAL_ERROR: Final = -32603
 
+# hare-core's own errors. ADR 0001 keeps them out of -32768..-32000, which belongs to the
+# JSON-RPC spec, so they start at 1001. docs/design/s2-protocol.md says when each is sent.
+SESSION_NOT_FOUND: Final = 1001
+TURN_IN_PROGRESS: Final = 1002
+LLM_UNAVAILABLE: Final = 1003
+
 
 class _Message(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

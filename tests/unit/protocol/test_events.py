@@ -1,48 +1,319 @@
-"""Server-pushed events and the `Event` discriminated union."""
+"""Server-pushed events: the `Event` union, its notification wrapper, and line classification."""
+
+import json
+import typing
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
 
-from hare_code.protocol.events import CoreStartedEvent, parse_event
+from hare_code.agent import llm as agent_llm
+from hare_code.protocol.common import SessionSummary
+from hare_code.protocol.envelope import SESSION_NOT_FOUND, JsonRpcError, JsonRpcSuccess, make_error
+from hare_code.protocol.events import (
+    EVENT_METHOD,
+    PREVIEW_MAX_CHARS,
+    Event,
+    EventNotification,
+    EventParams,
+    LLMRepliedEvent,
+    LLMRequestedEvent,
+    SessionClosedEvent,
+    SessionCreatedEvent,
+    SessionUpdatedEvent,
+    StopReason,
+    TokenUsage,
+    ToolCall,
+    ToolFinishedEvent,
+    ToolStartedEvent,
+    TurnCancelledEvent,
+    TurnFailedEvent,
+    TurnFinishedEvent,
+    TurnStartedEvent,
+    event_adapter,
+    parse_event,
+    parse_server_line,
+)
+
+TAIPEI = timezone(timedelta(hours=8))
+AT = datetime(2026, 12, 9, 14, 3, 12, 500_000, tzinfo=TAIPEI)
+USAGE = TokenUsage(input_tokens=296, output_tokens=48, reasoning_tokens=27)
+CALL = ToolCall(id="t1", name="read_file", input={"path": "README.md"})
 
 
-def test_core_started_wire_format() -> None:
-    event = CoreStartedEvent(server_version="0.0.1", host="127.0.0.1", port=7437)
-    assert event.model_dump(mode="json") == {
-        "type": "core.started",
-        "server_version": "0.0.1",
-        "host": "127.0.0.1",
-        "port": 7437,
+def _finished(**overrides: object) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "type": "tool.finished",
+        "turn": 1,
+        "tool_use_id": "t1",
+        "name": "read_file",
+        "is_error": False,
+        "preview": "120 lines",
+        "content_chars": 9,
+        "truncated": False,
+        "duration_ms": 1,
+    }
+    return fields | overrides
+
+
+# ---- one example of every event, in the order a turn emits them ----
+
+EXAMPLES: list[Event] = [
+    TurnStartedEvent(turn=1, text="How long is README.md?"),
+    LLMRequestedEvent(turn=1, step=1),
+    LLMRepliedEvent(
+        turn=1, step=1, stop_reason="tool_use", text="Reading it", tool_uses=(CALL,), usage=USAGE
+    ),
+    ToolStartedEvent(turn=1, call=CALL),
+    ToolFinishedEvent.model_validate(_finished()),
+    LLMRequestedEvent(turn=1, step=2),
+    LLMRepliedEvent(turn=1, step=2, stop_reason="end_turn", text="120 lines", usage=None),
+    TurnFinishedEvent(turn=1, steps=2, usage=USAGE),
+    TurnFailedEvent(turn=2, error="no final answer after 8 LLM calls", usage=None),
+    TurnCancelledEvent(turn=3, usage=USAGE),
+]
+
+
+# ---- one example of every daemon event (core.subscribe) ----
+
+SUMMARY = SessionSummary(
+    session_id="s-1",
+    workspace="/work",
+    llm_name="fake LLM",
+    state="idle",
+    turns=0,
+    last_outcome=None,
+    usage=None,
+)
+
+DAEMON_EXAMPLES: list[Event] = [
+    SessionCreatedEvent(summary=SUMMARY),
+    SessionUpdatedEvent(summary=SUMMARY.model_copy(update={"state": "running", "turns": 1})),
+    SessionClosedEvent(),
+]
+
+
+def test_every_event_type_has_an_example() -> None:
+    union = typing.get_args(typing.get_args(Event.__value__)[0])
+    assert {type(e) for e in EXAMPLES + DAEMON_EXAMPLES} == set(union)
+
+
+def test_daemon_event_types() -> None:
+    assert [e.type for e in DAEMON_EXAMPLES] == [
+        "session.created",
+        "session.updated",
+        "session.closed",
+    ]
+
+
+def test_session_closed_carries_nothing_but_its_type() -> None:
+    assert SessionClosedEvent().model_dump(mode="json") == {"type": "session.closed"}
+
+
+@pytest.mark.parametrize("event", EXAMPLES + DAEMON_EXAMPLES, ids=lambda e: e.type)
+def test_event_round_trip(event: Event) -> None:
+    assert parse_event(event.model_dump_json()) == event
+
+
+def test_event_types_match_the_agent_events() -> None:
+    # Core translates agent events one to one; a renamed type on either side breaks that.
+    assert {e.type for e in EXAMPLES} == {
+        "turn.started",
+        "llm.requested",
+        "llm.replied",
+        "tool.started",
+        "tool.finished",
+        "turn.finished",
+        "turn.failed",
+        "turn.cancelled",
     }
 
 
-def test_parse_event_round_trip() -> None:
-    sent = CoreStartedEvent(server_version="0.0.1", host="127.0.0.1", port=7437)
-    assert parse_event(sent.model_dump_json()) == sent
+def test_llm_replied_wire_format() -> None:
+    assert EXAMPLES[2].model_dump(mode="json") == {
+        "type": "llm.replied",
+        "turn": 1,
+        "truncated": False,
+        "step": 1,
+        "stop_reason": "tool_use",
+        "text": "Reading it",
+        "tool_uses": [{"id": "t1", "name": "read_file", "input": {"path": "README.md"}}],
+        "usage": {
+            "input_tokens": 296,
+            "output_tokens": 48,
+            "cache_read_tokens": None,
+            "cache_write_tokens": None,
+            "reasoning_tokens": 27,
+        },
+    }
+
+
+# ---- the copies of agent types must not drift ----
+
+
+def test_token_usage_has_the_agent_usage_fields() -> None:
+    assert TokenUsage.model_fields.keys() == agent_llm.Usage.model_fields.keys()
+
+
+def test_stop_reason_has_the_agent_values() -> None:
+    assert typing.get_args(StopReason.__value__) == typing.get_args(agent_llm.StopReason.__value__)
+
+
+# ---- tool.finished carries a preview, never the whole result ----
+
+
+def test_tool_finished_accepts_a_truncated_preview() -> None:
+    preview = "x" * PREVIEW_MAX_CHARS
+    event = ToolFinishedEvent.model_validate(
+        _finished(preview=preview, content_chars=1_000_000, truncated=True)
+    )
+    assert event.truncated
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"preview": "x" * (PREVIEW_MAX_CHARS + 1)}, id="preview-too-long"),
+        pytest.param({"content_chars": 3}, id="preview-longer-than-content"),
+        pytest.param({"content_chars": 50}, id="shorter-but-not-marked-truncated"),
+        pytest.param({"truncated": True}, id="marked-truncated-but-whole"),
+        pytest.param({"duration_ms": -1}, id="negative-duration"),
+    ],
+)
+def test_tool_finished_rejects_inconsistent_preview(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ToolFinishedEvent.model_validate(_finished(**overrides))
+
+
+# ---- parse_event rejects ----
 
 
 @pytest.mark.parametrize(
     "raw",
     [
-        pytest.param('{"server_version": "0.0.1", "host": "h", "port": 1}', id="missing-type"),
+        pytest.param('{"turn": 1, "text": "hi"}', id="missing-type"),
+        pytest.param('{"type": "core.started", "turn": 1}', id="removed-type"),
+        pytest.param('{"type": "turn.started", "turn": 0, "text": "hi"}', id="turn-zero"),
+        pytest.param('{"type": "turn.started", "turn": "1", "text": "hi"}', id="string-turn"),
+        pytest.param('{"type": "turn.started", "turn": 1, "text": "hi", "x": 0}', id="extra-field"),
+        pytest.param('{"type": "llm.requested", "turn": 1, "step": 0}', id="step-zero"),
         pytest.param(
-            '{"type": "core.stopped", "server_version": "0.0.1", "host": "h", "port": 1}',
-            id="unknown-type",
+            '{"type": "llm.replied", "turn": 1, "step": 1, "stop_reason": "stop", "text": ""}',
+            id="unknown-stop-reason",
         ),
         pytest.param(
-            '{"type": "core.started", "server_version": "0.0.1", "host": "h", "port": 65536}',
-            id="port-out-of-range",
-        ),
-        pytest.param(
-            '{"type": "core.started", "server_version": "0.0.1", "host": "h", "port": "1"}',
-            id="string-port",
-        ),
-        pytest.param(
-            '{"type": "core.started", "server_version": "0.0.1", "host": "h", "port": 1, "x": 0}',
-            id="unknown-field",
+            '{"type": "tool.started", "turn": 1, "call": {"id": "", "name": "x", "input": {}}}',
+            id="empty-call-id",
         ),
     ],
 )
 def test_parse_event_rejects_invalid(raw: str) -> None:
     with pytest.raises(ValidationError):
         parse_event(raw)
+
+
+# ---- the notification that carries an event ----
+
+
+def _notification(event: Event, seq: int = 7) -> EventNotification:
+    return EventNotification(
+        jsonrpc="2.0", params=EventParams(session_id="s-1", seq=seq, at=AT, event=event)
+    )
+
+
+def test_event_notification_wire_format() -> None:
+    line = _notification(EXAMPLES[3]).model_dump_json()
+    assert json.loads(line) == {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "session_id": "s-1",
+            "seq": 7,
+            "at": "2026-12-09T14:03:12.500000+08:00",
+            "event": {
+                "type": "tool.started",
+                "turn": 1,
+                "truncated": False,
+                "call": {"id": "t1", "name": "read_file", "input": {"path": "README.md"}},
+            },
+        },
+    }
+    assert EVENT_METHOD == "event"
+
+
+def test_event_notification_has_no_id() -> None:
+    # Without an id it is a notification: the client must not answer it.
+    assert "id" not in json.loads(_notification(EXAMPLES[0]).model_dump_json())
+
+
+@pytest.mark.parametrize(
+    ("params", "why"),
+    [
+        ({"seq": 0}, "seq-zero"),
+        ({"session_id": ""}, "empty-session-id"),
+        ({"at": "2026-12-09T14:03:12"}, "naive-datetime"),
+    ],
+)
+def test_event_params_rejects_invalid(params: dict[str, object], why: str) -> None:
+    good = json.loads(_notification(EXAMPLES[0]).model_dump_json())
+    good["params"] |= params
+    with pytest.raises(ValidationError):
+        parse_server_line(json.dumps(good))
+
+
+@pytest.mark.parametrize("event", DAEMON_EXAMPLES[:2], ids=lambda e: e.type)
+def test_event_params_session_id_matches_the_summary(event: Event) -> None:
+    assert _notification(event).params.session_id == "s-1"
+    with pytest.raises(ValidationError, match="summary"):
+        EventParams(session_id="s-2", seq=1, at=AT, event=event)
+
+
+def test_session_closed_names_its_session_in_params() -> None:
+    assert _notification(SessionClosedEvent()).params.session_id == "s-1"
+
+
+# ---- parse_server_line: what the client does with every line it reads ----
+
+
+def test_parse_server_line_returns_an_event() -> None:
+    sent = _notification(EXAMPLES[4])
+    got = parse_server_line(sent.model_dump_json())
+    assert isinstance(got, EventNotification)
+    assert got == sent
+    assert got.params.at.utcoffset() == timedelta(hours=8)
+
+
+def test_parse_server_line_returns_a_success() -> None:
+    got = parse_server_line('{"jsonrpc": "2.0", "id": 3, "result": {"turn": 1}}')
+    assert isinstance(got, JsonRpcSuccess)
+    assert got.id == 3
+
+
+def test_parse_server_line_returns_an_error() -> None:
+    line = make_error(5, SESSION_NOT_FOUND, "Session not found").model_dump_json()
+    assert isinstance(parse_server_line(line), JsonRpcError)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param('{"jsonrpc": "2.0", "method": "core.ping"}', id="other-notification"),
+        pytest.param('{"jsonrpc": "2.0", "id": 1, "method": "event", "params": {}}', id="request"),
+        pytest.param("not json", id="not-json"),
+    ],
+)
+def test_parse_server_line_rejects_what_a_server_never_sends(raw: str) -> None:
+    with pytest.raises(ValidationError):
+        parse_server_line(raw)
+
+
+def test_event_union_schema_is_discriminated() -> None:
+    assert event_adapter.json_schema()["discriminator"]["propertyName"] == "type"
+
+
+def test_datetime_in_utc_is_also_aware() -> None:
+    sent = EventNotification(
+        jsonrpc="2.0",
+        params=EventParams(session_id="s-1", seq=1, at=datetime.now(UTC), event=EXAMPLES[0]),
+    )
+    assert parse_server_line(sent.model_dump_json()) == sent

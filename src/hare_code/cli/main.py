@@ -26,6 +26,34 @@ def _connection_options(config: Config) -> argparse.ArgumentParser:
     return options
 
 
+def _session_options(config: Config) -> argparse.ArgumentParser:
+    """Options for the sessions a command starts: hare chat's, and hare tui's."""
+    options = argparse.ArgumentParser(add_help=False)
+    options.add_argument(
+        "--llm",
+        choices=("echo", "nim"),
+        default="echo",
+        help="echo: a fake LLM, no network; nim: a real model on NVIDIA NIM, needs "
+        "NVIDIA_API_KEY (default: %(default)s)",
+    )
+    options.add_argument(
+        "--model",
+        help=f"the NIM model for --llm nim (default: {config.nim_model}, or HARE_NIM_MODEL)",
+    )
+    options.add_argument(
+        "--workspace",
+        type=Path,
+        help="directory the tools may read (default: the current directory)",
+    )
+    options.add_argument(
+        "--max-steps",
+        type=int,
+        default=DEFAULT_MAX_STEPS,
+        help="LLM calls allowed per turn (default: %(default)s)",
+    )
+    return options
+
+
 def build_parser(config: Config) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hare",
@@ -45,44 +73,40 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
 
     chat_parser = commands.add_parser(
         "chat",
-        help="talk to the agent (for now only --local)",
-        description="Talk to the agent. Ctrl+D quits, Ctrl+C stops the current turn.",
+        parents=[_connection_options(config), _session_options(config)],
+        help="talk to the agent",
+        description="Talk to the agent in hare-core (or, with --local, in this process). "
+        "Ctrl+D quits, Ctrl+C stops the current turn.",
     )
     chat_parser.add_argument(
         "--local",
         action="store_true",
-        help="run the agent loop in this process, without hare-core",
-    )
-    chat_parser.add_argument(
-        "--llm",
-        choices=("echo", "nim"),
-        default="echo",
-        help="echo: a fake LLM, no network; nim: a real model on NVIDIA NIM, needs "
-        "NVIDIA_API_KEY (default: %(default)s)",
-    )
-    chat_parser.add_argument(
-        "--model",
-        help=f"the NIM model for --llm nim (default: {config.nim_model}, or HARE_NIM_MODEL)",
-    )
-    chat_parser.add_argument(
-        "--workspace",
-        type=Path,
-        help="directory the tools may read (default: the current directory)",
-    )
-    chat_parser.add_argument(
-        "--max-steps",
-        type=int,
-        default=DEFAULT_MAX_STEPS,
-        help="LLM calls allowed per turn (default: %(default)s)",
+        help="run the agent loop in this process, without hare-core; "
+        "--host, --port and --timeout are then unused",
     )
     recording = chat_parser.add_mutually_exclusive_group()
     recording.add_argument(
         "--record",
         type=Path,
         metavar="FILE",
-        help="record the session to FILE (default: a new file in HARE_SESSION_DIR)",
+        help="--local only: record the session to FILE (default: a new file in "
+        "HARE_SESSION_DIR; through hare-core, hare-core's HARE_SESSION_DIR)",
     )
     recording.add_argument("--no-record", action="store_true", help="do not record the session")
+
+    tui_parser = commands.add_parser(
+        "tui",
+        parents=[_connection_options(config), _session_options(config)],
+        help="watch every session in hare-core and chat in any of them",
+        description="A terminal UI on hare-core: every session, the chosen one's turns, "
+        "and a prompt. The session flags apply to the sessions it starts. Ctrl+N new "
+        "session, Esc stop the turn, Ctrl+W close the session, Ctrl+Q quit.",
+    )
+    tui_parser.add_argument(
+        "--no-record",
+        action="store_true",
+        help="ask hare-core not to record the sessions this starts",
+    )
 
     replay_parser = commands.add_parser(
         "replay",
@@ -143,7 +167,23 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             return ping.run(args)
         case "chat":
+            if not args.local:
+                try:
+                    _apply_connection_flags(config, args)
+                except ConfigError as exc:
+                    print(f"hare: invalid config: {exc}", file=sys.stderr)
+                    return 2
             return chat.run(args, config)
+        case "tui":
+            try:
+                _apply_connection_flags(config, args)
+            except ConfigError as exc:
+                print(f"hare: invalid config: {exc}", file=sys.stderr)
+                return 2
+            # Imported here: Textual takes longer to import than every other command runs.
+            from hare_code.cli.commands import tui
+
+            return tui.run(args, config)
         case "replay":
             return replay.run(args, config)
         case _:

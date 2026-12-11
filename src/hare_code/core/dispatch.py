@@ -15,16 +15,20 @@ purpose: a ValidationError raised *inside* a handler is a bug in the agent
 A well-formed message without `id` is a notification: layers 3 to 5 run as usual, but
 JSON-RPC 2.0 forbids any reply, so nothing comes back, not even an error; failures are
 logged. A message without `id` that is otherwise invalid still gets INVALID_REQUEST.
+
+Every handler also gets the Connection the line came in on, so that a subscribe can
+send that connection events; the others ignore it.
 """
 
 import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from hare_code.agent.events import Record
 from hare_code.protocol.envelope import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -38,10 +42,35 @@ from hare_code.protocol.envelope import (
     RequestId,
     make_error,
 )
+from hare_code.protocol.events import EventParams
 
 log = logging.getLogger(__name__)
 
-type Handler[P: BaseModel, R: BaseModel] = Callable[[P], Awaitable[R]]
+
+class Connection(Protocol):
+    """What a handler may do with the connection a message came in on.
+
+    core.forwarder.EventForwarder is the real one: the server makes one per connection.
+    """
+
+    def follow(self, session_id: str) -> Callable[[Record], None]:
+        """An EventBus handler that sends that session's records to this connection."""
+        ...
+
+    def send_event(self, params: EventParams) -> None:
+        """Send one event that is already in its wire form (the overview's)."""
+        ...
+
+    def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
+        """Keep a subscription until the connection ends (a key again replaces it)."""
+        ...
+
+    def drop_subscription(self, key: str) -> bool:
+        """End one subscription now; False when there was none."""
+        ...
+
+
+type Handler[P: BaseModel, R: BaseModel] = Callable[[P, Connection], Awaitable[R]]
 
 
 class RpcError(Exception):
@@ -84,12 +113,12 @@ class Dispatcher:
     def __init__(self, table: DispatchTable) -> None:
         self._table = table
 
-    async def handle_line(self, line: bytes) -> bytes | None:
+    async def handle_line(self, line: bytes, connection: Connection) -> bytes | None:
         """The response line to send back, or None when nothing may be sent (a notification)."""
-        response = await self.handle(line)
+        response = await self.handle(line, connection)
         return None if response is None else response.model_dump_json().encode()
 
-    async def handle(self, line: bytes) -> JsonRpcResponse | None:
+    async def handle(self, line: bytes, connection: Connection) -> JsonRpcResponse | None:
         # Layers 1 and 2: pydantic parses and validates in one call; the error type splits them.
         try:
             request = JsonRpcRequest.model_validate_json(line)
@@ -101,19 +130,19 @@ class Dispatcher:
                 return make_error(
                     _salvage_id(line), INVALID_REQUEST, "Invalid Request", _details(exc)
                 )
-            await self._notify(notification)
+            await self._notify(notification, connection)
             return None
 
         try:
-            result = await self._call(request.method, request.params)
+            result = await self._call(request.method, request.params, connection)
         except RpcError as exc:
             return make_error(request.id, exc.code, exc.message, exc.data)
         return JsonRpcSuccess(jsonrpc="2.0", id=request.id, result=result)
 
-    async def _notify(self, notification: JsonRpcNotification) -> None:
+    async def _notify(self, notification: JsonRpcNotification, connection: Connection) -> None:
         """Run a notification. JSON-RPC 2.0 forbids any reply, so a failure only reaches the log."""
         try:
-            await self._call(notification.method, notification.params)
+            await self._call(notification.method, notification.params, connection)
         except RpcError as exc:
             log.warning(
                 "notification %s failed: %s",
@@ -123,7 +152,10 @@ class Dispatcher:
             )
 
     async def _call(
-        self, method: str, raw_params: dict[str, JsonValue] | list[JsonValue]
+        self,
+        method: str,
+        raw_params: dict[str, JsonValue] | list[JsonValue],
+        connection: Connection,
     ) -> JsonValue:
         """Layers 3 to 5, shared by requests and notifications.
 
@@ -144,7 +176,7 @@ class Dispatcher:
         # Layer 5: running the handler and turning its result into JSON. Serializing can
         # fail too (e.g. non-UTF-8 bytes); that is the agent's bug just like a crash.
         try:
-            result = await route.handler(params)
+            result = await route.handler(params, connection)
             dumped: JsonValue = result.model_dump(mode="json")
             return dumped
         except RpcError:

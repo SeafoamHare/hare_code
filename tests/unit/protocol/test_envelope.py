@@ -5,6 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from hare_code.protocol import envelope
 from hare_code.protocol.envelope import (
     PARSE_ERROR,
     JsonRpcError,
@@ -112,3 +113,13 @@ def test_messages_are_immutable() -> None:
     req = JsonRpcRequest(jsonrpc="2.0", id=1, method="x")
     with pytest.raises(ValidationError):
         req.method = "y"
+
+
+# ---- hare-core's own error codes ----
+
+
+def test_hare_error_codes_stay_out_of_the_reserved_range_and_are_distinct() -> None:
+    # ADR 0001: -32768..-32000 belongs to the JSON-RPC spec; our own errors live outside it.
+    codes = [envelope.SESSION_NOT_FOUND, envelope.TURN_IN_PROGRESS, envelope.LLM_UNAVAILABLE]
+    assert not any(-32768 <= code <= -32000 for code in codes)
+    assert len(set(codes)) == len(codes)

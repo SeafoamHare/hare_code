@@ -4,11 +4,15 @@ import asyncio
 import contextlib
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from hare_code.agent.events import Record, TurnStarted
+from hare_code.core.dispatch import Connection, Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
+from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.protocol.envelope import PARSE_ERROR
 from hare_code.protocol.transport import MAX_LINE_BYTES
 
@@ -87,6 +91,74 @@ async def test_line_at_the_limit_is_answered(agent_server: SocketServer) -> None
     assert "result" in reply
 
 
+@pytest.mark.parametrize(
+    "opening",
+    [
+        pytest.param(
+            b"POST / HTTP/1.1\r\nHost: 127.0.0.1:7437\r\nContent-Type: text/plain\r\n\r\n",
+            id="http-post",
+        ),
+        pytest.param(b"\x16\x03\x01\x02\x00\x01\n", id="tls"),
+        pytest.param(b"hello\n", id="text"),
+    ],
+)
+async def test_a_connection_that_does_not_open_with_an_object_runs_nothing(
+    opening: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Any web page can make the browser POST a text body to a local port without asking.
+    The HTTP headers are only bad lines, so a request in the body would run after them."""
+    caplog.set_level(logging.WARNING, logger="hare_code.core.server")
+    calls: list[PingCommand] = []
+
+    async def ping(params: PingCommand, _: Connection) -> PongResult:
+        calls.append(params)
+        return PongResult(server_version="x", uptime_ms=0)
+
+    table = DispatchTable()
+    table.register("core.ping", PingCommand, ping)
+    server = SocketServer(Dispatcher(table), port=0)
+    await server.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+        # One write: the request is already waiting when the server reads the first line.
+        writer.write(opening + b'{"jsonrpc": "2.0", "id": 1, "method": "core.ping"}\n')
+        with contextlib.suppress(ConnectionError):  # closed with our bytes unread: a reset
+            await asyncio.wait_for(reader.read(), timeout=2)  # it hangs up without our EOF
+        writer.close()
+    finally:
+        await server.close()
+
+    assert calls == []
+    assert any("does not speak JSON-RPC" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_wrong_opening_line_is_told_why(agent_server: SocketServer) -> None:
+    # For whoever is typing into nc: an error line, then the connection closes.
+    reader, writer = await asyncio.open_connection("127.0.0.1", agent_server.port)
+    writer.write(b"hello\n")
+
+    received = await asyncio.wait_for(reader.read(), timeout=2)
+
+    assert json.loads(received)["error"]["code"] == PARSE_ERROR
+    writer.close()
+
+
+async def test_a_bad_line_after_a_good_start_keeps_the_connection(
+    agent_server: SocketServer,
+) -> None:
+    reader, writer = await asyncio.open_connection("127.0.0.1", agent_server.port)
+    writer.write(
+        b'\n  {"jsonrpc": "2.0", "id": 1, "method": "core.ping"}\n'  # blanks do not count
+        b"hello\n"
+        b'{"jsonrpc": "2.0", "id": 2, "method": "core.ping"}\n'
+    )
+
+    replies = [await read_message(reader) for _ in range(3)]
+
+    assert [r["id"] for r in replies] == [1, None, 2]
+    writer.close()
+
+
 async def test_oversized_line_drops_only_that_connection(
     agent_server: SocketServer, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -132,3 +204,32 @@ async def test_client_disconnect_closes_cleanly(agent_server: SocketServer) -> N
     assert await asyncio.wait_for(reader.read(), timeout=2) == b""
     writer.close()
     await writer.wait_closed()
+
+
+async def test_events_from_a_handler_reach_the_client_and_end_with_the_connection() -> None:
+    unsubscribed = asyncio.Event()
+
+    async def watch(_: PingCommand, connection: Connection) -> PongResult:
+        # What session.subscribe will do: follow a session, and keep the subscription.
+        connection.add_subscription("s-1", unsubscribed.set)
+        at = datetime(2026, 12, 10, tzinfo=UTC)
+        connection.follow("s-1")(Record(seq=1, at=at, event=TurnStarted(turn=1, text="hi")))
+        return PongResult(server_version="x", uptime_ms=0)
+
+    table = DispatchTable()
+    table.register("test.watch", PingCommand, watch)
+    server = SocketServer(Dispatcher(table), port=0)
+    await server.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+        writer.write(b'{"jsonrpc": "2.0", "id": 1, "method": "test.watch"}\n')
+
+        event, response = await read_message(reader), await read_message(reader)
+        assert event["method"] == "event"
+        assert event["params"]["session_id"] == "s-1"
+        assert response["id"] == 1
+
+        writer.close()  # the client leaves: its subscription must end with it
+        await asyncio.wait_for(unsubscribed.wait(), timeout=2)
+    finally:
+        await server.close()

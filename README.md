@@ -2,8 +2,8 @@
 
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
-目前在 **S0**：`hare` CLI 透過 TCP 上的 JSON-RPC 2.0 呼叫 `hare-core`，完成一次 `ping` 往返。
-還沒有接上 LLM。
+目前在 **S2**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型；工具目前只有讀檔的 `read_file`。
 
 ## 快速開始
 
@@ -49,13 +49,13 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 
 位址、port、log 格式與位置、`.env` 的設定方式，以及常見錯誤的處理，見 [RUNBOOK](docs/RUNBOOK.md)。
 
-### 不開 agent，直接試 agent 迴圈（S1）
+### 和 agent 對話
 
-`hare chat --local` 在 CLI 的行程裡跑 agent 迴圈，用的是假 LLM：
-訊息裡提到檔名，它就呼叫 `read_file` 去讀，否則把話原樣回給你。不需要先啟動 `hare-core`。
+`hare-core` 開著的時候（見上方），在另一個終端機執行 `hare chat`。agent 在 `hare-core` 裡跑，
+用的是假 LLM：訊息裡提到檔名，它就呼叫 `read_file` 去讀，否則把話原樣回給你。
 
 ```bash
-uv run hare chat --local
+uv run hare chat
 ```
 
 ```text
@@ -65,11 +65,18 @@ uv run hare chat --local
 (fake LLM) README.md: 135 lines
 ```
 
+不想啟動 `hare-core`，加上 `--local` 就會在 CLI 的行程裡跑同一套 agent 迴圈：
+
+```bash
+uv run hare chat --local
+```
+
 要換成真的模型，在 `.env` 放 NVIDIA NIM 的金鑰（`NVIDIA_API_KEY=nvapi-...`），加上 `--llm nim`。
+金鑰由跑 agent 的那一方讀：透過 `hare-core` 時是 `hare-core`，所以要在有 `.env` 的目錄啟動它。
 每次回覆後會多一行，列出這次呼叫用掉的 token，每一輪最後再列出整輪的加總：
 
 ```bash
-uv run hare chat --local --llm nim
+uv run hare chat --llm nim
 ```
 
 ```text
@@ -88,6 +95,29 @@ README.md has 135 lines.
 uv run hare replay
 ```
 
+### 終端機介面
+
+`hare tui` 也連到 `hare-core`。上方列出 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），
+下方是選中那個 session 的完整過程，最底下是輸入框：
+
+```bash
+uv run hare tui
+```
+
+```text
+ session     state    turns  last      tokens  llm       workspace
+ s-c49d9008  idle     1      finished  -       fake LLM  /Users/you/project
+ s-5723b8d3  running  2      finished  -       fake LLM  /Users/you/project
+─────────────────────────────────────────────────────────────────────────
+> README.md 有幾行？
+  -> read_file path=README.md
+  ok read_file  1ms
+(fake LLM) README.md: 135 lines
+```
+
+用方向鍵選另一個 session，會從它的第一個事件重播。Enter 在選中的 session 開始一輪（還沒有 session 時會先建立一個），
+Ctrl+N 開新的 session，Esc 停掉正在跑的這一輪，Ctrl+W 關閉 session，Ctrl+Q 離開。
+
 ## 開發
 
 | 指令 | 做什麼 |
@@ -95,11 +125,11 @@ uv run hare replay
 | `make check` | ruff、mypy、全部測試（日常用） |
 | `make fmt` | 自動修正 lint 並排版 |
 | `make docs` | 從協議模型重新產生 [`docs/WIRE_PROTOCOL.md`](docs/WIRE_PROTOCOL.md) |
-| `make live` | 只跑呼叫真 LLM 的測試（`live_api`）：要 `NVIDIA_API_KEY`、要連網、會花 token，所以不在 `check` 和 `verify-s0` 裡 |
-| `make verify-s0` | S0 驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
+| `make live` | 只跑呼叫真 LLM 的測試（`live_api`）：要 `NVIDIA_API_KEY`、要連網、會花 token，所以不在 `check` 和 `verify` 裡 |
+| `make verify` | 完整驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
-否則 `make verify-s0` 的文件檢查會失敗。
+否則 `make verify` 的文件檢查會失敗。
 
 測試依資料夾分層，標記由 `tests/conftest.py` 自動加上：
 
@@ -116,12 +146,14 @@ src/hare_code/
   protocol/     client 和 agent 共用的線上格式；不依賴 hare_code 的其他部分
     envelope.py   JSON-RPC 2.0 信封與錯誤碼
     commands.py   每個方法的 params / result 模型，以及 METHODS 註冊表
-    events.py     agent 主動推送的事件（S2 預留）
+    events.py     agent 主動推送的事件
     transport.py  預設位址
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
-  core/         agent（hare-core）：TCP server、分派、handler
-  cli/          hare 指令
+  core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
+  cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
+  tui/          hare tui：Textual 寫的終端機介面
   rpc_client.py 所有 client 共用的連線與呼叫
+  agent_setup.py 建 LLM 和 system prompt（--local 和 hare-core 共用）
   config.py     環境變數與 .env
   logs.py       log 格式（text／json）與輸出（stderr＋滾動檔案）
 scripts/
@@ -133,4 +165,5 @@ scripts/
 - [Wire Protocol](docs/WIRE_PROTOCOL.md)：client 與 agent 之間的契約（自動產生）
 - [RUNBOOK](docs/RUNBOOK.md)：設定與故障排查
 - [`hare ping` 一次往返](docs/design/ping-round-trip.md)：訊息怎麼組裝、傳遞、拆解
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)
+- [S2 協定規劃](docs/design/s2-protocol.md)：新增的 Command 與推送事件
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

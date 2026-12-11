@@ -1,27 +1,38 @@
-"""`hare chat --local`: talk to the agent loop in this process.
+"""`hare chat`: talk to the agent, in hare-core or (--local) in this process.
 
-The loop does not run in hare-core yet: --local runs run_turn right here with the
-built-in tools. Chatting through hare-core comes in S2. The LLM is EchoLLM (a fake, no
-network) unless `--llm nim` picks a real model on NVIDIA NIM; then every reply also shows
-the tokens it cost, and the session file records them:
+By default the session lives in hare-core: hare chat connects (--host, --port), asks for
+a session in this directory, sends each line as a turn and prints the events that come
+back. hare-core reads the API key and writes the session file, in its own
+HARE_SESSION_DIR. --local runs the same AgentRunner right here instead, without
+hare-core, and records where hare chat says.
+
+The LLM is EchoLLM (a fake, no network) unless `--llm nim` picks a real model on NVIDIA
+NIM; then every reply also shows the tokens it cost, and the session file records them:
 
     > How long is README.md?
       tokens  in 296  out 48 (reasoning 27)  cache read 0  cache write n/a
       -> read_file path=README.md
 
-    $ hare chat --local
-    hare chat: local, fake LLM, workspace /path/to/project. Ctrl+D quits, Ctrl+C stops a turn.
-    hare: recording to /Users/you/.hare/sessions/20261208-101530-4242.jsonl
+    $ hare chat
+    hare chat: hare-core 127.0.0.1:7437, fake LLM, workspace /work. Ctrl+D quits, Ctrl+C ...
+    hare: hare-core is recording to /Users/you/.hare/sessions/20261208-101530-s-1a2b3c4d.jsonl
     > How long is README.md?
       -> read_file path=README.md
       ok read_file  1ms
     (fake LLM) README.md: 120 lines
 
-With piped input (`hare chat --local < questions.txt`) there is no prompt and each line
-is shown as `> text`, so the output reads exactly like `hare replay` of the session.
+With piped input (`hare chat < questions.txt`) there is no prompt and each line is shown
+as `> text`, so the output reads exactly like `hare replay` of the session.
 
-Exit codes: 0 on Ctrl+D or end of input, 2 for a bad flag or an unwritable log or
-session file, 130 on Ctrl+C at the prompt. Ctrl+C during a turn only stops that turn.
+Exit codes: 0 on Ctrl+D or end of input; 2 for a bad flag, an unwritable log or session
+file, or a session hare-core refuses (missing API key, bad workspace); 1 when hare-core
+cannot be reached or goes away, or another client closed the session; 130 on Ctrl+C at the
+prompt. Ctrl+C during a turn only stops that turn, and a turn hare-core refuses (another
+client's is running in this session) is reported and the chat goes on.
+
+Closing the terminal (SIGHUP) or `kill` (SIGTERM) also closes the session in hare-core
+before the chat ends, with exit code 129 or 143 (hare_code.cli.signals). --local has no
+session there, so they simply end it.
 """
 
 import argparse
@@ -31,39 +42,174 @@ import importlib
 import logging
 import os
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from hare_code.agent.echo_llm import EchoLLM
-from hare_code.agent.events import EventBus
+from hare_code.agent.events import Record
 from hare_code.agent.llm import LLM
-from hare_code.agent.loop import run_turn
-from hare_code.agent.messages import Message
-from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.recorder import JsonlRecorder
+from hare_code.agent.runner import AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
+from hare_code.agent_setup import SYSTEM_PROMPT, make_llm
+from hare_code.cli.remote import RemoteSession
 from hare_code.cli.render import TerminalRenderer
+from hare_code.cli.signals import Ended, EndSignals
 from hare_code.config import Config
+from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
+from hare_code.protocol.commands import SessionCreateCommand
+from hare_code.protocol.envelope import INVALID_PARAMS, LLM_UNAVAILABLE, SESSION_NOT_FOUND
+from hare_code.protocol.events import EventParams
+from hare_code.rpc_client import AgentUnavailable, ClientError, RequestTooLarge, RpcCallError
 
 log = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = (
-    "You are hare, a coding agent. Use the tools to look at the workspace before you answer."
-)
 EXIT_INTERRUPTED = 130
+LOG_FILE_NAME = "hare-chat.log"
+
+# Runs one turn to its end. Ctrl+C during it raises KeyboardInterrupt once it has stopped.
+type RunTurn = Callable[[str], None]
+# input(), or something that behaves like it: shows the prompt, returns the line.
+type ReadLine = Callable[[str], str]
 
 
 def run(args: argparse.Namespace, config: Config) -> int:
-    if not args.local:
-        print(
-            "hare: chat through hare-core comes in S2; use `hare chat --local` for now",
-            file=sys.stderr,
-        )
-        return 2
+    """Without --local, cli.main has already checked --host, --port and --timeout."""
     if args.max_steps < 1:
         print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
         return 2
+    if not args.local and args.record is not None:
+        print(
+            "hare: --record FILE needs --local: hare-core writes its session files to its "
+            "own HARE_SESSION_DIR (--no-record turns that off)",
+            file=sys.stderr,
+        )
+        return 2
+    return _local(args, config) if args.local else _remote(args, config)
+
+
+# ---- through hare-core ----
+
+
+def _remote(args: argparse.Namespace, config: Config) -> int:
+    try:
+        log_file = configure_logging(config, LOG_FILE_NAME, to_stream=False)
+    except OSError as exc:
+        print(f"hare: cannot write logs to {config.log_dir}: {exc}", file=sys.stderr)
+        return 2
+    interactive = sys.stdin.isatty()
+    renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
+    ending = EndSignals()
+
+    def show(params: EventParams) -> None:
+        if ending.received is None:  # else the terminal may be gone
+            renderer(params.event)
+
+    command = session_command(args)
+    # One loop for the whole chat: the connection outlives every turn. Between turns the
+    # loop is idle while input() waits, and hare-core's events wait in the socket.
+    with asyncio.Runner() as loop, ending:
+        # A signal during open() waits for it (at most three times --timeout): stopping
+        # halfway could leave a session whose id never arrived.
+        try:
+            session = loop.run(
+                RemoteSession.open(
+                    args.host, args.port, command, on_event=show, timeout=args.timeout
+                )
+            )
+        except KeyboardInterrupt:
+            print(file=sys.stderr)
+            return EXIT_INTERRUPTED
+        except AgentUnavailable as exc:
+            print(f"hare: {exc}; or chat without it: hare chat --local", file=sys.stderr)
+            return 1
+        except RpcCallError as exc:
+            return _refused(exc)
+        except ClientError as exc:
+            print(f"hare: {exc}", file=sys.stderr)
+            return 1
+
+        def turn(text: str) -> None:
+            # Only this turn failed, not the chat: sessions are shared, so another client
+            # (hare tui) may be running a turn in this one.
+            try:
+                loop.run(ending.guard(session.run_turn(text), on_end=session.leave))
+            except RpcCallError as exc:
+                if exc.error.code == SESSION_NOT_FOUND:
+                    raise
+                print(f"hare: hare-core refused the turn: {exc.error.message}", file=sys.stderr)
+            except RequestTooLarge as exc:
+                print(f"hare: {exc}", file=sys.stderr)
+
+        try:
+            created = session.created
+            if interactive:
+                _enable_line_editing()
+                print(
+                    f"hare chat: hare-core {args.host}:{args.port}, {created.llm_name}, "
+                    f"workspace {created.workspace}. Ctrl+D quits, Ctrl+C stops a turn.",
+                    file=sys.stderr,
+                )
+            if created.session_file is not None:
+                print(f"hare: hare-core is recording to {created.session_file}", file=sys.stderr)
+            log.info(
+                "chat started",
+                extra={
+                    "agent": f"{args.host}:{args.port}",
+                    "session_id": created.session_id,
+                    "llm": created.llm_name,
+                    "workspace": created.workspace,
+                    "session_file": created.session_file,
+                    "log_file": str(log_file) if log_file else None,
+                },
+            )
+            return _repl(turn, interactive, ending.read_line)
+        except Ended as exc:
+            if interactive:
+                _end_prompt_line()
+            return exc.exit_code
+        except RpcCallError:  # turn() lets only SESSION_NOT_FOUND through
+            print("hare: another client closed this session in hare-core", file=sys.stderr)
+            return 1
+        except ClientError as exc:
+            print(f"hare: lost the connection to hare-core: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            # A second Ctrl+C here only leaves the session behind in hare-core.
+            with contextlib.suppress(KeyboardInterrupt):
+                loop.run(session.aclose())
+
+
+def session_command(args: argparse.Namespace) -> SessionCreateCommand:
+    """The session.create a command's session flags ask for (hare chat's, hare tui's)."""
+    return SessionCreateCommand(
+        # Absolute: hare-core would read a relative path against its own cwd.
+        workspace=str((args.workspace or Path.cwd()).absolute()),
+        llm=args.llm,
+        model=args.model or None,  # --model "": the configured one, as with --local
+        max_steps=args.max_steps,
+        record=not args.no_record,
+    )
+
+
+def _refused(exc: RpcCallError) -> int:
+    """hare-core would not create the session: say which flag to change."""
+    error = exc.error
+    if error.code == LLM_UNAVAILABLE:
+        print(f"hare: --llm {error.message}", file=sys.stderr)
+        return 2
+    if error.code == INVALID_PARAMS and isinstance(error.data, dict) and "workspace" in error.data:
+        print(f"hare: --workspace: {error.data.get('error', error.message)}", file=sys.stderr)
+        return 2
+    print(f"hare: hare-core refused the session: {error.message}", file=sys.stderr)
+    return 1
+
+
+# ---- in this process (--local) ----
+
+
+def _local(args: argparse.Namespace, config: Config) -> int:
     llm, llm_name = _make_llm(args, config)
     if llm is None:
         print(
@@ -77,7 +223,7 @@ def run(args: argparse.Namespace, config: Config) -> int:
         print(f"hare: --workspace: {exc}", file=sys.stderr)
         return 2
     try:
-        log_file = configure_logging(config, "hare-chat.log", to_stream=False)
+        log_file = configure_logging(config, LOG_FILE_NAME, to_stream=False)
     except OSError as exc:
         print(f"hare: cannot write logs to {config.log_dir}: {exc}", file=sys.stderr)
         return 2
@@ -90,8 +236,19 @@ def run(args: argparse.Namespace, config: Config) -> int:
         return 2
 
     interactive = sys.stdin.isatty()
-    bus = EventBus()
-    bus.subscribe(TerminalRenderer(sys.stdout, show_user_text=not interactive))
+    runner = AgentRunner(
+        llm=llm,
+        tools=ToolRegistry(default_tools(), context),
+        system=SYSTEM_PROMPT,
+        max_steps=args.max_steps,
+        recorder=recorder,
+    )
+    renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
+
+    def show(record: Record) -> None:
+        renderer(wire_event(record.event))  # what a client of hare-core gets
+
+    runner.subscribe(show)
     if interactive:
         _enable_line_editing()
         print(
@@ -100,11 +257,11 @@ def run(args: argparse.Namespace, config: Config) -> int:
             file=sys.stderr,
         )
     if recorder is not None:
-        bus.subscribe(recorder)
         print(f"hare: recording to {recorder.path}", file=sys.stderr)
     log.info(
         "chat started",
         extra={
+            "agent": "local",
             "llm": llm_name,
             "workspace": str(context.workspace),
             "session_file": str(session_file) if session_file else None,
@@ -112,12 +269,22 @@ def run(args: argparse.Namespace, config: Config) -> int:
         },
     )
 
+    def turn(text: str) -> None:
+        # Ctrl+C makes asyncio.run cancel _turn, then every task left, the turn's
+        # included, and wait for them; so turn.cancelled is shown before KeyboardInterrupt.
+        asyncio.run(_turn(runner, text))
+
     try:
-        tools = ToolRegistry(default_tools(), context)
-        return _repl(bus, llm, tools, args.max_steps, interactive)
+        return _repl(turn, interactive, input)
     finally:
-        if recorder is not None:
-            recorder.close()
+        asyncio.run(runner.aclose())  # closes the session file
+
+
+async def _turn(runner: AgentRunner, text: str) -> None:
+    """One turn, start to end. A failed turn does not raise: the runner logs it and the
+    renderer shows turn.failed."""
+    runner.start_turn(text)
+    await runner.wait()
 
 
 def _session_file(args: argparse.Namespace, config: Config) -> Path | None:
@@ -133,25 +300,19 @@ def _session_file(args: argparse.Namespace, config: Config) -> Path | None:
 
 def _make_llm(args: argparse.Namespace, config: Config) -> tuple[LLM | None, str]:
     """The LLM --llm asks for and a name for it; None when its API key is missing."""
-    if args.llm == "echo":
-        return EchoLLM(), "fake LLM"
-    model = args.model or config.nim_model
-    if config.nim_api_key is None:
-        return None, model
-    llm = OpenAIChatLLM(
-        api_key=config.nim_api_key.get_secret_value(), model=model, base_url=config.nim_base_url
-    )
-    return llm, f"NIM {model}"
+    return make_llm(args.llm, args.model, config)
 
 
-def _repl(bus: EventBus, llm: LLM, tools: ToolRegistry, max_steps: int, interactive: bool) -> int:
-    history: list[Message] = []
+# ---- shared ----
+
+
+def _repl(turn: RunTurn, interactive: bool, read_line: ReadLine) -> int:
     while True:
         try:
-            text = input("> " if interactive else "")
+            text = read_line("> " if interactive else "")
         except EOFError:
             if interactive:
-                print(file=sys.stderr)  # end the prompt line Ctrl+D left open
+                _end_prompt_line()
             return 0
         except KeyboardInterrupt:
             print(file=sys.stderr)
@@ -159,23 +320,16 @@ def _repl(bus: EventBus, llm: LLM, tools: ToolRegistry, max_steps: int, interact
         if not text.strip():
             continue
         try:
-            asyncio.run(
-                run_turn(
-                    history,
-                    text,
-                    llm=llm,
-                    tools=tools,
-                    system=SYSTEM_PROMPT,
-                    max_steps=max_steps,
-                    events=bus,
-                )
-            )
+            turn(text)
         except KeyboardInterrupt:
-            # asyncio.run cancelled the turn: it showed turn.cancelled and left the history
-            # valid, so the chat goes on.
+            # The turn showed turn.cancelled and left the history valid: the chat goes on.
             continue
-        except Exception:
-            log.exception("turn failed")  # the renderer already showed turn.failed
+
+
+def _end_prompt_line() -> None:
+    """Start a new line after a prompt nobody answered."""
+    with contextlib.suppress(OSError):  # a closed terminal also ends the input
+        print(file=sys.stderr)
 
 
 def _enable_line_editing() -> None:

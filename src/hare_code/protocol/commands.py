@@ -8,15 +8,39 @@ what goes inside `params` and `result` for each method.
 
     # agent (core.dispatch does this for every registered method)
     command = PingCommand.model_validate(request.params)  # ValidationError -> INVALID_PARAMS
+
+Method names say what they act on: `core.*` hare-core itself, `session.*` the whole
+conversation, `turn.*` only the round in progress (docs/design/s2-protocol.md, section 2).
 """
 
-from typing import ClassVar, Final
+from typing import Annotated, ClassVar, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
+
+from hare_code.protocol.common import SessionId, SessionSummary
 
 
 class _Payload(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+
+class _SessionCommand(_Payload):
+    session_id: SessionId
+
+
+class EmptyResult(_Payload):
+    """A call that succeeded and has nothing to report."""
+
+
+# ---- core ----
 
 
 class PingCommand(_Payload):
@@ -28,8 +52,163 @@ class PongResult(_Payload):
     uptime_ms: NonNegativeInt
 
 
-# method -> (params model, result model). WIRE_PROTOCOL.md is generated from this, and a
-# unit test fails if hare-core registers a method that is missing here.
-METHODS: Final[dict[str, tuple[type[BaseModel], type[BaseModel]]]] = {
+class CoreSubscribeCommand(_Payload):
+    """Send this connection the overview: session.created, session.updated, session.closed."""
+
+    METHOD: ClassVar[str] = "core.subscribe"
+
+
+class CoreSubscribedResult(_Payload):
+    """Every session at the moment of subscribing; events carry each change from here on.
+
+    There is no separate session.list: a session created between a list and a subscribe
+    would be in neither.
+    """
+
+    last_seq: NonNegativeInt = Field(
+        description="seq of hare-core's last overview event; 0 when none"
+    )
+    # list, not tuple: results are validated from decoded JSON, where strict mode
+    # rejects a list for a tuple field.
+    sessions: list[SessionSummary]
+
+    @field_validator("sessions")
+    @classmethod
+    def _one_summary_per_session(cls, sessions: list[SessionSummary]) -> list[SessionSummary]:
+        ids = [s.session_id for s in sessions]
+        if len(set(ids)) != len(ids):
+            raise ValueError("a session appears more than once")
+        return sessions
+
+
+class CoreUnsubscribeCommand(_Payload):
+    """Stop the overview. Closing the connection does the same."""
+
+    METHOD: ClassVar[str] = "core.unsubscribe"
+
+
+# ---- session ----
+
+
+class SessionCreateCommand(_Payload):
+    """Start a conversation: its history, LLM, tools and session file.
+
+    There is no API key field on purpose: keys live only in hare-core's environment.
+    """
+
+    METHOD: ClassVar[str] = "session.create"
+
+    workspace: str = Field(min_length=1, description="Absolute path; the client's cwd")
+    llm: Literal["echo", "nim"] = "echo"
+    model: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, description="null: hare-core's configured NIM model"
+    )
+    max_steps: PositiveInt | None = Field(
+        default=None, description="null: the agent loop's default"
+    )
+    record: bool = Field(
+        default=True, description="Write a session file to hare-core's session_dir"
+    )
+
+
+class SessionCreatedResult(_Payload):
+    session_id: SessionId
+    workspace: str = Field(description="The workspace as hare-core resolved it")
+    llm_name: str = Field(description="For display, e.g. `NIM z-ai/glm-5.3-flash`")
+    session_file: str | None = Field(description="null when not recording; feed to `hare replay`")
+
+
+class SessionSubscribeCommand(_SessionCommand):
+    """Send this session's events to this connection.
+
+    since_seq replays the events still in hare-core's buffer before the live ones:
+    null replays none, 0 all of them, n those after seq n (after a reconnect, the last
+    seq received).
+    """
+
+    METHOD: ClassVar[str] = "session.subscribe"
+
+    since_seq: NonNegativeInt | None = Field(
+        default=None, description="null: new events only; n: first replay those with seq > n"
+    )
+
+
+class SubscribedResult(_Payload):
+    last_seq: NonNegativeInt = Field(description="seq of the last event so far; 0 when none")
+    turn_running: bool
+    replay_from: PositiveInt | None = Field(
+        description="seq of the first replayed event; null: none replayed. "
+        "Above since_seq + 1: older events left the buffer, only the session file has them"
+    )
+
+    @model_validator(mode="after")
+    def _replay_is_in_the_past(self) -> Self:
+        if self.replay_from is not None and self.replay_from > self.last_seq:
+            raise ValueError("replay_from is after last_seq")
+        return self
+
+
+class SessionUnsubscribeCommand(_SessionCommand):
+    """Stop sending this session's events here. Closing the connection does the same."""
+
+    METHOD: ClassVar[str] = "session.unsubscribe"
+
+
+class SessionCloseCommand(_SessionCommand):
+    """Cancel any running turn, close the session file, forget the session."""
+
+    METHOD: ClassVar[str] = "session.close"
+
+
+# ---- turn ----
+
+
+class TurnStartCommand(_SessionCommand):
+    """Start a turn. Answered as soon as it is running; its progress arrives as events."""
+
+    METHOD: ClassVar[str] = "turn.start"
+
+    text: str = Field(description="Sent to the model as typed; must not be blank")
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, text: str) -> str:
+        if not text.strip():
+            raise ValueError("text is blank")
+        return text
+
+
+class TurnStartResult(_Payload):
+    turn: PositiveInt = Field(description="Equals `turn` on the events of this turn")
+
+
+class TurnCancelCommand(_SessionCommand):
+    """Ask the running turn to stop. turn.cancelled says when it has."""
+
+    METHOD: ClassVar[str] = "turn.cancel"
+
+
+class TurnCancelResult(_Payload):
+    cancelled: bool = Field(description="false: no turn was running")
+
+
+type Registry = dict[str, tuple[type[BaseModel], type[BaseModel]]]
+
+# method -> (params model, result model) for every method hare-core serves.
+# WIRE_PROTOCOL.md is generated from this, and a unit test fails if hare-core registers
+# a method that is missing here.
+METHODS: Final[Registry] = {
     PingCommand.METHOD: (PingCommand, PongResult),
+    CoreSubscribeCommand.METHOD: (CoreSubscribeCommand, CoreSubscribedResult),
+    CoreUnsubscribeCommand.METHOD: (CoreUnsubscribeCommand, EmptyResult),
+    SessionCreateCommand.METHOD: (SessionCreateCommand, SessionCreatedResult),
+    SessionSubscribeCommand.METHOD: (SessionSubscribeCommand, SubscribedResult),
+    SessionUnsubscribeCommand.METHOD: (SessionUnsubscribeCommand, EmptyResult),
+    SessionCloseCommand.METHOD: (SessionCloseCommand, EmptyResult),
+    TurnStartCommand.METHOD: (TurnStartCommand, TurnStartResult),
+    TurnCancelCommand.METHOD: (TurnCancelCommand, TurnCancelResult),
 }
+
+# Defined and documented, but hare-core does not serve them yet: calling one gets
+# METHOD_NOT_FOUND. Move a method to METHODS in the change that registers its handler.
+PLANNED_METHODS: Final[Registry] = {}

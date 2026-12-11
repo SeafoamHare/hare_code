@@ -1,1 +1,1 @@
-"""Terminal UI client (not built yet)."""
+"""`hare tui`: the terminal UI client on hare-core (app.py)."""

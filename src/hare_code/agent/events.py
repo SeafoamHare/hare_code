@@ -16,7 +16,7 @@ rely on the message already being in the history. tool.finished is the exception
 ToolFinished.
 
 These are internal events, free to change. hare_code.protocol.events is the wire format;
-in S2, core translates one into the other.
+hare_code.core.wire translates one into the other.
 """
 
 import logging
@@ -163,23 +163,34 @@ class EventBus:
         if clock().tzinfo is None:
             raise ValueError("clock must return timezone-aware datetimes")
         self._clock = clock
-        self._handlers: list[Handler] = []
+        # Keyed by subscription, not by handler: the same handler may subscribe twice.
+        self._handlers: dict[object, Handler] = {}
         self._seq = 0
+
+    @property
+    def last_seq(self) -> int:
+        """seq of the last event emitted; 0 before the first."""
+        return self._seq
 
     def subscribe(self, handler: Handler) -> Callable[[], None]:
         """Returns a function that unsubscribes; calling it twice is harmless."""
-        self._handlers.append(handler)
+        key = object()
+        self._handlers[key] = handler
 
         def unsubscribe() -> None:
-            if handler in self._handlers:
-                self._handlers.remove(handler)
+            self._handlers.pop(key, None)
 
         return unsubscribe
+
+    def unsubscribe_all(self) -> None:
+        """End every subscription. An unsubscribe function its owner still holds refers to
+        this bus, so without this it would keep every subscriber in memory too."""
+        self._handlers.clear()
 
     def emit(self, event: AgentEvent) -> None:
         self._seq += 1
         record = Record(seq=self._seq, at=self._clock(), event=event)
-        for handler in tuple(self._handlers):  # a copy: handlers may unsubscribe meanwhile
+        for handler in tuple(self._handlers.values()):  # a copy: handlers may unsubscribe meanwhile
             try:
                 handler(record)
             except Exception:

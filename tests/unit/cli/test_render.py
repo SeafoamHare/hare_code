@@ -1,7 +1,11 @@
-"""TerminalRenderer: the text for each event, and that a replay prints exactly what the live run did."""
+"""TerminalRenderer: the text for each event, and that a replay prints exactly what the live run did.
+
+The tests write agent events and pass them through core.wire.wire_event, as `hare chat
+--local` and `hare replay` do, so the translation is covered too.
+"""
 
 import io
-from datetime import UTC, datetime
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -25,17 +29,34 @@ from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock, ass
 from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
 from hare_code.cli.render import MAX_SUMMARY_CHARS, TerminalRenderer
+from hare_code.core.wire import wire_event
+from hare_code.protocol.common import SessionSummary
+from hare_code.protocol.events import (
+    LLMRepliedEvent,
+    SessionClosedEvent,
+    SessionCreatedEvent,
+    TurnFailedEvent,
+    TurnStartedEvent,
+)
 
-AT = datetime(2026, 12, 7, 16, 0, tzinfo=UTC)
 CALL = ToolUseBlock(id="t1", name="read_file", input={"path": "README.md", "limit": 3})
 
 
 def render(*events: AgentEvent) -> str:
     out = io.StringIO()
     renderer = TerminalRenderer(out)
-    for seq, event in enumerate(events, start=1):
-        renderer(Record(seq=seq, at=AT, event=event))
+    for event in events:
+        renderer(wire_event(event))
     return out.getvalue()
+
+
+def show(renderer: TerminalRenderer) -> Callable[[Record], None]:
+    """An EventBus handler that renders each record, as `hare chat --local` subscribes it."""
+
+    def handle(record: Record) -> None:
+        renderer(wire_event(record.event))
+
+    return handle
 
 
 def test_a_tool_round() -> None:
@@ -71,9 +92,26 @@ def test_a_tool_round() -> None:
 def test_user_text_can_be_hidden_for_an_interactive_prompt() -> None:
     out = io.StringIO()
     renderer = TerminalRenderer(out, show_user_text=False)
-    renderer(Record(seq=1, at=AT, event=TurnStarted(turn=1, text="typed already")))
-    renderer(Record(seq=2, at=AT, event=TurnFinished(turn=1, steps=1)))
+    renderer(wire_event(TurnStarted(turn=1, text="typed already")))
+    renderer(wire_event(TurnFinished(turn=1, steps=1)))
     assert out.getvalue() == "\n"
+
+
+def test_overview_events_print_nothing() -> None:
+    out = io.StringIO()
+    renderer = TerminalRenderer(out)
+    summary = SessionSummary(
+        session_id="s-1",
+        workspace="/work",
+        llm_name="fake LLM",
+        state="idle",
+        turns=0,
+        last_outcome=None,
+        usage=None,
+    )
+    renderer(SessionCreatedEvent(summary=summary))
+    renderer(SessionClosedEvent())
+    assert out.getvalue() == ""
 
 
 def test_a_reply_with_only_tool_calls_prints_no_empty_line() -> None:
@@ -140,6 +178,21 @@ def test_failed_and_cancelled_turns() -> None:
     assert render(TurnCancelled(turn=1)) == "! cancelled\n\n"
 
 
+def test_an_event_cut_to_fit_a_line_says_so() -> None:
+    out = io.StringIO()
+    renderer = TerminalRenderer(out)
+    renderer(TurnStartedEvent(turn=1, text="a long", truncated=True))
+    renderer(
+        LLMRepliedEvent(turn=1, step=1, stop_reason="end_turn", text="an answer", truncated=True)
+    )
+    renderer(TurnFailedEvent(turn=1, error="LLMError: a", truncated=True))
+    assert out.getvalue() == (
+        "> a long\n! shown in part: too long to send whole\n"
+        "an answer\n! shown in part: too long to send whole\n"
+        "! turn failed: LLMError: a\n! shown in part: too long to send whole\n\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("content", "shown"),
     [
@@ -169,7 +222,7 @@ async def test_replay_prints_exactly_what_the_live_run_printed(tmp_path: Path) -
     session = tmp_path / "session.jsonl"
     live = io.StringIO()
     bus = EventBus()
-    bus.subscribe(TerminalRenderer(live))
+    bus.subscribe(show(TerminalRenderer(live)))
     history: list[Message] = []
 
     with JsonlRecorder(session) as recorder:
@@ -183,7 +236,7 @@ async def test_replay_prints_exactly_what_the_live_run_printed(tmp_path: Path) -
     replay = io.StringIO()
     renderer = TerminalRenderer(replay)
     for record in read_records(session):
-        renderer(record)
+        renderer(wire_event(record.event))
 
     assert replay.getvalue() == live.getvalue()
     assert "  -> read_file path=README.md limit=3\n" in live.getvalue()

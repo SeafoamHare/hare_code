@@ -1,7 +1,10 @@
-"""TerminalRenderer: agent events as plain lines of text.
+"""TerminalRenderer: wire events (hare_code.protocol.events) as plain lines of text.
 
-The same renderer serves the live display and the replay of a session file, so it reads
-only what is in the Record and prints nothing that changes between the two (no clock).
+It reads the events a client of hare-core receives, so the same renderer serves a chat
+through hare-core, `hare chat --local` and the replay of a session file; the last two
+pass agent events through core.wire.wire_event first. It prints nothing that changes
+between a live run and its replay (no clock), and nothing for hare-core's overview events
+(session.created and the like).
 
     > How many lines in README?
     I'll read it.
@@ -13,7 +16,7 @@ only what is in the Record and prints nothing that changes between the two (no c
       -> read_file path=missing.md
       error read_file  0ms  file not found: missing.md
 
-A reply from an LLM that counts tokens adds a line with what it cost (llm.Usage), before
+A reply from an LLM that counts tokens adds a line with what it cost (TokenUsage), before
 the tool calls it asked for:
 
     > How many lines in README?
@@ -33,25 +36,24 @@ uses it for a "thinking" indicator instead.
 
 from typing import TextIO
 
-from hare_code.agent.events import (
-    LLMReplied,
-    LLMRequested,
-    Record,
-    ToolFinished,
-    ToolStarted,
-    TurnCancelled,
-    TurnFailed,
-    TurnFinished,
-    TurnStarted,
+from hare_code.protocol.events import (
+    Event,
+    LLMRepliedEvent,
+    TokenUsage,
+    ToolCall,
+    ToolFinishedEvent,
+    ToolStartedEvent,
+    TurnCancelledEvent,
+    TurnFailedEvent,
+    TurnFinishedEvent,
+    TurnStartedEvent,
 )
-from hare_code.agent.llm import Usage
-from hare_code.agent.messages import Message, ToolUseBlock
 
 MAX_SUMMARY_CHARS = 100
 
 
 class TerminalRenderer:
-    """An EventBus handler that prints each event to `out`."""
+    """Prints each wire event to `out`."""
 
     def __init__(self, out: TextIO, *, show_user_text: bool = True) -> None:
         """show_user_text=False for an interactive chat, where the user's line is already
@@ -59,46 +61,54 @@ class TerminalRenderer:
         self._out = out
         self._show_user_text = show_user_text
 
-    def __call__(self, record: Record) -> None:
-        match record.event:
-            case TurnStarted(text=text):
+    def __call__(self, event: Event) -> None:
+        match event:
+            case TurnStartedEvent(text=text):
                 if self._show_user_text:
                     self._line(f"> {text}")
-            case LLMRequested():
-                pass
-            case LLMReplied(message=message, stop_reason=stop_reason, usage=usage):
-                if message.text:
-                    self._line(message.text)
+                    self._note_if_cut(event)
+            case LLMRepliedEvent(text=text, tool_uses=calls, stop_reason=stop_reason, usage=usage):
+                if text:
+                    self._line(text)
+                self._note_if_cut(event)
                 if stop_reason == "max_tokens":
-                    self._line(f"! {_cut_off_note(message)}")
+                    self._line(f"! {_cut_off_note(has_calls=bool(calls))}")
                 if usage is not None:
                     self._line(f"  {describe_usage(usage)}")
-            case ToolStarted(call=call):
+            case ToolStartedEvent(call=call):
                 self._line(f"  -> {_describe(call)}")
-            case ToolFinished(name=name, result=result, duration_ms=ms):
-                if result.is_error:
-                    self._line(f"  error {name}  {ms}ms  {_shorten(result.content)}")
+            case ToolFinishedEvent(name=name, is_error=is_error, preview=preview, duration_ms=ms):
+                if is_error:
+                    # The first line of the preview is the first line of the whole result.
+                    self._line(f"  error {name}  {ms}ms  {_shorten(preview)}")
                 else:
                     self._line(f"  ok {name}  {ms}ms")
-            case TurnFinished(usage=usage):
+            case TurnFinishedEvent(usage=usage):
                 self._end_turn(usage)
-            case TurnFailed(error=error, usage=usage):
+            case TurnFailedEvent(error=error, usage=usage):
                 self._line(f"! turn failed: {error}")
+                self._note_if_cut(event)
                 self._end_turn(usage)
-            case TurnCancelled(usage=usage):
+            case TurnCancelledEvent(usage=usage):
                 self._line("! cancelled")
                 self._end_turn(usage)
+            case _:
+                pass  # llm.requested, and hare-core's overview events
 
-    def _end_turn(self, usage: Usage | None) -> None:
+    def _end_turn(self, usage: TokenUsage | None) -> None:
         if usage is not None:
             self._line(f"  {describe_usage(usage, label='turn total')}")
         self._line("")
+
+    def _note_if_cut(self, event: TurnStartedEvent | LLMRepliedEvent | TurnFailedEvent) -> None:
+        if event.truncated:
+            self._line("! shown in part: too long to send whole")
 
     def _line(self, text: str) -> None:
         print(text, file=self._out, flush=True)
 
 
-def describe_usage(usage: Usage, label: str = "tokens") -> str:
+def describe_usage(usage: TokenUsage, label: str = "tokens") -> str:
     """`tokens  in 296  out 48 (reasoning 27)  cache read 0  cache write n/a`"""
     out = f"out {usage.output_tokens}"
     if usage.reasoning_tokens is not None:
@@ -110,9 +120,9 @@ def describe_usage(usage: Usage, label: str = "tokens") -> str:
     )
 
 
-def _cut_off_note(message: Message) -> str:
+def _cut_off_note(*, has_calls: bool) -> str:
     """What a reply cut off by max_tokens means for this turn (see agent.loop)."""
-    if message.tool_uses:
+    if has_calls:
         return "reply cut off at max_tokens; its tool calls were not run"
     return "reply cut off at max_tokens; the answer above is incomplete"
 
@@ -121,7 +131,7 @@ def _count(value: int | None) -> str:
     return "n/a" if value is None else str(value)
 
 
-def _describe(call: ToolUseBlock) -> str:
+def _describe(call: ToolCall) -> str:
     """`read_file path=README.md limit=3`: the name and its arguments, cut to one line."""
     args = " ".join(f"{key}={value}" for key, value in call.input.items())
     return _shorten(f"{call.name} {args}".rstrip())

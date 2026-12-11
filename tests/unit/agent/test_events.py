@@ -63,6 +63,14 @@ def test_records_are_numbered_and_timestamped() -> None:
     ]
 
 
+def test_last_seq_counts_emitted_events_even_unwatched() -> None:
+    bus = EventBus()
+    assert bus.last_seq == 0
+    bus.emit(TurnStarted(turn=1, text="a"))  # no subscriber: still numbered
+    bus.emit(TurnCancelled(turn=1))
+    assert bus.last_seq == 2
+
+
 def test_handlers_run_in_subscription_order() -> None:
     bus = EventBus(clock=fixed_clock)
     order: list[str] = []
@@ -118,6 +126,38 @@ def test_unsubscribe_twice_is_harmless() -> None:
     unsubscribe = bus.subscribe(lambda _: None)
     unsubscribe()
     unsubscribe()
+
+
+def test_unsubscribe_twice_keeps_another_subscription_of_the_same_handler() -> None:
+    bus = EventBus(clock=fixed_clock)
+    got: list[int] = []
+
+    def handler(record: Record) -> None:
+        got.append(record.seq)
+
+    first = bus.subscribe(handler)
+    bus.subscribe(handler)
+    first()
+    first()
+
+    bus.emit(TurnCancelled(turn=1))
+
+    assert got == [1]
+
+
+def test_unsubscribe_all_ends_every_subscription() -> None:
+    bus = EventBus(clock=fixed_clock)
+    got: list[int] = []
+    unsubscribe = bus.subscribe(lambda record: got.append(record.seq))
+    bus.subscribe(lambda record: got.append(record.seq))
+    bus.emit(TurnCancelled(turn=1))
+
+    bus.unsubscribe_all()
+    bus.emit(TurnCancelled(turn=1))
+    unsubscribe()  # its handler is gone already: harmless
+
+    assert got == [1, 1]
+    assert bus.last_seq == 2
 
 
 def test_naive_clock_is_rejected_up_front() -> None:

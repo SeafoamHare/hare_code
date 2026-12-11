@@ -1,0 +1,412 @@
+"""SessionRegistry: hare-core's sessions, served as the session.*, turn.* and the
+overview's core.subscribe / core.unsubscribe methods.
+
+    registry = SessionRegistry(config)
+    registry.register(table)       # session.create, session.subscribe, turn.start, ...
+    ...
+    await registry.aclose()        # at shutdown: cancel every turn, close every file
+
+Each session is an AgentRunner (hare_code.agent.runner) under a fresh session_id, built
+the way `hare chat --local` builds one (hare_code.agent_setup). Failures become JSON-RPC
+errors: an unknown or closed session is SESSION_NOT_FOUND, a second turn while one runs
+is TURN_IN_PROGRESS, nim without its API key is LLM_UNAVAILABLE, an unusable workspace
+is INVALID_PARAMS.
+
+A subscription sends the session's records to the connection that asked, through that
+connection's forwarder (Connection.follow), and the connection keeps it and ends it when
+it closes. turn.start answers once the turn has started: the turn runs in its own task,
+and its progress and its end arrive as events (docs/design/s2-protocol.md).
+
+The registry also keeps a summary of each session (idle or running, turns, how the last
+one ended, tokens so far) by watching each session's turn.* events, and announces every
+change on its OverviewBus: session.created, session.updated, session.closed. core.subscribe
+returns every summary and subscribes in one step, with no await between, so a client
+never misses a change between the snapshot and the events.
+
+A client that crashed never closes its session, and sessions are shared, so hare-core
+cannot tell at once that nobody wants it. It closes a session on its own only after
+session_idle_hours in a row in which no turn ran, no connection was subscribed to it, and
+the connection that created it was gone. The last one matters: hare tui subscribes to the
+chosen session only, yet the others it created are still its. Watching the overview is not
+using a session. The clock is monotonic: the time a laptop sleeps does not count.
+"""
+
+import asyncio
+import logging
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from hare_code import agent_setup
+from hare_code.agent.events import Record, TurnCancelled, TurnFailed, TurnFinished, TurnStarted
+from hare_code.agent.llm import LLM, Usage
+from hare_code.agent.loop import DEFAULT_MAX_STEPS
+from hare_code.agent.recorder import JsonlRecorder
+from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
+from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
+from hare_code.agent_setup import SYSTEM_PROMPT, LLMChoice
+from hare_code.config import Config
+from hare_code.core.dispatch import Connection, DispatchTable, RpcError
+from hare_code.core.overview import OverviewBus
+from hare_code.core.wire import wire_usage
+from hare_code.protocol.commands import (
+    CoreSubscribeCommand,
+    CoreSubscribedResult,
+    CoreUnsubscribeCommand,
+    EmptyResult,
+    SessionCloseCommand,
+    SessionCreateCommand,
+    SessionCreatedResult,
+    SessionSubscribeCommand,
+    SessionUnsubscribeCommand,
+    SubscribedResult,
+    TurnCancelCommand,
+    TurnCancelResult,
+    TurnStartCommand,
+    TurnStartResult,
+)
+from hare_code.protocol.common import SessionSummary, TurnOutcome
+from hare_code.protocol.envelope import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    LLM_UNAVAILABLE,
+    SESSION_NOT_FOUND,
+    TURN_IN_PROGRESS,
+)
+from hare_code.protocol.events import SessionClosedEvent, SessionCreatedEvent, SessionUpdatedEvent
+
+log = logging.getLogger(__name__)
+
+# The connection's key for its overview subscription; session subscriptions use the id.
+OVERVIEW_KEY = "core"
+# How often to look for sessions nobody uses (sooner when the limit itself is shorter).
+UNUSED_CHECK_S = 60.0
+
+# (llm, model) -> (the LLM, or None when its API key is missing; a name to show for it)
+type LLMFactory = Callable[[LLMChoice, str | None], tuple[LLM | None, str]]
+
+
+def new_session_id() -> str:
+    # Random, not counted: ids name session files, so they must not repeat across restarts.
+    return f"s-{secrets.token_hex(4)}"
+
+
+class _Use:
+    """Who is using a session, or how long nobody has.
+
+    Apart from _Session, because connections keep what hold() returns until they end, and
+    must not keep a closed session's history with it.
+    """
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._holders: set[object] = set()
+        self._last_used = clock()
+
+    def hold(self) -> Callable[[], None]:
+        """Count as used until the function returned is called; twice is harmless."""
+        holder = object()
+        self._holders.add(holder)
+
+        def release() -> None:
+            if holder in self._holders:
+                self._holders.remove(holder)
+                self.touch()
+
+        return release
+
+    def touch(self) -> None:
+        self._last_used = self._clock()
+
+    def unused_s(self) -> float:
+        return 0.0 if self._holders else self._clock() - self._last_used
+
+
+@dataclass
+class _Session:
+    """A session's runner, and the summary the overview shows of it."""
+
+    session_id: str
+    runner: AgentRunner
+    use: _Use
+    workspace: str
+    llm_name: str
+    turns: int = 0
+    running: bool = False
+    last_outcome: TurnOutcome | None = None
+    usage: Usage | None = None  # turns that reported none are left out
+
+    def summary(self) -> SessionSummary:
+        return SessionSummary(
+            session_id=self.session_id,
+            workspace=self.workspace,
+            llm_name=self.llm_name,
+            state="running" if self.running else "idle",
+            turns=self.turns,
+            last_outcome=self.last_outcome,
+            usage=wire_usage(self.usage),
+        )
+
+    def observe(self, record: Record) -> bool:
+        """Update the summary from one of the session's events; True when it changed."""
+        match record.event:
+            case TurnStarted(turn=turn):
+                self.turns, self.running = turn, True
+            case TurnFinished(usage=usage):
+                self._ended("finished", usage)
+            case TurnFailed(usage=usage):
+                self._ended("failed", usage)
+            case TurnCancelled(usage=usage):
+                self._ended("cancelled", usage)
+            case _:
+                return False
+        return True
+
+    def _ended(self, outcome: TurnOutcome, usage: Usage | None) -> None:
+        self.running, self.last_outcome = False, outcome
+        if usage is not None:
+            self.usage = usage if self.usage is None else self.usage + usage
+
+
+class SessionRegistry:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        make_llm: LLMFactory | None = None,
+        new_id: Callable[[], str] = new_session_id,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
+        as in `hare chat`."""
+        self._config = config
+        self._make_llm: LLMFactory = make_llm or (
+            lambda choice, model: agent_setup.make_llm(choice, model, config)
+        )
+        self._new_id = new_id
+        self._clock = clock
+        self._idle_limit_s = config.session_idle_hours * 3600
+        self._sessions: dict[str, _Session] = {}
+        self._overview = OverviewBus()
+        self._closed = False
+
+    def register(self, table: DispatchTable) -> None:
+        table.register(CoreSubscribeCommand.METHOD, CoreSubscribeCommand, self.subscribe_overview)
+        table.register(
+            CoreUnsubscribeCommand.METHOD, CoreUnsubscribeCommand, self.unsubscribe_overview
+        )
+        table.register(SessionCreateCommand.METHOD, SessionCreateCommand, self.create)
+        table.register(SessionSubscribeCommand.METHOD, SessionSubscribeCommand, self.subscribe)
+        table.register(
+            SessionUnsubscribeCommand.METHOD, SessionUnsubscribeCommand, self.unsubscribe
+        )
+        table.register(SessionCloseCommand.METHOD, SessionCloseCommand, self.close)
+        table.register(TurnStartCommand.METHOD, TurnStartCommand, self.start_turn)
+        table.register(TurnCancelCommand.METHOD, TurnCancelCommand, self.cancel_turn)
+
+    # ---- the methods; each takes (params, connection) like any handler ----
+
+    async def create(
+        self, command: SessionCreateCommand, connection: Connection
+    ) -> SessionCreatedResult:
+        if self._closed:
+            raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
+        context = self._workspace(command.workspace)
+        llm, llm_name = self._make_llm(command.llm, command.model)
+        if llm is None:
+            raise RpcError(
+                LLM_UNAVAILABLE,
+                f"{command.llm} needs an API key: set NVIDIA_API_KEY where hare-core runs",
+            )
+        session_id = self._new_id()
+        recorder = self._recorder(session_id) if command.record else None
+        runner = AgentRunner(
+            llm=llm,
+            tools=ToolRegistry(default_tools(), context),
+            system=SYSTEM_PROMPT,
+            max_steps=command.max_steps or DEFAULT_MAX_STEPS,
+            recorder=recorder,
+        )
+        use = _Use(self._clock)
+        session = _Session(session_id, runner, use, str(context.workspace), llm_name)
+        runner.subscribe(lambda record: self._observe(session, record))
+        self._sessions[session_id] = session
+        # Not the key of a subscription: the creator may also subscribe, and unsubscribe.
+        connection.add_subscription(f"created {session_id}", use.hold())
+        self._overview.emit(session_id, SessionCreatedEvent(summary=session.summary()))
+        session_file = str(recorder.path) if recorder else None
+        log.info(
+            "session created",
+            extra={
+                "session_id": session_id,
+                "llm": llm_name,
+                "workspace": str(context.workspace),
+                "session_file": session_file,
+            },
+        )
+        return SessionCreatedResult(
+            session_id=session_id,
+            workspace=str(context.workspace),
+            llm_name=llm_name,
+            session_file=session_file,
+        )
+
+    async def subscribe(
+        self, command: SessionSubscribeCommand, connection: Connection
+    ) -> SubscribedResult:
+        session = self._session(command.session_id)
+        runner = session.runner
+        # No await from here on: no record can slip between the replay and the subscription.
+        subscription = runner.subscribe(
+            connection.follow(command.session_id), since_seq=command.since_seq
+        )
+        unsubscribe, release = subscription.unsubscribe, session.use.hold()
+
+        def end() -> None:  # the connection keeps this: it must not refer to the session
+            unsubscribe()
+            release()
+
+        connection.add_subscription(command.session_id, end)
+        return SubscribedResult(
+            last_seq=subscription.last_seq,
+            turn_running=runner.turn_running,
+            replay_from=subscription.replay_from,
+        )
+
+    async def unsubscribe(
+        self, command: SessionUnsubscribeCommand, connection: Connection
+    ) -> EmptyResult:
+        self._runner(command.session_id)
+        connection.drop_subscription(command.session_id)
+        return EmptyResult()
+
+    async def start_turn(self, command: TurnStartCommand, _: Connection) -> TurnStartResult:
+        runner = self._runner(command.session_id)
+        try:
+            turn = runner.start_turn(command.text)
+        except TurnInProgressError as exc:
+            raise RpcError(TURN_IN_PROGRESS, str(exc), {"session_id": command.session_id}) from exc
+        except RunnerClosedError as exc:  # a session.close got there first
+            raise _not_found(command.session_id) from exc
+        return TurnStartResult(turn=turn)
+
+    async def cancel_turn(self, command: TurnCancelCommand, _: Connection) -> TurnCancelResult:
+        return TurnCancelResult(cancelled=self._runner(command.session_id).cancel())
+
+    async def close(self, command: SessionCloseCommand, _: Connection) -> EmptyResult:
+        # Forget it first: from here on, every method on this id is SESSION_NOT_FOUND.
+        session = self._sessions.pop(command.session_id, None)
+        if session is None:
+            raise _not_found(command.session_id)
+        await self._end(session)
+        return EmptyResult()
+
+    async def subscribe_overview(
+        self, _: CoreSubscribeCommand, connection: Connection
+    ) -> CoreSubscribedResult:
+        # No await from here on: no change can slip between the snapshot and the subscription.
+        sessions = [session.summary() for session in self._sessions.values()]
+        connection.add_subscription(OVERVIEW_KEY, self._overview.subscribe(connection.send_event))
+        return CoreSubscribedResult(last_seq=self._overview.last_seq, sessions=sessions)
+
+    async def unsubscribe_overview(
+        self, _: CoreUnsubscribeCommand, connection: Connection
+    ) -> EmptyResult:
+        connection.drop_subscription(OVERVIEW_KEY)
+        return EmptyResult()
+
+    async def aclose(self) -> None:
+        """Close every session: cancel its turn, wait for it to end, close its file.
+
+        From here on session.create is refused, so no session outlives this.
+        """
+        self._closed = True
+        sessions, self._sessions = self._sessions, {}
+        if sessions:
+            log.info("closing sessions", extra={"count": len(sessions)})
+            await asyncio.gather(*(self._end(session) for session in sessions.values()))
+
+    # ---- closing what nobody uses ----
+
+    async def close_unused_forever(self) -> None:
+        """Run close_unused every so often, until cancelled. Returns at once when
+        session_idle_hours is 0."""
+        while self._idle_limit_s > 0:
+            await asyncio.sleep(min(UNUSED_CHECK_S, max(self._idle_limit_s, 1.0)))
+            try:
+                await self.close_unused()
+            except Exception:
+                log.exception("closing unused sessions failed")  # try again next time
+
+    async def close_unused(self) -> None:
+        """Close every session nobody has used for session_idle_hours."""
+        if self._idle_limit_s <= 0:
+            return
+        for session_id, session in tuple(self._sessions.items()):
+            unused_s = session.use.unused_s()
+            if session.runner.turn_running or unused_s < self._idle_limit_s:
+                continue
+            log.info(
+                "closing a session nobody uses",
+                extra={"session_id": session_id, "unused_hours": round(unused_s / 3600, 1)},
+            )
+            # Forgotten first, as in close(). No turn runs, so _end has nothing to wait for.
+            if self._sessions.pop(session_id, None) is not None:
+                await self._end(session)
+
+    # ---- helpers ----
+
+    async def _end(self, session: _Session) -> None:
+        """Cancel the turn and close the file (the turn's end updates the overview), then
+        announce the close."""
+        await session.runner.aclose()
+        self._overview.emit(session.session_id, SessionClosedEvent())
+        log.info("session closed", extra={"session_id": session.session_id})
+
+    def _observe(self, session: _Session, record: Record) -> None:
+        if session.observe(record):
+            session.use.touch()  # a turn started or ended
+            self._overview.emit(session.session_id, SessionUpdatedEvent(summary=session.summary()))
+
+    def _session(self, session_id: str) -> _Session:
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise _not_found(session_id)
+        return session
+
+    def _runner(self, session_id: str) -> AgentRunner:
+        return self._session(session_id).runner
+
+    def _workspace(self, workspace: str) -> ToolContext:
+        path = Path(workspace)
+        # Relative would mean relative to hare-core's cwd, never what the client meant.
+        if not path.is_absolute():
+            raise _bad_workspace(workspace, "must be an absolute path")
+        try:
+            return ToolContext(path)
+        except ValueError as exc:
+            raise _bad_workspace(workspace, str(exc)) from exc
+
+    def _recorder(self, session_id: str) -> JsonlRecorder | None:
+        session_dir = self._config.session_dir
+        if session_dir is None:
+            return None
+        path = session_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}.jsonl"
+        try:
+            return JsonlRecorder(path)
+        except OSError as exc:
+            log.error("cannot record to %s: %s", path, exc)
+            raise RpcError(
+                INTERNAL_ERROR, f"hare-core cannot write its session file: {exc.strerror}"
+            ) from exc
+
+
+def _not_found(session_id: str) -> RpcError:
+    return RpcError(SESSION_NOT_FOUND, "Session not found", {"session_id": session_id})
+
+
+def _bad_workspace(workspace: str, error: str) -> RpcError:
+    return RpcError(INVALID_PARAMS, "Invalid params", {"workspace": workspace, "error": error})

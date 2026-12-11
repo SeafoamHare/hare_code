@@ -4,9 +4,12 @@ Lifecycle:
 
     start     read config, set up logging, log the banner and the full effective config
     bind      address taken -> ping whoever holds it, say who that is, exit 1
-    serve     until SIGINT (Ctrl+C) or SIGTERM (kill)
-    shutdown  stop accepting, let in-flight requests finish (SHUTDOWN_GRACE_S), exit 0;
-              a second signal skips the wait (Ctrl+C: exit 130, SIGTERM: killed)
+    serve     until SIGINT (Ctrl+C) or SIGTERM (kill); meanwhile, close sessions that
+              nobody has used for HARE_SESSION_IDLE_HOURS
+    shutdown  close every session (cancel its turn, close its session file, tell the
+              overview), then stop accepting and let in-flight requests finish
+              (SHUTDOWN_GRACE_S); exit 0. A second signal skips the wait (Ctrl+C: exit
+              130, SIGTERM: killed)
 """
 
 import argparse
@@ -30,6 +33,7 @@ from hare_code.config import (
 from hare_code.core.dispatch import Dispatcher, DispatchTable
 from hare_code.core.handlers import make_ping_handler
 from hare_code.core.server import SocketServer
+from hare_code.core.sessions import SessionRegistry
 from hare_code.logs import configure_logging
 from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.rpc_client import ClientError, RpcClient
@@ -45,14 +49,15 @@ class AlreadyRunning(Exception):
     """The address is taken. The message says by what and what to do about it."""
 
 
-def build_dispatch_table() -> DispatchTable:
+def build_dispatch_table(sessions: SessionRegistry) -> DispatchTable:
     table = DispatchTable()
     table.register(PingCommand.METHOD, PingCommand, make_ping_handler(hare_code.__version__))
+    sessions.register(table)
     return table
 
 
-def build_dispatcher() -> Dispatcher:
-    return Dispatcher(build_dispatch_table())
+def build_dispatcher(sessions: SessionRegistry) -> Dispatcher:
+    return Dispatcher(build_dispatch_table(sessions))
 
 
 def format_uptime(ms: int) -> str:
@@ -88,7 +93,8 @@ async def serve(config: Config, stop: asyncio.Event, grace: float = SHUTDOWN_GRA
 
     Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
     """
-    server = SocketServer(build_dispatcher(), config.host, config.port)
+    sessions = SessionRegistry(config)
+    server = SocketServer(build_dispatcher(sessions), config.host, config.port)
     try:
         await server.start()
     except OSError as exc:
@@ -97,10 +103,15 @@ async def serve(config: Config, stop: asyncio.Event, grace: float = SHUTDOWN_GRA
         raise
 
     log.info("listening", extra={"host": config.host, "port": server.port, "pid": os.getpid()})
+    closing_unused = asyncio.create_task(sessions.close_unused_forever())
     try:
         await stop.wait()
     finally:
         log.info("shutting down", extra={"grace_s": grace})
+        closing_unused.cancel()
+        # Sessions first, while the connections are open: their clients see turn.cancelled
+        # and session.closed. From then on session.create is refused.
+        await sessions.aclose()
         await server.close(grace)
         log.info("stopped")
 

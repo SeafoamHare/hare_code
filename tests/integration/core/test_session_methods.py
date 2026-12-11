@@ -1,0 +1,214 @@
+"""A whole turn over TCP: session.create, session.subscribe, turn.start, events, session.close."""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from pydantic import JsonValue
+
+from hare_code.agent.events import TurnStarted
+from hare_code.agent.recorder import read_records
+from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
+from hare_code.core.server import SocketServer
+from hare_code.protocol.commands import (
+    EmptyResult,
+    SessionCloseCommand,
+    SessionCreateCommand,
+    SessionCreatedResult,
+    SessionSubscribeCommand,
+    SubscribedResult,
+    TurnStartCommand,
+    TurnStartResult,
+)
+from hare_code.protocol.envelope import LLM_UNAVAILABLE, SESSION_NOT_FOUND, JsonRpcRequest
+from hare_code.protocol.events import (
+    EventNotification,
+    EventParams,
+    TurnStartedEvent,
+    parse_server_line,
+)
+from hare_code.protocol.transport import MAX_LINE_BYTES
+from hare_code.rpc_client import RpcCallError, RpcClient
+
+
+class Inbox:
+    """The events a client receives, and a way to wait for one."""
+
+    def __init__(self) -> None:
+        self.events: list[EventParams] = []
+        self._changed = asyncio.Event()
+
+    def __call__(self, params: EventParams) -> None:
+        self.events.append(params)
+        self._changed.set()
+
+    @property
+    def kinds(self) -> list[str]:
+        return [e.event.type for e in self.events]
+
+    async def until(self, kind: str) -> None:
+        async with asyncio.timeout(2):
+            while kind not in self.kinds:
+                self._changed.clear()
+                await self._changed.wait()
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    path = tmp_path / "project"
+    path.mkdir()
+    (path / "README.md").write_text("a\nb\nc\n")
+    return path
+
+
+async def create(client: RpcClient, workspace: Path) -> SessionCreatedResult:
+    command = SessionCreateCommand(workspace=str(workspace))
+    return await client.call(SessionCreateCommand.METHOD, command, SessionCreatedResult)
+
+
+async def test_a_turn_over_tcp(
+    agent_server: SocketServer, workspace: Path, session_dir: Path
+) -> None:
+    inbox = Inbox()
+    async with await RpcClient.connect("127.0.0.1", agent_server.port, on_event=inbox) as client:
+        created = await create(client, workspace)
+        session_id = created.session_id
+        subscribe = SessionSubscribeCommand(session_id=session_id)
+        await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
+
+        start = TurnStartCommand(session_id=session_id, text="How long is README.md?")
+        started = await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+        await inbox.until("turn.finished")
+
+        close = SessionCloseCommand(session_id=session_id)
+        await client.call(SessionCloseCommand.METHOD, close, EmptyResult)
+        with pytest.raises(RpcCallError) as caught:
+            await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+
+    assert started.turn == 1
+    assert inbox.kinds == [
+        "turn.started",
+        "llm.requested",
+        "llm.replied",
+        "tool.started",
+        "tool.finished",
+        "llm.requested",
+        "llm.replied",
+        "turn.finished",
+    ]
+    assert {e.session_id for e in inbox.events} == {session_id}
+    assert [e.seq for e in inbox.events] == list(range(1, 9))
+    assert caught.value.error.code == SESSION_NOT_FOUND
+    # The session file has the same turn, and session.close closed it.
+    assert created.session_file is not None
+    assert Path(created.session_file).parent == session_dir
+    assert [r.event.type for r in read_records(Path(created.session_file))] == inbox.kinds
+
+
+async def test_another_connection_can_watch_and_replay(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    driver = Inbox()
+    watcher = Inbox()
+    port = agent_server.port
+    async with (
+        await RpcClient.connect("127.0.0.1", port, on_event=driver) as client,
+        await RpcClient.connect("127.0.0.1", port, on_event=watcher) as other,
+    ):
+        session_id = (await create(client, workspace)).session_id
+        subscribe = SessionSubscribeCommand(session_id=session_id)
+        await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
+        start = TurnStartCommand(session_id=session_id, text="hello")
+        await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+        await driver.until("turn.finished")
+
+        replay = SessionSubscribeCommand(session_id=session_id, since_seq=0)
+        result = await other.call(SessionSubscribeCommand.METHOD, replay, SubscribedResult)
+        await watcher.until("turn.finished")
+
+    assert (result.last_seq, result.replay_from, result.turn_running) == (4, 1, False)
+    assert watcher.events == driver.events
+
+
+async def test_a_text_almost_as_long_as_a_line_does_not_make_the_session_unwatchable(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    """The request fits a line, but turn.started wraps the same text in more bytes."""
+    driver = Inbox()
+    watcher = Inbox()
+    text = "x" * (MAX_LINE_BYTES - 150)
+    port = agent_server.port
+    async with (
+        await RpcClient.connect("127.0.0.1", port, on_event=driver) as client,
+        await RpcClient.connect("127.0.0.1", port, on_event=watcher) as other,
+    ):
+        created = await create(client, workspace)
+        session_id = created.session_id
+        subscribe = SessionSubscribeCommand(session_id=session_id)
+        await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
+        start = TurnStartCommand(session_id=session_id, text=text)
+        await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+        await driver.until("turn.finished")
+
+        replay = SessionSubscribeCommand(session_id=session_id, since_seq=0)
+        await other.call(SessionSubscribeCommand.METHOD, replay, SubscribedResult)
+        await watcher.until("turn.finished")
+
+    assert watcher.events == driver.events
+    started = driver.events[0].event
+    assert isinstance(started, TurnStartedEvent)
+    assert started.truncated and text.startswith(started.text)
+    # Only the line is cut: the session file keeps every character.
+    assert created.session_file is not None
+    recorded = next(read_records(Path(created.session_file))).event
+    assert isinstance(recorded, TurnStarted)
+    assert recorded.text == text
+
+
+async def test_requests_sent_together_do_not_overflow_the_connection(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    """Each replay alone fits the connection's queue; ten at once are far more than it holds."""
+    subscribes = 10
+    async with await RpcClient.connect("127.0.0.1", agent_server.port) as client:
+        session_id = (await create(client, workspace)).session_id
+        start = TurnStartCommand(session_id=session_id, text="hi")
+        for _ in range(REPLAY_BUFFER_EVENTS // 4):  # 4 events a turn
+            await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+
+        params: dict[str, JsonValue] = {"session_id": session_id, "since_seq": 0}
+        lines = [
+            JsonRpcRequest(jsonrpc="2.0", id=i, method="session.subscribe", params=params)
+            for i in range(subscribes)
+        ]
+        reader, writer = await asyncio.open_connection("127.0.0.1", agent_server.port)
+        writer.write(b"".join(line.model_dump_json().encode() + b"\n" for line in lines))
+        await asyncio.sleep(0.1)  # all of them arrive before this client reads a line
+
+        seqs: list[int] = []
+        replies: list[object] = []
+        async with asyncio.timeout(10):
+            while len(replies) < subscribes:
+                message = parse_server_line(await reader.readline())
+                if isinstance(message, EventNotification):
+                    seqs.append(message.params.seq)
+                else:
+                    replies.append(message.id)
+        writer.close()
+
+    assert replies == list(range(subscribes))
+    assert seqs == list(range(1, REPLAY_BUFFER_EVENTS + 1)) * subscribes
+
+
+async def test_errors_reach_the_client_and_keep_the_connection(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    async with await RpcClient.connect("127.0.0.1", agent_server.port) as client:
+        nim = SessionCreateCommand(workspace=str(workspace), llm="nim")
+        with pytest.raises(RpcCallError) as caught:
+            await client.call(SessionCreateCommand.METHOD, nim, SessionCreatedResult)
+
+        created = await create(client, workspace)
+
+    assert caught.value.error.code == LLM_UNAVAILABLE
+    assert created.session_id.startswith("s-")

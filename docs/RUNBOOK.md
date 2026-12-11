@@ -11,20 +11,23 @@
 | `HARE_LOG_DIR` | `~/.hare/logs` | 滾動 log 檔放這裡（`hare-core.log`）；設成空字串就只寫 stderr |
 | `HARE_LOG_MAX_BYTES` | `10485760` | 單一 log 檔的上限（bytes，至少 1024），超過就滾動 |
 | `HARE_LOG_BACKUP_COUNT` | `5` | 保留幾個舊檔（`hare-core.log.1` … `.5`），0 表示不保留 |
-| `HARE_SESSION_DIR` | `~/.hare/sessions` | `hare chat` 把每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄 |
-| `NVIDIA_API_KEY` | （無） | `hare chat --local --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡 |
+| `HARE_SESSION_DIR` | `~/.hare/sessions` | 每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄。透過 `hare-core` 對話時由 `hare-core` 寫，看的是 `hare-core` 的設定；`hare chat --local` 才看 `hare` 這邊的 |
+| `HARE_SESSION_IDLE_HOURS` | `24` | `hare-core` 自動關閉連續這麼多小時沒人用的 session（[規則](#沒人用的-session)）；可以有小數，0 表示不自動關閉 |
+| `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
 
 優先順序，高的先：
 
-1. 命令列參數：`--host`、`--port`（`hare ping` 另有 `--timeout`，預設 5 秒；
+1. 命令列參數：`--host`、`--port`（`hare ping`、`hare chat` 另有 `--timeout`，每次請求等幾秒，預設 5；
    `hare-core` 另有 `--log-level`、`--log-format`、`--log-dir`）
 2. 真正的環境變數
 3. `.env`：從目前目錄往上找到的第一個
 4. 內建預設（`src/hare_code/protocol/transport.py`）
 
-`.env` 不會蓋掉已經存在的環境變數。範本在 `.env.example`：
+`.env` 不會蓋掉已經存在的環境變數。`hare` 和 `hare-core` 各自從自己的目前目錄往上找 `.env`，
+所以 `NVIDIA_API_KEY` 這類只有 `hare-core` 用得到的設定，要放在啟動 `hare-core` 的目錄找得到的 `.env`，
+或是它的環境變數裡。範本在 `.env.example`：
 
 ```bash
 cp .env.example .env
@@ -35,33 +38,88 @@ cp .env.example .env
 
 ### 結束碼
 
-| 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare replay` |
-|---|---|---|---|---|
-| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | 整個檔案都顯示完 |
-| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | — | 沒有可回放的檔案，或檔案讀不到、已損壞 |
-| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入 | 設定無效，或命令列參數錯誤 |
-| 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — |
+| 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare tui` | `hare replay` |
+|---|---|---|---|---|---|
+| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | Ctrl+Q | 整個檔案都顯示完 |
+| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`、對話途中和它斷線，或 session 被別的 client 關掉 | 連不到 `hare-core`，或途中和它斷線；原因在畫面還原後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
+| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效、命令列參數錯誤，或 log 無法寫入 | 設定無效，或命令列參數錯誤 |
+| 129 | — | — | 終端機被關掉（SIGHUP），已關閉自己的 session | 同左 | — |
+| 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — | — |
+| 143 | — | — | 收到 `kill`（SIGTERM），已關閉自己的 session | 同左 | — |
 
 ### hare chat 與 hare replay
 
-S1 的 agent 迴圈還沒搬進 `hare-core`，`hare chat --local` 直接在 `hare` 的行程裡跑迴圈。
+`hare chat` 預設透過 `hare-core` 對話：先啟動 `uv run hare-core`，`hare chat` 再連過去，
+在 `hare-core` 裡建立一個 session，每輸入一句就開始一輪，把推回來的事件顯示出來。
+離開時（Ctrl+D、輸入結束、在提示字元按 Ctrl+C、關掉終端機、`kill`）會關閉這個 session。
+`--local` 則不經過 `hare-core`，直接在 `hare` 的行程裡跑同一套 agent 迴圈。
+
 預設用假 LLM（`EchoLLM`）：訊息裡提到檔名就呼叫 `read_file` 讀它，否則把話原樣回給你。
 `--llm nim` 改用 NVIDIA NIM 上的真模型（`agent/openai_chat.py`）。
 
 | 參數 | 用途 |
 |---|---|
-| `--local` | 必填。不加的話會提示 S2 才能透過 `hare-core` 對話，結束碼 2 |
-| `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`，沒有就結束碼 2 |
+| `--host`、`--port`、`--timeout` | 連哪一個 `hare-core`，每次請求最多等幾秒（等一輪結束不受這個限制）。`--local` 時不用 |
+| `--local` | 不經過 `hare-core`，在這個行程裡跑 agent 迴圈 |
+| `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`（透過 `hare-core` 時是它那邊的），沒有就結束碼 2 |
 | `--model NAME` | `--llm nim` 用的模型，取代 `HARE_NIM_MODEL`；可用的模型見 `GET $HARE_NIM_BASE_URL/models` |
-| `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕 |
+| `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕。送給 `hare-core` 前會先轉成絕對路徑 |
 | `--max-steps N` | 一輪最多呼叫幾次 LLM，預設 20 |
-| `--record FILE` | 記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl` |
+| `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
 
 - 按 Ctrl+C 會停掉正在跑的這一輪，對話繼續；在提示字元按 Ctrl+C 才會結束（結束碼 130）。
+  透過 `hare-core` 時，Ctrl+C 會送出 `turn.cancel`，等 `hare-core` 回報這一輪已取消才回到提示字元。
 - log 只寫到 `$HARE_LOG_DIR/hare-chat.log`，不寫 stderr，免得混進對話裡。
-- 從管線輸入（`hare chat --local < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
+- 從管線輸入（`hare chat < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
   輸出和 `hare replay` 一模一樣。
+
+### hare tui
+
+`hare tui` 連到 `hare-core`，畫面由上而下是：所有 session 的概覽（`core.subscribe`）、選中那個 session 的過程、
+狀態列（session、LLM、workspace）、輸入框。它接受和 `hare chat` 一樣的 `--host`、`--port`、`--timeout`，
+以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`，後面這幾個用在它自己建立的 session。
+
+| 按鍵 | 作用 |
+|---|---|
+| 方向鍵 | 選另一個 session：退訂原本的，訂閱新的並從頭重播（`since_seq=0`） |
+| Enter（輸入框） | 在選中的 session 開始一輪；沒有選中的 session 時先建立一個。`hare-core` 不接受時，文字留在輸入框裡 |
+| Enter（表格） | 選游標所在的 session，用在關掉 session 之後 |
+| Ctrl+N | 建立新的 session 並選中它 |
+| Esc | 停掉選中的 session 正在跑的這一輪（`turn.cancel`） |
+| Ctrl+W | 關閉選中的 session（`session.close`），不論是誰建立的 |
+| Ctrl+Q | 離開，並關閉這個 TUI 自己建立的 session；別人的 session 不動 |
+
+- session 是共用的：別的終端機的 `hare chat` 開的 session 也會出現在表格裡，也可以在 TUI 裡對它下指令。
+- 選中的 session 關閉之後，不會自動改選別的 session，免得打到一半的字送進別人的 session；在表格裡選一個，或直接輸入來開新的。
+- 重播只到 `hare-core` 緩衝區保留的最近 1000 個事件；更早的事件只在 session 檔裡，畫面上會註明從第幾個事件開始。
+- log 只寫到 `$HARE_LOG_DIR/hare-tui.log`，不寫 stderr，免得弄亂畫面。
+
+#### 關掉終端機或 `kill` 時
+
+`hare chat` 和 `hare tui` 收到 SIGHUP（終端機被關掉）或 SIGTERM（`kill <pid>`）時，會先關閉自己建立的 session 再結束，
+正在跑的一輪也會停掉；別人的 session 不動。
+
+- 只有第一個訊號算數。關一次視窗可能送來好幾個 SIGHUP（系統、shell、`uv run` 各送一次），後來的會被忽略，免得清理到一半被打斷。
+- `hare-core` 沒有回應時，最多等 `--timeout` 就放棄並結束（還在連線、建立 session 時，是每個請求各等一次）。等不及就用 `kill -9`。
+- 用 `nohup` 啟動的不理會 SIGHUP，終端機關掉後繼續跑。
+- 終端機已經消失時，結束碼可能是 120（Python 無法把剩下的輸出寫出去），不影響清理。
+- `hare chat --local` 在 `hare-core` 裡沒有 session，收到訊號就直接結束。
+- `kill -9` 和當機沒有機會清理，由 `hare-core` 之後自動關閉，見下一節。
+
+#### 沒人用的 session
+
+client 被 `kill -9`、當掉，或結束時 `hare-core` 沒有回應，它的 session 就會留下來。session 是共用的，別人可能接手，
+原本的 client 也可能回來，所以 `hare-core` 不會在斷線時就關閉它，而是等下面三點連續成立 `HARE_SESSION_IDLE_HOURS`（預設 24 小時）：
+
+- 沒有 turn 在跑。
+- 沒有連線訂閱它，也就是沒有 `hare chat` 在用、沒有 `hare tui` 選中它。只出現在 TUI 的表格裡不算。
+- 建立它的那條連線已經斷了。所以 `hare tui` 開著時，它建立的 session 就算沒選中也不會被關。
+
+有人訂閱或開始一輪，就重新計時。電腦睡眠的時間不算。大約每分鐘檢查一次，關閉時 log 會有一筆
+`closing a session nobody uses`，`hare tui` 的表格也會移除那一列。
+
+關閉後對話歷史就沒了，不能接著聊；記錄檔還在，可以用 `hare replay` 看。用 `--no-record` 建立的沒有記錄檔，內容會完全消失。
 
 #### token 用量
 
@@ -157,6 +215,42 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 - 還沒啟動：`uv run hare-core`。
 - 兩邊的 port 不一樣：檢查 `HARE_PORT`、`.env`、`--port`。兩個指令是在不同目錄執行的話，可能各自讀到不同的 `.env`。
 
+### `hare: cannot reach the agent at 127.0.0.1:7437 (is hare-core running?); or chat without it: hare chat --local`
+
+`hare chat` 預設要連到 `hare-core`。原因同上；不想啟動 `hare-core` 的話，改用 `hare chat --local`。
+
+### `hare: --llm nim needs an API key: set NVIDIA_API_KEY where hare-core runs`
+
+金鑰由 `hare-core` 讀，`hare` 這邊的環境變數和 `.env` 不會送過去。把 `NVIDIA_API_KEY` 設在
+`hare-core` 的環境變數，或放進啟動 `hare-core` 的目錄找得到的 `.env`，再重新啟動 `hare-core`。
+
+### `hare: lost the connection to hare-core: ...`
+
+對話途中 `hare-core` 斷線了（結束碼 1），通常是它被停掉或當掉：看它的 stderr 或 `hare-core.log`。
+那個 session 隨著 `hare-core` 一起消失，記錄檔停在斷線前；重新啟動 `hare-core` 後再開一次 `hare chat`。
+
+### `hare: hare-core refused the turn: turn N is still running`
+
+session 是共用的，另一個 client（例如 `hare tui`）正在這個 session 裡跑一輪。對話沒有結束，等那一輪跑完再送一次。
+
+### `hare: another client closed this session in hare-core`
+
+別的 client 關掉了這個 session（例如在 `hare tui` 按 Ctrl+W），結束碼 1。重新執行 `hare chat` 會開一個新的。
+
+### `hare tui` 的表格裡有沒人在用的 session
+
+建立它的 client 沒有機會清理就結束了：被 `kill -9`、當掉，或當時 `hare-core` 沒有回應。24 小時沒人用，`hare-core` 就會自動關閉它
+（[規則](#沒人用的-session)）。不想等的話，在 `hare tui` 裡選中它，按 Ctrl+W 關閉；記錄檔不受影響。
+
+### session 自己不見了，`hare-core.log` 有 `closing a session nobody uses`
+
+它超過 `HARE_SESSION_IDLE_HOURS` 沒人用，被自動關閉了。內容用 `hare replay` 看記錄檔。想留久一點就調大這個設定，
+或設成 0 不自動關閉，再重新啟動 `hare-core`。
+
+### `hare: turn.start: the message is too long to send (...)`
+
+一句話編碼後超過單行上限 1 MiB（`MAX_LINE_BYTES`），所以沒有送出，對話繼續。把內容存成檔案，讓 agent 用 `read_file` 讀。
+
 ### `hare-core` 印出 `cannot start: hare-core 0.0.1 is already running on 127.0.0.1:7437 (up 3m 12s) ...`
 
 已經有一個 `hare-core` 在那個位址上，而且有回 ping。結束碼 1。
@@ -211,10 +305,10 @@ ping 成功了，只是版本不同。目前不會擋下來，但協議一改就
 
 agent 沒有回應就斷線了。
 
-- 送出的那一行超過 64 KiB：agent 已經無法判斷訊息在哪裡結束，只能斷線。
+- 用別的工具（例如 `nc`）送出超過 1 MiB（`MAX_LINE_BYTES`）的一行：agent 已經無法判斷訊息在哪裡結束，只能斷線。`hare` 自己送出前會先檢查。
 - agent 當掉或被結束了：看它的 stderr。
 
-## `make verify-s0` 失敗
+## `make verify` 失敗
 
 各步驟依序執行，遇到第一個失敗就停下來。
 
