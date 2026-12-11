@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.llm import LLM, LLMReply
@@ -28,9 +29,17 @@ from hare_code.config import Config
 from hare_code.core.app import build_dispatcher
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import LLMFactory, SessionRegistry
-from hare_code.protocol.commands import EmptyResult, SessionCloseCommand
+from hare_code.protocol.commands import (
+    EmptyResult,
+    SessionCloseCommand,
+    TurnCancelCommand,
+    TurnCancelResult,
+    TurnStartCommand,
+    TurnStartResult,
+)
 from hare_code.protocol.envelope import SESSION_NOT_FOUND
 from hare_code.protocol.events import Event, TurnStartedEvent
+from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.rpc_client import RpcCallError, RpcClient
 
 EXPECTED = (
@@ -50,6 +59,7 @@ class Daemon:
     port: int
     server: SocketServer
     session_dir: Path
+    run: Callable[[Coroutine[Any, Any, Any]], Any]  # on hare-core's loop
 
 
 type StartDaemon = Callable[..., Daemon]
@@ -86,7 +96,7 @@ def start_daemon(tmp_path: Path) -> Iterator[StartDaemon]:
             loop.close()
 
         stops.append(stop)
-        return Daemon(server.port, server, session_dir)
+        return Daemon(server.port, server, session_dir, run)
 
     yield start
     for stop in stops:
@@ -252,6 +262,130 @@ def test_hare_core_refuses_the_session(
     assert main(["chat", "--port", str(daemon.port), *flags]) == 2
 
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("where", [[], ["--local"]])
+def test_an_empty_model_means_the_configured_one(
+    home: Path,
+    start_daemon: StartDaemon,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    where: list[str],
+) -> None:
+    daemon = start_daemon()
+    pipe(monkeypatch, "hello\n")
+
+    argv = ["chat", "--port", str(daemon.port), "--model", "", "--no-record", *where]
+    assert main(argv) == 0
+
+    assert "You said: hello" in capsys.readouterr().out
+
+
+# ---- a turn that cannot start; the session is shared with other clients
+
+
+def typing(monkeypatch: pytest.MonkeyPatch, *lines: str | Callable[[], str]) -> None:
+    """input() returns each line in turn, then end of input. A function runs at the prompt."""
+    left = iter(lines)
+
+    def typed(_: str = "") -> str:
+        line = next(left, None)
+        if line is None:
+            raise EOFError
+        return line if isinstance(line, str) else line()
+
+    monkeypatch.setattr("builtins.input", typed)
+
+
+class OtherClient:
+    """Stands in for a `hare tui` using the chat's session."""
+
+    def __init__(self, daemon: Daemon) -> None:
+        self._daemon = daemon
+
+    def _call(
+        self, command: type[BaseModel], method: str, result: type[BaseModel], **params: str
+    ) -> None:
+        (file,) = self._daemon.session_dir.glob("*.jsonl")
+
+        async def call() -> None:
+            async with await RpcClient.connect("127.0.0.1", self._daemon.port) as client:
+                await client.call(method, command(session_id=session_id_of(file), **params), result)
+
+        self._daemon.run(call())
+
+    def start_turn(self, text: str) -> None:
+        self._call(TurnStartCommand, TurnStartCommand.METHOD, TurnStartResult, text=text)
+
+    def cancel_turn(self) -> None:
+        self._call(TurnCancelCommand, TurnCancelCommand.METHOD, TurnCancelResult)
+
+    def close_session(self) -> None:
+        self._call(SessionCloseCommand, SessionCloseCommand.METHOD, EmptyResult)
+
+
+def test_a_refused_turn_does_not_end_the_chat(
+    home: Path,
+    start_daemon: StartDaemon,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    daemon = start_daemon(always(FirstCallHangs()))
+    other = OtherClient(daemon)
+
+    def while_the_other_client_runs_a_turn() -> str:
+        other.start_turn("from the TUI")
+        return "too early"
+
+    def after_it_stopped() -> str:
+        other.cancel_turn()
+        return "now"
+
+    typing(monkeypatch, while_the_other_client_runs_a_turn, after_it_stopped)
+
+    assert main(["chat", "--port", str(daemon.port)]) == 0
+
+    out, err = capsys.readouterr()
+    assert "hare-core refused the turn: turn 1 is still running" in err
+    assert "lost the connection" not in err
+    assert out.endswith("> now\n(fake LLM) You said: from the TUInow\n\n")
+
+
+def test_a_session_closed_by_another_client_ends_the_chat_and_says_so(
+    home: Path,
+    start_daemon: StartDaemon,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    daemon = start_daemon()
+
+    def after_a_close() -> str:
+        OtherClient(daemon).close_session()
+        return "hello?"
+
+    typing(monkeypatch, after_a_close)
+
+    assert main(["chat", "--port", str(daemon.port)]) == 1
+
+    err = capsys.readouterr().err
+    assert "another client closed this session" in err
+    assert "lost the connection" not in err
+
+
+def test_a_line_too_long_to_send_does_not_end_the_chat(
+    home: Path,
+    start_daemon: StartDaemon,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    daemon = start_daemon()
+    pipe(monkeypatch, "x" * MAX_LINE_BYTES + "\nhello\n")
+
+    assert main(["chat", "--port", str(daemon.port), "--no-record"]) == 0
+
+    out, err = capsys.readouterr()
+    assert "the message is too long to send" in err
+    assert out == "> hello\n(fake LLM) You said: hello\n\n"
 
 
 # ---- hare-core missing or gone

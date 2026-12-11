@@ -6,13 +6,19 @@ test needs an LLM that hangs).
 """
 
 import asyncio
+import contextlib
+import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
+from rich.text import Text
+from textual.command import CommandPalette
 from textual.pilot import Pilot
-from textual.widgets import DataTable, Input, Log
+from textual.widgets import DataTable, Footer, Input, Log, Static
+from textual.widgets._footer import FooterKey
 
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.llm import LLMReply
@@ -46,8 +52,9 @@ def workspace(tmp_path: Path) -> Path:
     return path
 
 
-def tui(port: int, workspace: Path) -> HareTui:
-    return HareTui("127.0.0.1", port, SessionCreateCommand(workspace=str(workspace), record=False))
+def tui(port: int, workspace: Path, *, timeout: float = 5.0) -> HareTui:
+    command = SessionCreateCommand(workspace=str(workspace), record=False)
+    return HareTui("127.0.0.1", port, command, timeout=timeout)
 
 
 class FirstCallHangs:
@@ -86,7 +93,7 @@ def transcript(app: App) -> str:
     return re.sub(r"  \d+ms", "  0ms", "\n".join(app.query_one("#transcript", Log).lines))
 
 
-def table(app: App) -> DataTable[str]:
+def table(app: App) -> DataTable[Text]:
     return app.query_one("#sessions", DataTable)
 
 
@@ -307,3 +314,310 @@ async def test_losing_hare_core_exits_1_and_says_why(workspace: Path) -> None:
     assert app.return_code == 1
     assert app.failure is not None
     assert "lost the connection to hare-core" in app.failure
+
+
+# ---- typed text goes only where the user chose
+
+
+def prompt(app: App) -> str:
+    return app.query_one("#prompt", Input).value
+
+
+def status(app: App) -> str:
+    return str(app.query_one("#status", Static).render())
+
+
+def notices(app: App) -> list[str]:
+    return [notice.message for notice in app._notifications]
+
+
+async def test_closing_a_session_does_not_choose_its_neighbour(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    theirs = await other_session(agent_server.port, workspace, "their question")
+    app = tui(agent_server.port, workspace)
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: "their question" in transcript(app))
+        await pilot.press("ctrl+n")
+        await until(pilot, lambda: table(app).row_count == 2)
+        await until(pilot, lambda: transcript(app) == "")
+
+        await pilot.press("ctrl+w")
+        await until(pilot, lambda: table(app).row_count == 1)
+        await pilot.pause(0.1)
+        assert transcript(app).strip() == "(session closed)"
+        assert "No session chosen" in status(app)
+
+        # Nor does a session another client starts now.
+        await other_session(agent_server.port, workspace)
+        await until(pilot, lambda: table(app).row_count == 2)
+        await pilot.pause(0.1)
+        assert "No session chosen" in status(app)
+
+        await ask(pilot, "mine")
+        await until(pilot, lambda: "You said: mine" in transcript(app))
+        assert table(app).row_count == 3  # a new session took it
+        assert cells(app, theirs)[2] == "1"
+
+
+async def test_after_a_close_the_row_under_the_cursor_can_be_chosen(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    await other_session(agent_server.port, workspace, "their question")
+    app = tui(agent_server.port, workspace)
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: "their question" in transcript(app))
+        await pilot.press("ctrl+n")
+        await until(pilot, lambda: table(app).row_count == 2)
+        await pilot.press("ctrl+w")
+        await until(pilot, lambda: table(app).row_count == 1)
+
+        table(app).focus()
+        await pilot.press("enter")
+        await until(pilot, lambda: "their question" in transcript(app))
+
+
+async def test_the_cursor_stays_on_the_watched_session_when_one_above_closes(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    ids = [await other_session(agent_server.port, workspace, f"q{n}") for n in range(3)]
+    app = tui(agent_server.port, workspace)
+    async with app.run_test() as pilot:
+        await until(pilot, lambda: "> q0" in transcript(app))
+        table(app).move_cursor(row=1)
+        await until(pilot, lambda: "> q1" in transcript(app))
+
+        assert await exists(agent_server.port, ids[0])  # closes it
+        await until(pilot, lambda: table(app).row_count == 2)
+        await pilot.pause(0.1)
+
+        assert table(app).cursor_row == table(app).get_row_index(ids[1])
+        assert "> q1" in transcript(app)
+
+
+async def test_a_refused_prompt_stays_in_the_box(
+    hanging_server: SocketServer, workspace: Path
+) -> None:
+    app = tui(hanging_server.port, workspace)
+    async with app.run_test() as pilot:
+        await ask(pilot, "first")
+        await until(pilot, lambda: "> first" in transcript(app))
+        await until(pilot, lambda: prompt(app) == "")
+
+        await ask(pilot, "a long second question")
+        await until(pilot, lambda: notices(app) != [])
+
+        assert "still running" in notices(app)[0]
+        assert prompt(app) == "a long second question"
+
+
+async def test_a_prompt_too_long_to_send_does_not_end_the_tui(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    app = tui(agent_server.port, workspace)
+    async with app.run_test() as pilot:
+        await ask(pilot, "x" * MAX_LINE_BYTES)
+        await until(pilot, lambda: notices(app) != [])
+        assert "too long to send" in notices(app)[0]
+
+        await ask(pilot, "hello")
+        await until(pilot, lambda: "You said: hello" in transcript(app))
+    assert app.failure is None
+
+
+# ---- the command palette on top
+
+
+async def test_keys_of_the_command_palette_do_not_reach_the_session(
+    hanging_server: SocketServer, workspace: Path
+) -> None:
+    app = tui(hanging_server.port, workspace)
+    async with app.run_test() as pilot:
+        await ask(pilot, "first")
+        await until(pilot, lambda: "> first" in transcript(app))
+        (session_id,) = [str(key.value) for key in table(app).rows]
+
+        await pilot.press("ctrl+p")
+        await until(pilot, lambda: isinstance(app.screen, CommandPalette))
+        await pilot.press("ctrl+w")
+        await pilot.press("escape")
+        await until(pilot, lambda: not isinstance(app.screen, CommandPalette))
+        await pilot.pause(0.1)
+        assert cells(app, session_id)[1] == "running"
+        shown = {key.description for key in app.query_one(Footer).query(FooterKey)}
+        assert {"Stop turn", "Close session"} <= shown
+
+        await pilot.press("escape")  # now it is the turn's again
+        await until(pilot, lambda: "! cancelled" in transcript(app))
+
+
+# ---- [brackets] are text, not markup
+
+
+@pytest.mark.parametrize("name", ["app/[slug]", "x[/y]"])
+async def test_a_workspace_with_brackets_is_shown_as_it_is(
+    agent_server: SocketServer, tmp_path: Path, name: str
+) -> None:
+    workspace = tmp_path / name
+    workspace.mkdir(parents=True)
+    app = tui(agent_server.port, workspace)
+    async with app.run_test(size=(250, 40)) as pilot:
+        assert name in status(app)
+        await ask(pilot, "hello")
+        await until(pilot, lambda: "You said: hello" in transcript(app))
+
+        assert name in status(app)
+        (key,) = table(app).rows
+        cell = table(app).get_row(key)[-1]
+        assert isinstance(cell, Text)  # a str would be parsed
+        assert cell.plain.endswith(name)
+
+
+async def test_a_refusal_with_brackets_is_shown_as_it_is(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    app = tui(agent_server.port, workspace)
+    async with app.run_test() as pilot:
+        app._warn("no such thing: x[/y]")
+        await pilot.pause(0.1)
+        assert notices(app) == ["no such thing: x[/y]"]
+
+
+# ---- a scripted hare-core, for what the real one does only at the wrong moment
+
+
+def summary(session_id: str, state: str = "idle", turns: int = 0) -> dict[str, object]:
+    ended = turns - (state == "running")
+    return {
+        "session_id": session_id,
+        "workspace": "/w",
+        "llm_name": "fake LLM",
+        "state": state,
+        "turns": turns,
+        "last_outcome": "finished" if ended else None,
+        "usage": None,
+    }
+
+
+def event(seq: int, session_id: str, body: dict[str, object]) -> dict[str, object]:
+    at = "2026-12-11T00:00:00+00:00"
+    params = {"session_id": session_id, "seq": seq, "at": at, "event": body}
+    return {"jsonrpc": "2.0", "method": "event", "params": params}
+
+
+type Request = dict[str, Any]
+type Answer = Callable[[Request], list[dict[str, object]]]
+
+
+def reply(request: Request, result: dict[str, object]) -> dict[str, object]:
+    return {"jsonrpc": "2.0", "id": request["id"], "result": result}
+
+
+SUBSCRIBED: dict[str, object] = {"last_seq": 0, "turn_running": False, "replay_from": None}
+
+
+@contextlib.asynccontextmanager
+async def scripted_core(answer: Answer) -> AsyncIterator[int]:
+    """Sends everything `answer` returns for a request in one write."""
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while line := await reader.readline():
+            messages = answer(json.loads(line))
+            writer.write(b"".join(json.dumps(m).encode() + b"\n" for m in messages))
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    async with server:
+        yield int(server.sockets[0].getsockname()[1])
+
+
+async def test_events_right_behind_the_snapshot_are_not_undone_by_it(workspace: Path) -> None:
+    def answer(request: Request) -> list[dict[str, object]]:
+        if request["method"] == "core.subscribe":
+            sessions = [summary("s-b"), summary("s-a", "running", 1)]
+            return [
+                reply(request, {"last_seq": 5, "sessions": sessions}),
+                event(6, "s-a", {"type": "session.updated", "summary": summary("s-a", turns=1)}),
+                event(7, "s-b", {"type": "session.closed"}),
+                event(8, "s-c", {"type": "session.created", "summary": summary("s-c")}),
+            ]
+        return [reply(request, SUBSCRIBED)]
+
+    async with scripted_core(answer) as port:
+        app = tui(port, workspace)
+        async with app.run_test() as pilot:
+            await until(pilot, lambda: table(app).row_count == 2)
+            await pilot.pause(0.1)
+            assert cells(app, "s-a")[:4] == ["s-a", "idle", "1", "finished"]
+            assert cells(app, "s-c")[1] == "idle"
+            assert status(app).startswith("s-a")  # the first that is still there
+
+
+async def test_a_failed_unsubscribe_does_not_stop_the_switch(workspace: Path) -> None:
+    subscribed: list[str] = []
+
+    def answer(request: Request) -> list[dict[str, object]]:
+        match request["method"]:
+            case "core.subscribe":
+                sessions = [summary("s-a"), summary("s-b")]
+                return [reply(request, {"last_seq": 0, "sessions": sessions})]
+            case "session.unsubscribe":  # s-a was closed; session.closed is on its way
+                error = {"code": SESSION_NOT_FOUND, "message": "Session not found"}
+                return [{"jsonrpc": "2.0", "id": request["id"], "error": error}]
+            case _:
+                subscribed.append(request["params"]["session_id"])
+                return [reply(request, SUBSCRIBED)]
+
+    async with scripted_core(answer) as port:
+        app = tui(port, workspace)
+        async with app.run_test() as pilot:
+            await until(pilot, lambda: subscribed == ["s-a"])
+            table(app).move_cursor(row=1)
+            await until(pilot, lambda: subscribed == ["s-a", "s-b"])
+            assert notices(app) == []
+
+
+async def test_a_failed_subscribe_can_be_tried_again(workspace: Path) -> None:
+    asked: list[Request] = []
+
+    def answer(request: Request) -> list[dict[str, object]]:
+        if request["method"] == "core.subscribe":
+            return [reply(request, {"last_seq": 0, "sessions": [summary("s-a", turns=1)]})]
+        asked.append(request)
+        if len(asked) == 1:
+            return []  # no reply in time
+        started = event(1, "s-a", {"type": "turn.started", "turn": 1, "text": "hi"})
+        # The late replay of the first subscribe, then the second's.
+        return [started, started, reply(request, {**SUBSCRIBED, "last_seq": 1, "replay_from": 1})]
+
+    async with scripted_core(answer) as port:
+        app = tui(port, workspace, timeout=0.2)
+        async with app.run_test() as pilot:
+            await until(pilot, lambda: "choose it again" in status(app))
+            assert "no reply within" in notices(app)[0]
+
+            table(app).focus()
+            await pilot.press("enter")
+            await until(pilot, lambda: len(asked) == 2 and "hi" in transcript(app))
+            assert transcript(app) == "> hi\n"
+            assert status(app).startswith("s-a")
+
+
+async def test_a_turn_start_without_a_reply_is_reported(workspace: Path) -> None:
+    def answer(request: Request) -> list[dict[str, object]]:
+        match request["method"]:
+            case "core.subscribe":
+                return [reply(request, {"last_seq": 0, "sessions": [summary("s-a")]})]
+            case "turn.start":
+                return []
+            case _:
+                return [reply(request, SUBSCRIBED)]
+
+    async with scripted_core(answer) as port:
+        app = tui(port, workspace, timeout=0.2)
+        async with app.run_test() as pilot:
+            await ask(pilot, "my question")
+            await until(pilot, lambda: notices(app) != [])
+            assert "turn.start: no reply within" in notices(app)[0]
+            assert prompt(app) == "my question"
+            assert app.return_code is None

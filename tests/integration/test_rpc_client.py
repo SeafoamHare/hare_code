@@ -12,13 +12,20 @@ import pytest
 
 from hare_code.core.dispatch import Connection, Dispatcher, DispatchTable
 from hare_code.core.server import SocketServer
-from hare_code.protocol.commands import PingCommand, PongResult
+from hare_code.protocol.commands import (
+    PingCommand,
+    PongResult,
+    TurnStartCommand,
+    TurnStartResult,
+)
 from hare_code.protocol.envelope import METHOD_NOT_FOUND
 from hare_code.protocol.events import EventNotification, EventParams, TurnStartedEvent
+from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.rpc_client import (
     AgentTimeout,
     AgentUnavailable,
     ProtocolError,
+    RequestTooLarge,
     RpcCallError,
     RpcClient,
 )
@@ -383,3 +390,34 @@ async def test_giving_up_on_wait_closed_leaves_the_connection_open(
                 await client.wait_closed()
 
         await call_ping(client)
+
+
+# ---- a request too long for a line
+
+
+async def test_a_request_too_long_for_a_line_fails_only_that_call(
+    agent_server: SocketServer,
+) -> None:
+    command = TurnStartCommand(session_id="s-1", text="x" * MAX_LINE_BYTES)
+    async with await RpcClient.connect("127.0.0.1", agent_server.port) as client:
+        with pytest.raises(RequestTooLarge, match="too long to send"):
+            await client.call(TurnStartCommand.METHOD, command, TurnStartResult)
+
+        assert (await call_ping(client)).uptime_ms >= 0
+
+
+async def test_the_longest_line_the_agent_reads_is_still_sent(agent_server: SocketServer) -> None:
+    def length(text: str) -> int:
+        params = {"session_id": "s-1", "text": text}
+        request = {"jsonrpc": "2.0", "id": 1, "method": TurnStartCommand.METHOD, "params": params}
+        return len(json.dumps(request, separators=(",", ":"))) + 1  # + 1: the newline
+
+    text = "x" * (MAX_LINE_BYTES - length(""))
+    command = TurnStartCommand(session_id="s-1", text=text)
+    async with await RpcClient.connect("127.0.0.1", agent_server.port) as client:
+        with pytest.raises(RpcCallError, match="Session not found"):  # it was read and answered
+            await client.call(TurnStartCommand.METHOD, command, TurnStartResult)
+
+        longer = TurnStartCommand(session_id="s-1", text=text + "x")
+        with pytest.raises(RequestTooLarge):
+            await client.call(TurnStartCommand.METHOD, longer, TurnStartResult)

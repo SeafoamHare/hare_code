@@ -40,7 +40,7 @@ cp .env.example .env
 | 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare tui` | `hare replay` |
 |---|---|---|---|---|---|
 | 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | Ctrl+Q | 整個檔案都顯示完 |
-| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`，或對話途中和它斷線 | 同左；原因在畫面還原後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
+| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`、對話途中和它斷線，或 session 被別的 client 關掉 | 連不到 `hare-core`，或途中和它斷線；原因在畫面還原後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
 | 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效、命令列參數錯誤，或 log 無法寫入 | 設定無效，或命令列參數錯誤 |
 | 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — | — |
 
@@ -80,13 +80,15 @@ cp .env.example .env
 | 按鍵 | 作用 |
 |---|---|
 | 方向鍵 | 選另一個 session：退訂原本的，訂閱新的並從頭重播（`since_seq=0`） |
-| Enter | 在選中的 session 開始一輪；還沒有 session 時先建立一個 |
+| Enter（輸入框） | 在選中的 session 開始一輪；沒有選中的 session 時先建立一個。`hare-core` 不接受時，文字留在輸入框裡 |
+| Enter（表格） | 選游標所在的 session，用在關掉 session 之後 |
 | Ctrl+N | 建立新的 session 並選中它 |
 | Esc | 停掉選中的 session 正在跑的這一輪（`turn.cancel`） |
 | Ctrl+W | 關閉選中的 session（`session.close`），不論是誰建立的 |
 | Ctrl+Q | 離開，並關閉這個 TUI 自己建立的 session；別人的 session 不動 |
 
 - session 是共用的：別的終端機的 `hare chat` 開的 session 也會出現在表格裡，也可以在 TUI 裡對它下指令。
+- 選中的 session 關閉之後，不會自動改選別的 session，免得打到一半的字送進別人的 session；在表格裡選一個，或直接輸入來開新的。
 - 重播只到 `hare-core` 緩衝區保留的最近 1000 個事件；更早的事件只在 session 檔裡，畫面上會註明從第幾個事件開始。
 - log 只寫到 `$HARE_LOG_DIR/hare-tui.log`，不寫 stderr，免得弄亂畫面。
 
@@ -198,6 +200,18 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 對話途中 `hare-core` 斷線了（結束碼 1），通常是它被停掉或當掉：看它的 stderr 或 `hare-core.log`。
 那個 session 隨著 `hare-core` 一起消失，記錄檔停在斷線前；重新啟動 `hare-core` 後再開一次 `hare chat`。
 
+### `hare: hare-core refused the turn: turn N is still running`
+
+session 是共用的，另一個 client（例如 `hare tui`）正在這個 session 裡跑一輪。對話沒有結束，等那一輪跑完再送一次。
+
+### `hare: another client closed this session in hare-core`
+
+別的 client 關掉了這個 session（例如在 `hare tui` 按 Ctrl+W），結束碼 1。重新執行 `hare chat` 會開一個新的。
+
+### `hare: turn.start: the message is too long to send (...)`
+
+一句話編碼後超過單行上限 1 MiB（`MAX_LINE_BYTES`），所以沒有送出，對話繼續。把內容存成檔案，讓 agent 用 `read_file` 讀。
+
 ### `hare-core` 印出 `cannot start: hare-core 0.0.1 is already running on 127.0.0.1:7437 (up 3m 12s) ...`
 
 已經有一個 `hare-core` 在那個位址上，而且有回 ping。結束碼 1。
@@ -252,7 +266,7 @@ ping 成功了，只是版本不同。目前不會擋下來，但協議一改就
 
 agent 沒有回應就斷線了。
 
-- 送出的那一行超過 1 MiB（`MAX_LINE_BYTES`）：agent 已經無法判斷訊息在哪裡結束，只能斷線。
+- 用別的工具（例如 `nc`）送出超過 1 MiB（`MAX_LINE_BYTES`）的一行：agent 已經無法判斷訊息在哪裡結束，只能斷線。`hare` 自己送出前會先檢查。
 - agent 當掉或被結束了：看它的 stderr。
 
 ## `make verify` 失敗

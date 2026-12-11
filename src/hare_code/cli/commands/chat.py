@@ -26,8 +26,9 @@ as `> text`, so the output reads exactly like `hare replay` of the session.
 
 Exit codes: 0 on Ctrl+D or end of input; 2 for a bad flag, an unwritable log or session
 file, or a session hare-core refuses (missing API key, bad workspace); 1 when hare-core
-cannot be reached or goes away; 130 on Ctrl+C at the prompt. Ctrl+C during a turn only
-stops that turn.
+cannot be reached or goes away, or another client closed the session; 130 on Ctrl+C at the
+prompt. Ctrl+C during a turn only stops that turn, and a turn hare-core refuses (another
+client's is running in this session) is reported and the chat goes on.
 """
 
 import argparse
@@ -53,9 +54,9 @@ from hare_code.config import Config
 from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
 from hare_code.protocol.commands import SessionCreateCommand
-from hare_code.protocol.envelope import INVALID_PARAMS, LLM_UNAVAILABLE
+from hare_code.protocol.envelope import INVALID_PARAMS, LLM_UNAVAILABLE, SESSION_NOT_FOUND
 from hare_code.protocol.events import EventParams
-from hare_code.rpc_client import AgentUnavailable, ClientError, RpcCallError
+from hare_code.rpc_client import AgentUnavailable, ClientError, RequestTooLarge, RpcCallError
 
 log = logging.getLogger(__name__)
 
@@ -141,10 +142,22 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
         )
 
         def turn(text: str) -> None:
-            loop.run(session.run_turn(text))
+            # Only this turn failed, not the chat: sessions are shared, so another client
+            # (hare tui) may be running a turn in this one.
+            try:
+                loop.run(session.run_turn(text))
+            except RpcCallError as exc:
+                if exc.error.code == SESSION_NOT_FOUND:
+                    raise
+                print(f"hare: hare-core refused the turn: {exc.error.message}", file=sys.stderr)
+            except RequestTooLarge as exc:
+                print(f"hare: {exc}", file=sys.stderr)
 
         try:
             return _repl(turn, interactive)
+        except RpcCallError:  # turn() lets only SESSION_NOT_FOUND through
+            print("hare: another client closed this session in hare-core", file=sys.stderr)
+            return 1
         except ClientError as exc:
             print(f"hare: lost the connection to hare-core: {exc}", file=sys.stderr)
             return 1
@@ -160,7 +173,7 @@ def session_command(args: argparse.Namespace) -> SessionCreateCommand:
         # Absolute: hare-core would read a relative path against its own cwd.
         workspace=str((args.workspace or Path.cwd()).absolute()),
         llm=args.llm,
-        model=args.model,
+        model=args.model or None,  # --model "": the configured one, as with --local
         max_steps=args.max_steps,
         record=not args.no_record,
     )

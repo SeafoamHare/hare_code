@@ -22,10 +22,11 @@ Each way a call can fail raises its own ClientError subclass:
     connect or reply times out         AgentTimeout
     reply breaks the protocol          ProtocolError   (bad line, unknown id, result shape)
     agent answered with an error       RpcCallError    (carries the JSON-RPC ErrorObject)
+    request longer than one line       RequestTooLarge (never sent: the agent would hang up)
 
-A timeout or a cancel fails only that call: the connection stays usable. A lost
-connection, or a line that breaks the protocol, fails every waiting call and closes
-the connection; every later call raises AgentUnavailable: open a new one. An
+A timeout, a cancel or a request too large fails only that call: the connection stays
+usable. A lost connection, or a line that breaks the protocol, fails every waiting call
+and closes the connection; every later call raises AgentUnavailable: open a new one. An
 RpcCallError or a result-shape ProtocolError leaves the connection usable.
 """
 
@@ -69,6 +70,10 @@ class AgentTimeout(ClientError):
 
 class ProtocolError(ClientError):
     pass
+
+
+class RequestTooLarge(ClientError):
+    """The request does not fit on a line (MAX_LINE_BYTES), so it was not sent."""
 
 
 class RpcCallError(ClientError):
@@ -129,16 +134,23 @@ class RpcClient:
                 f"{method}: connection closed after it {self._broken}; reconnect"
             )
         request_id = next(self._ids)
-        self._last_id = request_id
         request = JsonRpcRequest(
             jsonrpc="2.0", id=request_id, method=method, params=params.model_dump(mode="json")
         )
+        line = request.model_dump_json().encode() + b"\n"
+        if len(line) > MAX_LINE_BYTES:
+            # The agent cannot read such a line and would drop the connection.
+            raise RequestTooLarge(
+                f"{method}: the message is too long to send "
+                f"({len(line)} bytes; the limit is {MAX_LINE_BYTES})"
+            )
+        self._last_id = request_id
         # Registered before the request goes out: the reply may arrive before we await it.
         future: asyncio.Future[JsonRpcResponse] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = (method, future)
         try:
             async with asyncio.timeout(timeout):
-                await self._send(method, request)
+                await self._send(method, request_id, line)
                 response = await future
         except TimeoutError as exc:
             raise AgentTimeout(f"{method}: no reply within {timeout}s") from exc
@@ -154,16 +166,16 @@ class RpcClient:
             # Typically client and agent run different versions of the protocol.
             raise ProtocolError(f"{method}: result does not match {result_model.__name__}") from exc
 
-    async def _send(self, method: str, request: JsonRpcRequest) -> None:
+    async def _send(self, method: str, request_id: int, line: bytes) -> None:
         # write() is synchronous and takes the whole line, so overlapping calls never
         # interleave half lines.
-        self._writer.write(request.model_dump_json().encode() + b"\n")
+        self._writer.write(line)
         try:
             await self._writer.drain()
         except OSError as exc:
             # Turned into AgentUnavailable here: a socket-level ETIMEDOUT is a TimeoutError,
             # and call() must not mistake it for its own timeout.
-            self._pending.pop(int(request.id), None)
+            self._pending.pop(request_id, None)
             self._fail(AgentUnavailable, "lost the connection")
             raise AgentUnavailable(f"{method}: connection lost") from exc
 
