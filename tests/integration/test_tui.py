@@ -101,6 +101,12 @@ def cells(app: App, session_id: str) -> list[str]:
     return [str(cell) for cell in table(app).get_row(session_id)]
 
 
+def drawn(app: App, session_id: str) -> str:
+    """The session's row as it is on screen: cells() has the values even when cut off."""
+    row = table(app).get_row_index(session_id) + 1  # below the header
+    return "".join(segment.text for segment in table(app).render_line(row))
+
+
 async def until(pilot: Pilot[None], check: Callable[[], bool], timeout: float = 3) -> None:
     async with asyncio.timeout(timeout):
         while not check():
@@ -551,6 +557,42 @@ async def test_events_right_behind_the_snapshot_are_not_undone_by_it(workspace: 
             assert cells(app, "s-a")[:4] == ["s-a", "idle", "1", "finished"]
             assert cells(app, "s-c")[1] == "idle"
             assert status(app).startswith("s-a")  # the first that is still there
+
+
+async def test_the_columns_widen_for_longer_values(workspace: Path) -> None:
+    usage = {"input_tokens": 3072, "output_tokens": 224}
+    running = summary("s-a", "running", 1)
+    finished = {**summary("s-a", turns=1), "usage": usage}
+
+    def answer(request: Request) -> list[dict[str, object]]:
+        match request["method"]:
+            case "core.subscribe":
+                return [reply(request, {"last_seq": 0, "sessions": [summary("s-a")]})]
+            case "turn.start":
+                updated = event(1, "s-a", {"type": "session.updated", "summary": running})
+                return [reply(request, {"turn": 1}), updated]
+            case "turn.cancel":  # Esc below: a later request to answer with the turn's end
+                updated = event(2, "s-a", {"type": "session.updated", "summary": finished})
+                return [reply(request, {"cancelled": True}), updated]
+            case _:
+                return [reply(request, SUBSCRIBED)]
+
+    async with scripted_core(answer) as port:
+        app = tui(port, workspace)
+        async with app.run_test(size=(120, 30)) as pilot:
+            # Drawn once with the short values: that is when the columns get their width.
+            await until(pilot, lambda: table(app).row_count == 1 and "idle" in drawn(app, "s-a"))
+
+            await ask(pilot, "hi")
+            await until(pilot, lambda: cells(app, "s-a")[1] == "running")
+            await pilot.pause()
+            assert "running" in drawn(app, "s-a")
+
+            await pilot.press("escape")
+            await until(pilot, lambda: cells(app, "s-a")[1] == "idle")
+            await pilot.pause()
+            assert "finished" in drawn(app, "s-a")
+            assert "in 3072 out 224" in drawn(app, "s-a")
 
 
 async def test_a_failed_unsubscribe_does_not_stop_the_switch(workspace: Path) -> None:

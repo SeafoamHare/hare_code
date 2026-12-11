@@ -357,7 +357,8 @@ class HareTui(App[None]):
         self._summaries[summary.session_id] = summary
         table = self._table()
         for column, value in zip(COLUMNS, _cells(summary), strict=True):
-            table.update_cell(summary.session_id, column, value)
+            # Without update_width a longer value is cut: "in 3072 out 224" showed "in 307".
+            table.update_cell(summary.session_id, column, value, update_width=True)
 
     def _remove_row(self, session_id: str) -> None:
         if self._summaries.pop(session_id, None) is None:
