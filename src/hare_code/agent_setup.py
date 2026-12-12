@@ -8,7 +8,7 @@ from typing import Literal
 
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.llm import LLM
-from hare_code.agent.openai_chat import OpenAIChatLLM
+from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.config import Config
 
 SYSTEM_PROMPT = (
@@ -18,10 +18,13 @@ SYSTEM_PROMPT = (
 type LLMChoice = Literal["echo", "nim"]
 
 
-def make_llm(choice: LLMChoice, model: str | None, config: Config) -> tuple[LLM | None, str]:
+def make_llm(
+    choice: LLMChoice, model: str | None, config: Config, observe: HttpObserver | None = None
+) -> tuple[LLM | None, str]:
     """The LLM `choice` names, and a name to show for it; None when its API key is missing.
 
     model: for nim, the model to use; None means config.nim_model. echo ignores it.
+    observe: hears nim's HTTP attempts (OpenAIChatLLM); echo makes none.
     """
     if choice == "echo":
         return EchoLLM(), "fake LLM"
@@ -29,6 +32,9 @@ def make_llm(choice: LLMChoice, model: str | None, config: Config) -> tuple[LLM 
     if config.nim_api_key is None:
         return None, model
     llm = OpenAIChatLLM(
-        api_key=config.nim_api_key.get_secret_value(), model=model, base_url=config.nim_base_url
+        api_key=config.nim_api_key.get_secret_value(),
+        model=model,
+        base_url=config.nim_base_url,
+        observe=observe,
     )
     return llm, f"NIM {model}"

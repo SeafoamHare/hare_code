@@ -44,6 +44,7 @@ from hare_code import agent_setup
 from hare_code.agent.events import Record, TurnCancelled, TurnFailed, TurnFinished, TurnStarted
 from hare_code.agent.llm import LLM, Usage
 from hare_code.agent.loop import DEFAULT_MAX_STEPS
+from hare_code.agent.openai_chat import HttpObserver
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
 from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
@@ -51,6 +52,7 @@ from hare_code.agent_setup import SYSTEM_PROMPT, LLMChoice
 from hare_code.config import Config
 from hare_code.core.dispatch import Connection, DispatchTable, RpcError
 from hare_code.core.overview import OverviewBus
+from hare_code.core.trace import Tracer
 from hare_code.core.wire import wire_usage
 from hare_code.protocol.commands import (
     CoreSubscribeCommand,
@@ -85,8 +87,9 @@ OVERVIEW_KEY = "core"
 # How often to look for sessions nobody uses (sooner when the limit itself is shorter).
 UNUSED_CHECK_S = 60.0
 
-# (llm, model) -> (the LLM, or None when its API key is missing; a name to show for it)
-type LLMFactory = Callable[[LLMChoice, str | None], tuple[LLM | None, str]]
+# (llm, model, who hears its HTTP calls) -> (the LLM, or None when its API key is
+# missing; a name to show for it)
+type LLMFactory = Callable[[LLMChoice, str | None, HttpObserver | None], tuple[LLM | None, str]]
 
 
 def new_session_id() -> str:
@@ -179,16 +182,22 @@ class SessionRegistry:
         make_llm: LLMFactory | None = None,
         new_id: Callable[[], str] = new_session_id,
         clock: Callable[[], float] = time.monotonic,
+        tracer: Tracer | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
-        as in `hare chat`."""
+        as in `hare chat`.
+
+        tracer: hare-core's trace, when it is on. Each session then gets a SessionTrace
+        that hears its events and its LLM's HTTP calls (docs/design/trace.md).
+        """
         self._config = config
         self._make_llm: LLMFactory = make_llm or (
-            lambda choice, model: agent_setup.make_llm(choice, model, config)
+            lambda choice, model, observe: agent_setup.make_llm(choice, model, config, observe)
         )
         self._new_id = new_id
         self._clock = clock
         self._idle_limit_s = config.session_idle_hours * 3600
+        self._tracer = tracer
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -215,13 +224,17 @@ class SessionRegistry:
         if self._closed:
             raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
         context = self._workspace(command.workspace)
-        llm, llm_name = self._make_llm(command.llm, command.model)
+        # The id comes first: the session's trace, and so its LLM, need it.
+        session_id = self._new_id()
+        trace = self._tracer.session(session_id) if self._tracer is not None else None
+        llm, llm_name = self._make_llm(
+            command.llm, command.model, trace.on_llm_http if trace is not None else None
+        )
         if llm is None:
             raise RpcError(
                 LLM_UNAVAILABLE,
                 f"{command.llm} needs an API key: set NVIDIA_API_KEY where hare-core runs",
             )
-        session_id = self._new_id()
         recorder = self._recorder(session_id) if command.record else None
         runner = AgentRunner(
             llm=llm,
@@ -232,6 +245,10 @@ class SessionRegistry:
         )
         use = _Use(self._clock)
         session = _Session(session_id, runner, use, str(context.workspace), llm_name)
+        if trace is not None:
+            # Before _observe, which pushes the overview's events at once: in the trace, an
+            # event must come before the pushes it causes.
+            runner.subscribe(trace.on_record)
         runner.subscribe(lambda record: self._observe(session, record))
         self._sessions[session_id] = session
         # Not the key of a subscription: the creator may also subscribe, and unsubscribe.

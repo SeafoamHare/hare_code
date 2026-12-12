@@ -77,7 +77,8 @@ async def hanging_server() -> AsyncIterator[SocketServer]:
     """hare-core whose sessions' first LLM call never returns."""
     llm = FirstCallHangs()
     sessions = SessionRegistry(
-        Config(session_dir=None, log_dir=None), make_llm=lambda choice, model: (llm, "fake LLM")
+        Config(session_dir=None, log_dir=None),
+        make_llm=lambda choice, model, observe: (llm, "fake LLM"),
     )
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()

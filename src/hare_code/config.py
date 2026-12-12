@@ -34,6 +34,7 @@ ENV_VARS = {
     "log_backup_count": "HARE_LOG_BACKUP_COUNT",
     "session_dir": "HARE_SESSION_DIR",
     "session_idle_hours": "HARE_SESSION_IDLE_HOURS",
+    "trace_dir": "HARE_TRACE_DIR",
     # The provider's own variable name, so a key already exported for other tools works.
     "nim_api_key": "NVIDIA_API_KEY",
     "nim_model": "HARE_NIM_MODEL",
@@ -68,6 +69,9 @@ class Config(BaseModel):
     session_dir: Path | None = Path("~/.hare/sessions").expanduser()
     # hare-core closes a session nobody has used for this long (core/sessions.py). 0: never.
     session_idle_hours: float = Field(default=24, ge=0, allow_inf_nan=False)
+    # hare-core's trace (docs/design/trace.md): each run gets a directory in here. None
+    # (the default, or set to empty): no trace.
+    trace_dir: Path | None = None
 
     # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
     nim_api_key: SecretStr | None = None
@@ -89,7 +93,7 @@ class Config(BaseModel):
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("log_dir", "session_dir", mode="before")
+    @field_validator("log_dir", "session_dir", "trace_dir", mode="before")
     @classmethod
     def _expand_or_disable(cls, value: object) -> object:
         if isinstance(value, str | Path):

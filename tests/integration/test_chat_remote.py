@@ -150,7 +150,7 @@ class FirstCallHangs:
 
 
 def always(llm: LLM) -> LLMFactory:
-    return lambda choice, model: (llm, "fake LLM")
+    return lambda choice, model, observe: (llm, "fake LLM")
 
 
 # ---- a chat

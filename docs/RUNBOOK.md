@@ -13,6 +13,7 @@
 | `HARE_LOG_BACKUP_COUNT` | `5` | 保留幾個舊檔（`hare-core.log.1` … `.5`），0 表示不保留 |
 | `HARE_SESSION_DIR` | `~/.hare/sessions` | 每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄。透過 `hare-core` 對話時由 `hare-core` 寫，看的是 `hare-core` 的設定；`hare chat --local` 才看 `hare` 這邊的 |
 | `HARE_SESSION_IDLE_HOURS` | `24` | `hare-core` 自動關閉連續這麼多小時沒人用的 session（[規則](#沒人用的-session)）；可以有小數，0 表示不自動關閉 |
+| `HARE_TRACE_DIR` | （空：關閉） | `hare-core` 的 trace：每次啟動在這裡開一個 `<時間>-<pid>/` 目錄，把連線、請求與回應、事件、推送和 LLM 的 HTTP 請求寫在同一條時間線上，見下面的 [trace](#trace)。內容包含對話和 LLM 的完整 body，只在查問題時打開 |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
@@ -20,7 +21,7 @@
 優先順序，高的先：
 
 1. 命令列參數：`--host`、`--port`（`hare ping`、`hare chat` 另有 `--timeout`，每次請求等幾秒，預設 5；
-   `hare-core` 另有 `--log-level`、`--log-format`、`--log-dir`）
+   `hare-core` 另有 `--log-level`、`--log-format`、`--log-dir`、`--trace-dir`）
 2. 真正的環境變數
 3. `.env`：從目前目錄往上找到的第一個
 4. 內建預設（`src/hare_code/protocol/transport.py`）
@@ -191,6 +192,60 @@ jq -c 'select(.msg == "effective config") | .config' ~/.hare/logs/hare-core.log
 每條連線的開啟與關閉都會記一筆。handler 失敗時，完整 traceback 只會出現在 log 裡；client 只會收到 `-32603 Internal error`。
 日後加入 API key 這類祕密時，要宣告成 `SecretStr`，啟動時印出設定才會顯示成 `**********`。
 
+### trace
+
+log 只說 `hare-core` 起來了、哪裡出錯了。要知道「請求到了沒、回了什麼、事件推給了誰、LLM 收到什麼、花了多久」，
+就開 trace：
+
+```bash
+hare-core --trace-dir ~/.hare/traces
+```
+
+啟動那行 log 多一個 `trace=` 欄位，就是這次的目錄：
+
+```text
+~/.hare/traces/20261212-101502-49718/
+  trace.jsonl                 # 一行一筆，依發生順序
+  llm/000014-request.json     # 送給 LLM 的完整 body
+  llm/000016-response.json    # LLM 回的完整 body；不是 JSON 時（例如錯誤頁）副檔名是 .txt
+```
+
+目錄是 `0700`、檔案是 `0600`。HTTP header 不記，API key 不會出現在 trace 裡；但對話和 workspace 的檔案內容會。
+
+每一行是 `{"n", "t_ms", "ts", "record"}`：`n` 從 1 起算，`t_ms` 是啟動後的毫秒數，耗時就是兩筆的 `t_ms` 相減。
+`record.kind` 有這幾種：
+
+| kind | 什麼時候 | 用來串連的欄位 |
+|---|---|---|
+| `conn.opened`、`conn.closed` | 連線開、關 | `conn`（`c1`、`c2`…，和 log 的 `conn` 欄位相同） |
+| `rpc.request`、`rpc.notification` | 收到一行請求 | `conn` + `id` |
+| `rpc.response` | 寫出一行回應 | `conn` + `id` |
+| `event` | session 的 EventBus 發出事件 | `session_id` + `seq`，另有 `turn`、`step` |
+| `push` | 一個事件寫到一條連線 | `conn`，以及 `stream`（`session` 或 `overview`）+ `session_id` + `seq` |
+| `llm.http.request`、`llm.http.response`、`llm.http.error` | 每一次 HTTP 嘗試 | `session_id` + `turn` + `step` + `attempt` |
+| `line.unparsed` | 看不懂的一行 | `conn`、`direction`、前 200 bytes |
+
+常用的查法：
+
+```bash
+cd ~/.hare/traces/20261212-101502-49718
+```
+
+```bash
+jq -c 'select(.record.kind == "rpc.request" or .record.kind == "rpc.response") | [.t_ms, .record.kind, .record.conn, .record.id, .record.method // .record.result // .record.error]' trace.jsonl
+```
+
+```bash
+jq -c 'select(.record.kind == "push" and .record.seq == 3 and .record.stream == "session") | [.t_ms, .record.conn, .record.type]' trace.jsonl
+```
+
+```bash
+jq -c 'select(.record.kind | startswith("llm.http")) | [.t_ms, .record.turn, .record.step, .record.attempt, .record.status, .record.body_file]' trace.jsonl
+```
+
+寫入 trace 失敗時（例如磁碟滿了），`hare-core.log` 記一筆 `cannot write the trace; tracing is off from here on`，
+之後不再寫，agent 照常運作。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -268,6 +323,10 @@ lsof -nP -iTCP:7437 -sTCP:LISTEN
 ```
 
 結束那個程式，或者讓 `hare-core` 和 client 一起換 port。
+
+### `hare-core` 印出 `cannot open the trace in ...`
+
+`HARE_TRACE_DIR` 或 `--trace-dir` 的目錄無法建立，結束碼 2。改成可以寫的目錄，或者設成空字串關掉 trace。
 
 ### `hare-core: cannot open the log file in ...`
 

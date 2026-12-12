@@ -119,6 +119,13 @@ def test_empty_log_dir_disables_the_file() -> None:
     assert load_config({"HARE_LOG_DIR": ""}).log_dir is None
 
 
+def test_trace_is_off_unless_a_directory_is_given() -> None:
+    assert Config().trace_dir is None
+    assert load_config({"HARE_TRACE_DIR": ""}).trace_dir is None
+    assert load_config({"HARE_TRACE_DIR": "~/t"}).trace_dir == Path.home() / "t"
+    assert with_overrides(load_config({"HARE_TRACE_DIR": "/x"}), trace_dir="").trace_dir is None
+
+
 def test_log_dir_expands_home() -> None:
     assert load_config({"HARE_LOG_DIR": "~/x"}).log_dir == Path.home() / "x"
 
