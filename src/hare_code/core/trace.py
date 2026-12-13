@@ -24,7 +24,7 @@ and adds the session, turn and step those belong to. Nothing else in hare-core k
 about tracing.
 
 Tracing must never break hare-core: every callback here catches and logs its own errors,
-and the writer turns itself off after the first write that fails.
+and a write that fails skips its entry, leaving a gap in `n` for readers to report.
 """
 
 import contextlib
@@ -35,10 +35,11 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Annotated, Any, ClassVar, Literal, Protocol, Self, assert_never, get_args
+from typing import Any, Protocol, Self, assert_never, get_args
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import JsonValue, ValidationError
 
+import hare_code
 from hare_code.agent.events import (
     AgentEvent,
     LLMReplied,
@@ -55,6 +56,27 @@ from hare_code.agent.llm import Usage
 from hare_code.agent.openai_chat import HttpEvent, HttpFailed, HttpReceived, HttpSent
 from hare_code.core.overview import OverviewEvent
 from hare_code.protocol.events import EVENT_METHOD
+from hare_code.protocol.trace import (
+    LLM_DIR_NAME,
+    TRACE_FILE_NAME,
+    ConnClosed,
+    ConnOpened,
+    Direction,
+    EventRecord,
+    LineUnparsed,
+    LLMHttpError,
+    LLMHttpRequest,
+    LLMHttpResponse,
+    Push,
+    RpcNotification,
+    RpcRequest,
+    RpcResponse,
+    TraceClosed,
+    TraceEntry,
+    TraceRecord,
+    TraceStarted,
+    WithBody,
+)
 
 log = logging.getLogger(__name__)
 
@@ -63,155 +85,11 @@ log = logging.getLogger(__name__)
 TEXT_LIMIT = 4096
 # How much of a line that is not JSON-RPC is kept, to tell what it was.
 HEAD_BYTES = 200
-TRACE_FILE_NAME = "trace.jsonl"
-LLM_DIR_NAME = "llm"
 
 # The overview's events are numbered by its own bus, a session's by the session's.
 OVERVIEW_TYPES: frozenset[str] = frozenset(
     event.model_fields["type"].default for event in get_args(OverviewEvent.__value__)
 )
-
-type Direction = Literal["in", "out"]
-type Stream = Literal["session", "overview"]
-
-
-# ---- records: what happened, data only ----
-
-
-class _Record(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-class ConnOpened(_Record):
-    kind: Literal["conn.opened"] = "conn.opened"
-    conn: str
-    peer: str  # the client's address: its port is the client's own end of the connection
-
-
-class ConnClosed(_Record):
-    kind: Literal["conn.closed"] = "conn.closed"
-    conn: str
-
-
-class RpcRequest(_Record):
-    kind: Literal["rpc.request"] = "rpc.request"
-    conn: str
-    id: JsonValue  # whatever the client sent, even an id the dispatcher will refuse
-    method: str
-    params: JsonValue
-    truncated: bool = False
-
-
-class RpcNotification(_Record):
-    kind: Literal["rpc.notification"] = "rpc.notification"
-    conn: str
-    method: str
-    params: JsonValue
-    truncated: bool = False
-
-
-class RpcResponse(_Record):
-    """Recorded once the line is written, so it pairs with its request by conn and id."""
-
-    kind: Literal["rpc.response"] = "rpc.response"
-    conn: str
-    id: JsonValue
-    result: JsonValue = None
-    error: JsonValue = None
-    truncated: bool = False
-
-
-class Push(_Record):
-    """One event written to one connection. stream + session_id + seq name the event."""
-
-    kind: Literal["push"] = "push"
-    conn: str
-    stream: Stream
-    session_id: str
-    seq: int
-    type: str
-    # The event's own `truncated`, as sent: cut to fit a line, or for tool.finished, a
-    # preview shorter than the result.
-    truncated: bool = False
-
-
-class LineUnparsed(_Record):
-    kind: Literal["line.unparsed"] = "line.unparsed"
-    conn: str
-    direction: Direction
-    size: int  # bytes
-    head: str  # the first HEAD_BYTES bytes
-
-
-class EventRecord(_Record):
-    """One record of a session's EventBus, summed up; the session file has all of it."""
-
-    kind: Literal["event"] = "event"
-    session_id: str
-    seq: int
-    type: str
-    turn: int
-    step: int | None  # the LLM call it happened in; None for turn.started
-    detail: dict[str, JsonValue]
-
-
-class _LLMCall(_Record):
-    session_id: str
-    turn: int | None  # None only if the LLM was called outside a turn
-    step: int | None
-    attempt: int
-
-
-class _WithBody(_LLMCall):
-    """The writer stores `body` in a file of its own and writes its name instead."""
-
-    body_role: ClassVar[str]
-    body: bytes
-
-
-class LLMHttpRequest(_WithBody):
-    body_role: ClassVar[str] = "request"
-    kind: Literal["llm.http.request"] = "llm.http.request"
-    url: str
-
-
-class LLMHttpResponse(_WithBody):
-    body_role: ClassVar[str] = "response"
-    kind: Literal["llm.http.response"] = "llm.http.response"
-    status: int
-
-
-class LLMHttpError(_LLMCall):
-    kind: Literal["llm.http.error"] = "llm.http.error"
-    error: str
-
-
-type TraceRecord = Annotated[
-    ConnOpened
-    | ConnClosed
-    | RpcRequest
-    | RpcNotification
-    | RpcResponse
-    | Push
-    | LineUnparsed
-    | EventRecord
-    | LLMHttpRequest
-    | LLMHttpResponse
-    | LLMHttpError,
-    Field(discriminator="kind"),
-]
-
-
-class TraceEntry(BaseModel):
-    """A record as the Tracer stamped it."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    n: int  # 1, 2, 3, ... for the whole hare-core; a gap means a record was lost
-    t_ms: float  # since the Tracer was made, on a clock that never jumps
-    ts: AwareDatetime
-    record: TraceRecord
-
 
 # ---- the writer: stores entries ----
 
@@ -226,9 +104,13 @@ class JsonlTraceWriter:
     """One JSON line per entry in <directory>/trace.jsonl; LLM bodies in <directory>/llm/.
 
     Everything it creates is private to this user (0700 / 0600): a trace holds the
-    conversation and the workspace's files as the LLM saw them. Each line is flushed at
-    once, as in a session file. The first write that fails is logged and ends tracing;
-    hare-core goes on.
+    conversation and the workspace's files as the LLM saw them.
+
+    Each line goes out in os.write calls on an unbuffered descriptor, so the writer knows
+    exactly how much of a line reached the file. A write that fails skips that entry and
+    hare-core goes on; the next one is tried anyway. The skipped entries' `n` are then
+    missing from the file, which is how a reader learns of them (docs/design/trace-cli.md).
+    A line cut short by a failure is ended before the next one, so it cannot swallow it.
     """
 
     def __init__(self, directory: Path) -> None:
@@ -236,8 +118,10 @@ class JsonlTraceWriter:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.directory = directory
         self.path = directory / TRACE_FILE_NAME
-        self._file = _open_private(self.path, os.O_APPEND)
-        self._failed = False
+        self._fd: int | None = _open_private_fd(self.path, os.O_APPEND)
+        self._at_line_start = True  # the file ends with a whole line
+        self._lost_from: int | None = None  # the first `n` of the current run of failures
+        self._last_lost: int | None = None
 
     @classmethod
     def new_run(
@@ -248,46 +132,70 @@ class JsonlTraceWriter:
         return cls(trace_dir / f"{stamp}-{pid if pid is not None else os.getpid()}")
 
     def write(self, entry: TraceEntry) -> None:
-        if self._failed:
+        if self._fd is None:
             return
         try:
-            self._file.write(self._encode(entry) + "\n")
-            self._file.flush()
+            line = self._encode(entry).encode() + b"\n"
+            self._append(line if self._at_line_start else b"\n" + line)
         except OSError as exc:
-            self._failed = True
-            log.error(
-                "cannot write the trace; tracing is off from here on",
-                extra={"directory": str(self.directory), "error": str(exc)},
+            if self._lost_from is None:
+                self._lost_from = entry.n
+                log.error(
+                    "cannot write the trace; skipping records until it works again",
+                    extra={"directory": str(self.directory), "n": entry.n, "error": str(exc)},
+                )
+            self._last_lost = entry.n
+            return
+        if self._lost_from is not None:
+            log.warning(
+                "the trace lost n=%s-%s",
+                self._lost_from,
+                self._last_lost,
+                extra={"directory": str(self.directory)},
             )
+            self._lost_from = self._last_lost = None
+
+    def _append(self, data: bytes) -> None:
+        assert self._fd is not None
+        sent = 0
+        try:
+            while sent < len(data):
+                sent += os.write(self._fd, data[sent:])
+        finally:
+            if sent:
+                self._at_line_start = data[sent - 1 : sent] == b"\n"
 
     def close(self) -> None:
-        with contextlib.suppress(OSError):
-            self._file.close()
+        if self._fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(self._fd)
+            self._fd = None
 
     def _encode(self, entry: TraceEntry) -> str:
         record = entry.record
-        if not isinstance(record, _WithBody):
-            return entry.model_dump_json()
-        data = entry.model_dump(mode="json", exclude={"record": {"body"}})
-        data["record"]["body_file"] = self._save_body(entry.n, record)
-        data["record"]["body_bytes"] = len(record.body)
-        return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        if isinstance(record, WithBody) and record.body is not None:
+            stored = record.model_copy(
+                update={
+                    "body_file": self._save_body(entry.n, record, record.body),
+                    "body_bytes": len(record.body),
+                }
+            )
+            entry = entry.model_copy(update={"record": stored})
+        return entry.model_dump_json()
 
-    def _save_body(self, n: int, record: _WithBody) -> str:
+    def _save_body(self, n: int, record: WithBody, body: bytes) -> str:
         """Write the body to its own file; return that file's path within the directory."""
-        suffix = ".json" if _is_json(record.body) else ".txt"
+        suffix = ".json" if _is_json(body) else ".txt"
         name = f"{LLM_DIR_NAME}/{n:06d}-{record.body_role}{suffix}"
         (self.directory / LLM_DIR_NAME).mkdir(mode=0o700, exist_ok=True)
-        with _open_private(self.directory / name, os.O_TRUNC, binary=True) as file:
-            file.write(record.body)
+        fd = _open_private_fd(self.directory / name, os.O_TRUNC)
+        with os.fdopen(fd, "wb") as file:
+            file.write(body)
         return name
 
 
-def _open_private(path: Path, flag: int, *, binary: bool = False) -> IO[Any]:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | flag, 0o600)
-    if binary:
-        return os.fdopen(fd, "wb")
-    return os.fdopen(fd, "a", encoding="utf-8")
+def _open_private_fd(path: Path, flag: int) -> int:
+    return os.open(path, os.O_WRONLY | os.O_CREAT | flag, 0o600)
 
 
 def _is_json(body: bytes) -> bool:
@@ -306,7 +214,11 @@ def _now() -> datetime:
 
 
 class Tracer:
-    """The one way into the trace. emit never raises."""
+    """The one way into the trace. emit never raises.
+
+    It writes trace.started first and, on close, trace.closed with the last `n` before it,
+    so a reader can tell a run that ended from one whose end is missing.
+    """
 
     def __init__(
         self,
@@ -314,14 +226,20 @@ class Tracer:
         *,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], datetime] = _now,
+        pid: int | None = None,
+        version: str = hare_code.__version__,
     ) -> None:
         self._writer = writer
         self._clock = clock
         self._wall = wall
         self._start = clock()
         self._n = 0
+        self._closed = False
+        self.emit(TraceStarted(pid=os.getpid() if pid is None else pid, version=version))
 
     def emit(self, record: TraceRecord) -> None:
+        if self._closed:
+            return
         # Stamped here, when it happened, not when the writer gets to it.
         self._n += 1
         entry = TraceEntry(
@@ -337,6 +255,10 @@ class Tracer:
         return SessionTrace(self, session_id)
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self.emit(TraceClosed(last_n=self._n))
+        self._closed = True
         with _never_raises("closing the trace"):
             self._writer.close()
 

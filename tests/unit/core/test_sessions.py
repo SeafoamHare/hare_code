@@ -18,7 +18,7 @@ from hare_code.agent.tools import ToolSpec
 from hare_code.config import Config
 from hare_code.core.dispatch import DispatchTable, RpcError
 from hare_code.core.sessions import SessionRegistry
-from hare_code.core.trace import EventRecord, TraceEntry, Tracer
+from hare_code.core.trace import Tracer
 from hare_code.protocol.commands import (
     PLANNED_METHODS,
     CoreSubscribeCommand,
@@ -42,6 +42,7 @@ from hare_code.protocol.events import (
     EventParams,
     SessionClosedEvent,
 )
+from hare_code.protocol.trace import EventRecord, TraceEntry
 
 
 class FakeConnection:

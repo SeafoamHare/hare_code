@@ -212,11 +212,49 @@ hare-core --trace-dir ~/.hare/traces
 
 目錄是 `0700`、檔案是 `0600`。HTTP header 不記，API key 不會出現在 trace 裡；但對話和 workspace 的檔案內容會。
 
-每一行是 `{"n", "t_ms", "ts", "record"}`：`n` 從 1 起算，`t_ms` 是啟動後的毫秒數，耗時就是兩筆的 `t_ms` 相減。
-`record.kind` 有這幾種：
+用 `hare trace` 讀（[設計](design/trace-cli.md)）。不給 `--run` 就讀 `HARE_TRACE_DIR` 裡最新的那一次：
+
+```text
+$ hare trace -s s-1e568c55 -l ipc
+── 20261213-205509-6455 ──
+    244.6      4  ipc   out c1    rpc.response c1:1 {"session_id": "s-1e568c55", "workspace": "/w"} +0.8ms
+    245.6      7  ipc   in  c1    rpc.request turn.start c1:3 {"session_id": "s-1e568c55", "text": "README 有幾行"}
+    248.5     16  ipc   out c1    rpc.response c1:3 {"turn": 1} +2.9ms
+```
+
+欄位依序是 `t_ms`（啟動後的毫秒數）、`n`、layer、方向（以 hare-core 為準）、連線、摘要。回應那一行的 `+ms`
+是離它的請求多久。
+
+| 參數 | 只看 |
+|---|---|
+| `-s s-1a2b3c4d` | 這個 session：它的事件、推送、LLM 呼叫，以及帶著它的請求和那些請求的回應 |
+| `-c c3` | 這條連線 |
+| `-r c3:7` | 這個請求和它的回應 |
+| `-l ipc,event,push,llm` | 這些 layer |
+| `-d in`、`-d out` | 進 hare-core 的，或它送出的；`conn.*` 和 `event` 沒有方向，會被排除 |
+
+同一個參數重複是「或」，不同參數之間是「且」：`-s s-1a2b3c4d -c c2 -l push` 是這個 session 推給 c2 的事件。
+
+- `-f` 持續追蹤，hare-core 重新啟動後接著追下一次。`--from now` 只看之後寫的；`--from N` 從第 N 筆開始印。
+- `--raw` 照原樣輸出 JSON 行，給 jq 用。
+- `--run DIR` 讀指定的那一次，例如 hare-core 用 `--trace-dir` 啟動、`hare` 這邊沒有設定 `HARE_TRACE_DIR` 時。
+
+**不會默默漏掉。** 每一筆都有連續的 `n`。`hare trace` 一定把每一號印出來、依過濾不印，或者在 stderr 說它缺了；
+過濾不會連缺口一起藏起來。結束碼：0 每一號都有交代；1 有缺號、讀不懂的行，或 hare-core 沒有正常關閉 trace；
+2 參數或設定錯誤；130 Ctrl+C。
+
+| stderr | 意思 |
+|---|---|
+| `n=15-230 are not in the trace` | 這幾筆沒寫進去，多半是磁碟滿了；`hare-core.log` 有對應的 `cannot write the trace` |
+| `line 42: not JSON: ...` | 這一行不是紀錄 |
+| `hare-core (pid N) ended without closing the trace; records after n=523 may be lost` | hare-core 被強制結束（`kill -9`、當掉），最後幾筆可能沒寫進去 |
+| `the run is still going; read up to n=523` | 不是錯誤：hare-core 還在跑，這是到目前為止的部分。要接著看就加 `-f` |
+
+每一行是 `{"n", "t_ms", "ts", "record"}`。`record.kind` 有這幾種：
 
 | kind | 什麼時候 | 用來串連的欄位 |
 |---|---|---|
+| `trace.started`、`trace.closed` | 一次 run 的開頭與結尾 | `pid`、`last_n` |
 | `conn.opened`、`conn.closed` | 連線開、關 | `conn`（`c1`、`c2`…，和 log 的 `conn` 欄位相同） |
 | `rpc.request`、`rpc.notification` | 收到一行請求 | `conn` + `id` |
 | `rpc.response` | 寫出一行回應 | `conn` + `id` |
@@ -225,26 +263,18 @@ hare-core --trace-dir ~/.hare/traces
 | `llm.http.request`、`llm.http.response`、`llm.http.error` | 每一次 HTTP 嘗試 | `session_id` + `turn` + `step` + `attempt` |
 | `line.unparsed` | 看不懂的一行 | `conn`、`direction`、前 200 bytes |
 
-常用的查法：
+要更細的欄位，`--raw` 接 jq：
 
 ```bash
-cd ~/.hare/traces/20261212-101502-49718
+hare trace -l llm --raw | jq -c '[.t_ms, .record.turn, .record.step, .record.attempt, .record.status, .record.body_file]'
 ```
 
 ```bash
-jq -c 'select(.record.kind == "rpc.request" or .record.kind == "rpc.response") | [.t_ms, .record.kind, .record.conn, .record.id, .record.method // .record.result // .record.error]' trace.jsonl
+hare trace -f -s s-1a2b3c4d -l push --raw | jq -c '[.record.conn, .record.seq, .record.type]'
 ```
 
-```bash
-jq -c 'select(.record.kind == "push" and .record.seq == 3 and .record.stream == "session") | [.t_ms, .record.conn, .record.type]' trace.jsonl
-```
-
-```bash
-jq -c 'select(.record.kind | startswith("llm.http")) | [.t_ms, .record.turn, .record.step, .record.attempt, .record.status, .record.body_file]' trace.jsonl
-```
-
-寫入 trace 失敗時（例如磁碟滿了），`hare-core.log` 記一筆 `cannot write the trace; tracing is off from here on`，
-之後不再寫，agent 照常運作。
+寫入 trace 失敗時（例如磁碟滿了），`hare-core.log` 記一筆 `cannot write the trace; skipping records until it works again`，
+恢復後再記一筆 `the trace lost n=a-b`。agent 照常運作，`hare trace` 會報出缺的那幾號。
 
 ## 故障排查
 

@@ -1,7 +1,9 @@
 """core.trace: decoding lines, stamping records, a session's part, and the JSONL writer."""
 
+import errno
 import json
 import logging
+import os
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,21 +28,8 @@ from hare_code.core.trace import (
     HEAD_BYTES,
     OVERVIEW_TYPES,
     TEXT_LIMIT,
-    ConnClosed,
-    ConnOpened,
-    EventRecord,
     JsonlTraceWriter,
-    LineUnparsed,
-    LLMHttpError,
-    LLMHttpRequest,
-    LLMHttpResponse,
-    Push,
-    RpcNotification,
-    RpcRequest,
-    RpcResponse,
-    TraceEntry,
     Tracer,
-    TraceRecord,
     TraceTap,
     decode_line,
 )
@@ -51,6 +40,24 @@ from hare_code.protocol.events import (
     SessionCreatedEvent,
     SessionUpdatedEvent,
     TurnStartedEvent,
+)
+from hare_code.protocol.trace import (
+    TRACE_FORMAT,
+    ConnClosed,
+    ConnOpened,
+    EventRecord,
+    LineUnparsed,
+    LLMHttpError,
+    LLMHttpRequest,
+    LLMHttpResponse,
+    Push,
+    RpcNotification,
+    RpcRequest,
+    RpcResponse,
+    TraceClosed,
+    TraceEntry,
+    TraceRecord,
+    TraceStarted,
 )
 
 AT = datetime(2026, 12, 12, 10, 15, 2, tzinfo=UTC)
@@ -70,7 +77,12 @@ class ListWriter:
 
     @property
     def records(self) -> list[TraceRecord]:
-        return [entry.record for entry in self.entries]
+        """What was traced, without the trace.started / trace.closed every run has."""
+        return [
+            entry.record
+            for entry in self.entries
+            if not isinstance(entry.record, TraceStarted | TraceClosed)
+        ]
 
 
 def line(message: dict[str, Any]) -> bytes:
@@ -210,13 +222,33 @@ def test_an_unparsed_head_is_short() -> None:
 
 def test_the_tracer_numbers_and_stamps_each_record() -> None:
     writer = ListWriter()
-    ticks = iter([10.0, 10.0015, 10.25])
+    ticks = iter([10.0, 10.0, 10.0015, 10.25])
     tracer = Tracer(writer, clock=lambda: next(ticks), wall=lambda: AT)
 
     tracer.emit(ConnOpened(conn="c1", peer="127.0.0.1:5"))
     tracer.emit(ConnClosed(conn="c1"))
 
-    assert [(e.n, e.t_ms, e.ts) for e in writer.entries] == [(1, 1.5, AT), (2, 250.0, AT)]
+    assert [(e.n, e.t_ms, e.ts) for e in writer.entries] == [
+        (1, 0.0, AT),
+        (2, 1.5, AT),
+        (3, 250.0, AT),
+    ]
+
+
+def test_a_run_starts_with_trace_started_and_ends_with_trace_closed() -> None:
+    writer = ListWriter()
+    tracer = Tracer(writer, pid=4242, version="0.0.1")
+    tracer.emit(ConnClosed(conn="c1"))
+
+    tracer.close()
+    tracer.close()  # once is enough
+    tracer.emit(ConnClosed(conn="c2"))  # after close: not traced
+
+    assert [(e.n, e.record) for e in writer.entries] == [
+        (1, TraceStarted(pid=4242, version="0.0.1", format=TRACE_FORMAT)),
+        (2, ConnClosed(conn="c1")),
+        (3, TraceClosed(last_n=2)),
+    ]
 
 
 def test_a_writer_that_raises_never_reaches_the_caller(caplog: pytest.LogCaptureFixture) -> None:
@@ -413,17 +445,52 @@ def test_everything_it_creates_is_private(tmp_path: Path) -> None:
     assert mode(writer.path) == mode(writer.directory / "llm" / "000001-request.json") == 0o600
 
 
-def test_a_failed_write_turns_tracing_off(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_a_failed_write_skips_its_entries_and_leaves_a_gap(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     writer = JsonlTraceWriter(tmp_path / "run")
-    (writer.directory / "llm").write_text("a file where the body directory should be")
+    blocker = writer.directory / "llm"
+    blocker.write_text("a file where the body directory should be")
 
-    with caplog.at_level(logging.ERROR, logger="hare_code.core.trace"):
-        writer.write(entry(http_request(url=URL, body=b"{}"), n=1))
-        writer.write(entry(ConnClosed(conn="c1"), n=2))  # tracing is off: not written
+    with caplog.at_level(logging.WARNING, logger="hare_code.core.trace"):
+        writer.write(entry(ConnOpened(conn="c1", peer="p"), n=1))
+        writer.write(entry(http_request(url=URL, body=b"{}"), n=2))  # fails
+        writer.write(entry(http_request(url=URL, body=b"{}"), n=3))  # fails
+        blocker.unlink()
+        writer.write(entry(ConnClosed(conn="c1"), n=4))
     writer.close()
 
-    assert writer.path.read_text() == ""
-    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
-    assert [r.getMessage() for r in errors] == [
-        "cannot write the trace; tracing is off from here on"
+    assert [line["n"] for line in read_lines(writer)] == [1, 4]
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("ERROR", "cannot write the trace; skipping records until it works again"),
+        ("WARNING", "the trace lost n=2-3"),
     ]
+
+
+def test_a_line_cut_short_is_ended_before_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Disk full halfway through a line: the next line starts on a line of its own, so the
+    half line costs only its own entry."""
+    writer = JsonlTraceWriter(tmp_path / "run")
+    real_write = os.write
+    calls = iter(["part", "fail"])
+
+    def write(fd: int, data: bytes) -> int:
+        match next(calls, "whole"):
+            case "part":
+                return real_write(fd, data[:10])
+            case "fail":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            case _:
+                return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", write)
+    writer.write(entry(ConnOpened(conn="c1", peer="p"), n=1))
+    writer.write(entry(ConnClosed(conn="c1"), n=2))
+    writer.close()
+
+    first, second, end = writer.path.read_bytes().split(b"\n")
+    assert len(first) == 10
+    assert json.loads(second)["n"] == 2
+    assert end == b""

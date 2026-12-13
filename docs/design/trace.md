@@ -1,8 +1,9 @@
 # Trace：把 IPC、事件、廣播與 LLM 排在同一條時間線上
 
 狀態：已實作（`src/hare_code/core/trace.py`）。用法見 [RUNBOOK](../RUNBOOK.md#trace)。
+讀 trace 的指令見 [`hare trace`](trace-cli.md)。
 
-對應程式碼（實作後）：新增 `core/trace.py`；修改 `core/server.py`、`core/forwarder.py`、
+對應程式碼（實作後）：新增 `core/trace.py`（紀錄模型後來搬到 `protocol/trace.py`，給 `hare trace` 共用）；修改 `core/server.py`、`core/forwarder.py`、
 `core/sessions.py`、`core/app.py`、`agent/openai_chat.py`、`agent_setup.py`、`config.py`。
 
 ## 0. 為什麼需要
@@ -170,6 +171,8 @@ runner.subscribe(lambda record: self._observe(session, record))
 
 | `kind` | 來源 | 欄位 |
 |---|---|---|
+| `trace.started` | `Tracer` 建立時 | pid、version（hare-core 的）、format（trace 格式版本） |
+| `trace.closed` | `Tracer.close()` | last_n：它前面那一筆的 `n`。沒有這一筆，代表 run 的結尾可能遺失 |
 | `conn.opened` | `LineTap.opened` | conn、peer |
 | `conn.closed` | `LineTap.closed` | conn |
 | `rpc.request` | 進來的行，有 `id` | conn、id、method、params |
@@ -495,7 +498,8 @@ jq -c 'select((.record.kind | startswith("llm.http."))
 | 位置 | `<trace_dir>/<啟動時間>-<pid>/trace.jsonl`，以及 `llm/<n>-request.json`、`llm/<n>-response.json`（不是 JSON 時 `.txt`） |
 | 權限 | 目錄 `0700`、檔案 `0600`：內容包含對話和 workspace 裡的檔案內容 |
 | 機密 | 不記 HTTP header（Authorization 裡有 API key）；`Config` 的 `SecretStr` 不會出現在任何紀錄 |
-| 寫入失敗 | `TraceWriter` 接住 `OSError`，記一次 `log.error`，之後的 write 全部略過。`Tracer.emit` 從不往外拋例外，trace 壞掉不能影響 agent |
+| 寫入失敗 | `TraceWriter` 接住 `OSError`，跳過那一筆，下一筆照試。一段連續失敗只記一次 `log.error`，恢復時記一次 `log.warning`（`the trace lost n=a-b`）。跳過的紀錄在檔案裡留下 `n` 的缺號，讀的人看得到（[`hare trace`](trace-cli.md) 第 4 節）。寫到一半失敗的行，下一筆會先補換行，不會連累它。`Tracer.emit` 從不往外拋例外，trace 壞掉不能影響 agent |
+| 開頭與結尾 | 第一筆一定是 `trace.started`；`Tracer.close()` 寫 `trace.closed`，之後的 emit 都略過 |
 | 關閉 | 在 `server.close()` 之後（圖 E） |
 
 預設關閉的代價是：出問題時如果沒開，就無法回頭查。但一直開著，LLM body 的總量會隨步數平方成長。

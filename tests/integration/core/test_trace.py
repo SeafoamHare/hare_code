@@ -16,20 +16,7 @@ from hare_code.config import Config
 from hare_code.core.app import build_dispatcher
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
-from hare_code.core.trace import (
-    ConnClosed,
-    ConnOpened,
-    EventRecord,
-    LLMHttpRequest,
-    LLMHttpResponse,
-    Push,
-    RpcRequest,
-    RpcResponse,
-    TraceEntry,
-    Tracer,
-    TraceRecord,
-    TraceTap,
-)
+from hare_code.core.trace import Tracer, TraceTap
 from hare_code.protocol.commands import (
     CoreSubscribeCommand,
     CoreSubscribedResult,
@@ -41,6 +28,20 @@ from hare_code.protocol.commands import (
     TurnStartResult,
 )
 from hare_code.protocol.events import EventParams
+from hare_code.protocol.trace import (
+    ConnClosed,
+    ConnOpened,
+    EventRecord,
+    LLMHttpRequest,
+    LLMHttpResponse,
+    Push,
+    RpcRequest,
+    RpcResponse,
+    TraceClosed,
+    TraceEntry,
+    TraceRecord,
+    TraceStarted,
+)
 from hare_code.rpc_client import RpcClient
 
 
@@ -124,6 +125,7 @@ async def run_one_turn(workspace: Path) -> tuple[list[TraceEntry], str, list[byt
     finally:
         await server.close()
         await sessions.aclose()
+        tracer.close()
     return writer.entries, session_id, sent_to_api
 
 
@@ -134,6 +136,11 @@ def index(records: list[TraceRecord], match: Any) -> int:
 async def test_one_turn_on_one_timeline(tmp_path: Path) -> None:
     entries, session_id, sent_to_api = await run_one_turn(tmp_path)
     records = [entry.record for entry in entries]
+
+    # The run starts and ends, and the end says how many came before it.
+    started, *records, closed = records
+    assert isinstance(started, TraceStarted)
+    assert closed == TraceClosed(last_n=len(entries) - 1)
 
     # One numbering for everything, in order.
     assert [entry.n for entry in entries] == list(range(1, len(entries) + 1))
