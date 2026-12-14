@@ -16,10 +16,16 @@ at once instead: aclose() comes next, and closing the session stops its turn.
 
 If the connection ends while run_turn waits, it raises AgentUnavailable instead of
 waiting forever.
+
+With `ask`, run_turn also answers the turn's approval.requested events: it asks (the
+terminal), then sends tool.approve. Sessions are shared, so another client may answer
+first; then approval.resolved arrives meanwhile, and the question is withdrawn. Without
+`ask`, someone else must answer, or hare-core's timeout does.
 """
 
 import asyncio
 import contextlib
+from collections.abc import Awaitable, Callable
 from typing import Self
 
 from pydantic import BaseModel
@@ -31,12 +37,17 @@ from hare_code.protocol.commands import (
     SessionCreatedResult,
     SessionSubscribeCommand,
     SubscribedResult,
+    ToolApproveCommand,
+    ToolApproveResult,
     TurnCancelCommand,
     TurnCancelResult,
     TurnStartCommand,
     TurnStartResult,
 )
+from hare_code.protocol.common import Decision
 from hare_code.protocol.events import (
+    ApprovalRequestedEvent,
+    ApprovalResolvedEvent,
     EventParams,
     TurnCancelledEvent,
     TurnFailedEvent,
@@ -47,12 +58,19 @@ from hare_code.rpc_client import AgentUnavailable, ClientError, EventHandler, Rp
 
 TURN_ENDS = (TurnFinishedEvent, TurnFailedEvent, TurnCancelledEvent)
 
+# Asks a person about one command: (decision, what the model is told on deny or None).
+type Ask = Callable[[ApprovalRequestedEvent], Awaitable[tuple[Decision, str | None]]]
+
 
 class RemoteSession:
-    def __init__(self, on_event: EventHandler, timeout: float) -> None:
+    def __init__(self, on_event: EventHandler, timeout: float, ask: Ask | None = None) -> None:
         """Use open(): it connects, then creates and subscribes the session."""
         self._on_event = on_event
         self._timeout = timeout
+        self._ask = ask
+        # approval.requested not resolved yet, by call_id; and those already asked about
+        self._pending: dict[str, ApprovalRequestedEvent] = {}
+        self._asked: set[str] = set()
         self._client: RpcClient | None = None
         self._created: SessionCreatedResult | None = None
         # The newest turn hare-core said started, and the newest it said ended.
@@ -72,13 +90,14 @@ class RemoteSession:
         *,
         on_event: EventHandler,
         timeout: float = 5.0,
+        ask: Ask | None = None,
     ) -> Self:
         """Connect, create the session, subscribe to its events.
 
         Raises what RpcClient raises: AgentUnavailable when hare-core is not there,
         RpcCallError when it refuses the session (LLM_UNAVAILABLE, INVALID_PARAMS).
         """
-        session = cls(on_event, timeout)
+        session = cls(on_event, timeout, ask)
         client = await RpcClient.connect(host, port, timeout, on_event=session._receive)
         session._client = client
         try:
@@ -150,6 +169,11 @@ class RemoteSession:
             self._started = max(self._started, event.turn)
         elif isinstance(event, TURN_ENDS):
             self._ended = max(self._ended, event.turn)
+            self._pending.clear()  # a cancelled turn resolves nothing
+        elif isinstance(event, ApprovalRequestedEvent):
+            self._pending[event.call_id] = event
+        elif isinstance(event, ApprovalResolvedEvent):
+            self._pending.pop(event.call_id, None)
         self._on_event(params)
         self._changed.set()
 
@@ -157,8 +181,38 @@ class RemoteSession:
         while self._ended < turn:
             if self._lost is not None:
                 raise AgentUnavailable(f"the connection {self._lost}")
+            waiting = [e for c, e in self._pending.items() if c not in self._asked]
+            if self._ask is not None and waiting:
+                self._asked.add(waiting[0].call_id)
+                await self._answer(waiting[0])
+                continue
             self._changed.clear()
             await self._changed.wait()
+
+    async def _answer(self, request: ApprovalRequestedEvent) -> None:
+        """Ask, then send the answer; withdraw the question if it is answered elsewhere."""
+        assert self._ask is not None
+        asking = asyncio.ensure_future(self._ask(request))
+        try:
+            while not asking.done():
+                if request.call_id not in self._pending or self._lost is not None:
+                    return  # answered by another client, timed out, or hare-core is gone
+                self._changed.clear()
+                changed = asyncio.ensure_future(self._changed.wait())
+                try:
+                    await asyncio.wait({asking, changed}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    changed.cancel()
+            decision, reason = asking.result()
+        finally:
+            asking.cancel()
+        if request.call_id not in self._pending:
+            return
+        command = ToolApproveCommand(
+            session_id=self.session_id, call_id=request.call_id, decision=decision, reason=reason
+        )
+        # accepted: false means another answer got there first; approval.resolved says whose.
+        await self._call(ToolApproveCommand.METHOD, command, ToolApproveResult)
 
     async def _cancel_turn(self) -> None:
         """Stop the turn run_turn was waiting for, and wait until hare-core says it stopped.

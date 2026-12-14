@@ -13,6 +13,8 @@ from hare_code.protocol.envelope import SESSION_NOT_FOUND, JsonRpcError, JsonRpc
 from hare_code.protocol.events import (
     EVENT_METHOD,
     PREVIEW_MAX_CHARS,
+    ApprovalRequestedEvent,
+    ApprovalResolvedEvent,
     Event,
     EventNotification,
     EventParams,
@@ -65,6 +67,15 @@ EXAMPLES: list[Event] = [
         turn=1, step=1, stop_reason="tool_use", text="Reading it", tool_uses=(CALL,), usage=USAGE
     ),
     ToolStartedEvent(turn=1, call=CALL),
+    ApprovalRequestedEvent(
+        turn=1,
+        call_id="t1",
+        tool="bash",
+        command="sleep 9 &",
+        description="Wait",
+        warnings=("this command may leave processes running after it ends",),
+    ),
+    ApprovalResolvedEvent(turn=1, call_id="t1", decision="deny", by="c3", reason="no"),
     ToolFinishedEvent.model_validate(_finished()),
     LLMRequestedEvent(turn=1, step=2),
     LLMRepliedEvent(turn=1, step=2, stop_reason="end_turn", text="120 lines", usage=None),
@@ -89,6 +100,7 @@ SUMMARY = SessionSummary(
 DAEMON_EXAMPLES: list[Event] = [
     SessionCreatedEvent(summary=SUMMARY),
     SessionUpdatedEvent(summary=SUMMARY.model_copy(update={"state": "running", "turns": 1})),
+    SessionUpdatedEvent(summary=SUMMARY.model_copy(update={"state": "waiting", "turns": 1})),
     SessionClosedEvent(),
 ]
 
@@ -101,6 +113,7 @@ def test_every_event_type_has_an_example() -> None:
 def test_daemon_event_types() -> None:
     assert [e.type for e in DAEMON_EXAMPLES] == [
         "session.created",
+        "session.updated",
         "session.updated",
         "session.closed",
     ]
@@ -122,6 +135,8 @@ def test_event_types_match_the_agent_events() -> None:
         "llm.requested",
         "llm.replied",
         "tool.started",
+        "approval.requested",
+        "approval.resolved",
         "tool.finished",
         "turn.finished",
         "turn.failed",

@@ -1,9 +1,13 @@
 """Types shared by results and events: SessionSummary must describe a state that can exist."""
 
+import typing
+
 import pytest
 from pydantic import ValidationError
 
-from hare_code.protocol.common import SessionSummary, TokenUsage
+from hare_code import config
+from hare_code.agent import approval
+from hare_code.protocol.common import Decision, SessionSummary, TokenUsage, ToolMode
 
 
 def _summary(**overrides: object) -> dict[str, object]:
@@ -74,3 +78,16 @@ def test_summary_requires_every_field() -> None:
     del raw["last_outcome"]
     with pytest.raises(ValidationError):
         SessionSummary.model_validate(raw)
+
+
+def test_a_waiting_session_is_in_a_turn() -> None:
+    waiting = SessionSummary.model_validate(_summary(state="waiting", turns=1))
+    assert waiting.state == "waiting"
+    with pytest.raises(ValidationError):
+        SessionSummary.model_validate(_summary(state="waiting", turns=0))
+
+
+def test_copies_have_the_values_of_the_originals() -> None:
+    # protocol depends on nothing else in hare_code, so these are copies.
+    assert typing.get_args(Decision.__value__) == typing.get_args(approval.Decision.__value__)
+    assert typing.get_args(ToolMode.__value__) == typing.get_args(config.ToolMode)

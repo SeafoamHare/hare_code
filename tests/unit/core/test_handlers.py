@@ -9,6 +9,8 @@ from hare_code.protocol.events import EventParams
 class FakeConnection:
     """Stands in for the connection a line came in on; these handlers never use it."""
 
+    name = "c1"
+
     def follow(self, session_id: str) -> Callable[[Record], None]:
         return lambda record: None
 

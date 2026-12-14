@@ -41,6 +41,7 @@ from pydantic import JsonValue, ValidationError
 
 from hare_code.agent.llm import LLMReply, StopReason, Usage
 from hare_code.agent.messages import (
+    INVALID_ARGUMENTS_KEY,
     Block,
     Message,
     TextBlock,
@@ -56,10 +57,6 @@ DEFAULT_MAX_TOKENS = 4096
 # Retried after these many seconds; a busy NIM model answers 503 "Overloaded".
 DEFAULT_RETRY_DELAYS = (1.0, 2.0)
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
-# A tool call whose arguments are not a JSON object reaches the registry as this one key.
-# The tool's input model forbids extra keys, so the model is told its input was invalid
-# and can try again, instead of the whole turn failing.
-INVALID_ARGUMENTS_KEY = "invalid_json_arguments"
 ERROR_PREFIX = "Error: "  # Chat Completions has no is_error flag; the text has to say it
 
 _FINISH_REASONS: dict[str, StopReason] = {
@@ -292,7 +289,8 @@ def _new_call_id() -> str:
 
 def parse_arguments(raw: object) -> dict[str, JsonValue]:
     """A tool call's arguments: a JSON object in a string. Anything else is kept, as text,
-    under INVALID_ARGUMENTS_KEY, so the tool's validation reports it to the model."""
+    under INVALID_ARGUMENTS_KEY (agent/messages.py), so the registry reports it to the
+    model instead of the whole turn failing."""
     if raw is None or raw == "":
         return {}
     if isinstance(raw, dict):  # some servers send the object itself

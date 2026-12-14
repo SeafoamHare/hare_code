@@ -20,6 +20,10 @@ from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["text", "json"]
+# Whether a session has a tool that changes things, and who decides each call: bash
+# (docs/design/bash.md 4.1) and write_file (docs/design/files.md 5.1) each have one.
+ToolMode = Literal["ask", "allow", "off"]
+TOOL_MODES: tuple[str, ...] = get_args(ToolMode)
 LOG_LEVELS: tuple[str, ...] = get_args(LogLevel)
 LOG_FORMATS: tuple[str, ...] = get_args(LogFormat)
 
@@ -35,10 +39,16 @@ ENV_VARS = {
     "session_dir": "HARE_SESSION_DIR",
     "session_idle_hours": "HARE_SESSION_IDLE_HOURS",
     "trace_dir": "HARE_TRACE_DIR",
+    "task_dir": "HARE_TASK_DIR",
+    "bash": "HARE_BASH",
+    "bash_env": "HARE_BASH_ENV",
+    "write": "HARE_WRITE",
+    "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
     # The provider's own variable name, so a key already exported for other tools works.
     "nim_api_key": "NVIDIA_API_KEY",
     "nim_model": "HARE_NIM_MODEL",
     "nim_base_url": "HARE_NIM_BASE_URL",
+    "nim_max_tokens": "HARE_NIM_MAX_TOKENS",
 }
 
 
@@ -72,16 +82,50 @@ class Config(BaseModel):
     # hare-core's trace (docs/design/trace.md): each run gets a directory in here. None
     # (the default, or set to empty): no trace.
     trace_dir: Path | None = None
+    # Each session's task list (docs/design/tasks.md): a directory per session in here. None
+    # (set to empty): no task list, and no task tools.
+    task_dir: Path | None = Path("~/.hare/tasks").expanduser()
+    # bash (docs/design/bash.md): ask before every command, allow all, or no bash at all.
+    bash: ToolMode = "ask"
+    # Variable names a command gets from hare's environment, on top of the allowlist
+    # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
+    bash_env: tuple[str, ...] = ()
+    write: ToolMode = "ask"
+    # hare-core denies a command nobody approved within this many seconds.
+    approval_timeout_s: float = Field(default=600, gt=0, allow_inf_nan=False)
 
     # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
     nim_api_key: SecretStr | None = None
     nim_model: str = Field(default="z-ai/glm-5.3-flash", min_length=1)
     nim_base_url: str = Field(default="https://integrate.api.nvidia.com/v1", min_length=1)
+    # The longest reply, in tokens; a tool call cut off by it is not run (agent/loop.py).
+    # The default is agent/openai_chat.py's DEFAULT_MAX_TOKENS.
+    nim_max_tokens: int = Field(default=4096, ge=256, le=65536)
 
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+    @field_validator("bash", "write", mode="before")
+    @classmethod
+    def _lower_mode(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("bash_env", mode="before")
+    @classmethod
+    def _names(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(name.strip() for name in value.split(",") if name.strip())
+        return value
+
+    @field_validator("bash_env")
+    @classmethod
+    def _exact_names(cls, names: tuple[str, ...]) -> tuple[str, ...]:
+        for name in names:
+            if not name.replace("_", "").isalnum() or name[0].isdigit():
+                raise ValueError(f"{name!r} is not a variable name (no wildcards)")
+        return names
 
     @field_validator("log_format", mode="before")
     @classmethod
@@ -93,7 +137,7 @@ class Config(BaseModel):
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("log_dir", "session_dir", "trace_dir", mode="before")
+    @field_validator("log_dir", "session_dir", "trace_dir", "task_dir", mode="before")
     @classmethod
     def _expand_or_disable(cls, value: object) -> object:
         if isinstance(value, str | Path):

@@ -15,12 +15,19 @@ def session_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-async def agent_server(session_dir: Path) -> AsyncIterator[SocketServer]:
+def task_dir(tmp_path: Path) -> Path:
+    return tmp_path / "tasks"
+
+
+@pytest.fixture
+async def agent_server(session_dir: Path, task_dir: Path) -> AsyncIterator[SocketServer]:
     """The real agent server, in this process, listening on an ephemeral port.
 
-    Its session files go to the session_dir fixture.
+    Its session files go to the session_dir fixture, its task lists to task_dir.
     """
-    sessions = SessionRegistry(Config(session_dir=session_dir, log_dir=None))
+    sessions = SessionRegistry(
+        Config(session_dir=session_dir, log_dir=None, task_dir=task_dir, bash="off", write="off")
+    )
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()
     yield server

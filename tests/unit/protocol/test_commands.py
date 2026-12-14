@@ -141,6 +141,7 @@ def test_s2_method_names() -> None:
         "session.close",
         "turn.start",
         "turn.cancel",
+        "tool.approve",
     }
     assert PLANNED_METHODS == {}  # every S2 method is served
 
@@ -153,6 +154,8 @@ def test_session_create_defaults() -> None:
         "model": None,
         "max_steps": None,
         "record": True,
+        "bash": None,
+        "write": None,
     }
 
 

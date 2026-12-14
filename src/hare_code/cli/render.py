@@ -30,13 +30,41 @@ the tool calls it asked for:
 Every turn ends with its total, even one that failed or was cancelled (only the calls
 that replied are in it). n/a: the provider did not report that number.
 
+A command that needs approval shows whole, with what it is for and any warning, and then
+how it was answered (by whom: a connection, the terminal, a timeout, the session's mode):
+
+      -> bash command=npm run dev & description=Start the dev server
+      ? bash wants to: Start the dev server
+        $ npm run dev &
+        ! this command may leave processes running after it ends
+      denied (c2): the user denied it: not now
+      error bash  0ms  bash was not run: the user denied it: not now
+
+What a command printed is shown too, since the person approved it and should see what it
+did, not only what the model says it did. The status line comes first, then up to
+MAX_OUTPUT_LINES lines of the output, each cut to MAX_OUTPUT_LINE_CHARS:
+
+      -> bash command=pytest -q description=Run the tests
+      ...
+      error bash  840ms  exit code 1
+        F.
+        FAILED tests/test_a.py::test_x - assert 1 == 2
+        ... first 20 lines shown, of 12034 characters
+
+Only what tool.finished carries can be shown: its preview, the first PREVIEW_MAX_CHARS
+characters. The rest is in the history the model reads and the session file. Other tools'
+results (a whole file for read_file) stay hidden; an error shows its first line.
+
 llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
 uses it for a "thinking" indicator instead.
 """
 
 from typing import TextIO
 
+from hare_code.protocol.common import Decision
 from hare_code.protocol.events import (
+    ApprovalRequestedEvent,
+    ApprovalResolvedEvent,
     Event,
     LLMRepliedEvent,
     TokenUsage,
@@ -50,6 +78,9 @@ from hare_code.protocol.events import (
 )
 
 MAX_SUMMARY_CHARS = 100
+MAX_OUTPUT_LINES = 20
+MAX_OUTPUT_LINE_CHARS = 200
+OUTPUT_SHOWN = frozenset({"bash"})  # tools whose result is shown, not only summed up
 
 
 class TerminalRenderer:
@@ -60,6 +91,7 @@ class TerminalRenderer:
         on screen after the prompt."""
         self._out = out
         self._show_user_text = show_user_text
+        self._asking: dict[str, str] = {}  # call_id -> tool, from approval.requested
 
     def __call__(self, event: Event) -> None:
         match event:
@@ -77,6 +109,25 @@ class TerminalRenderer:
                     self._line(f"  {describe_usage(usage)}")
             case ToolStartedEvent(call=call):
                 self._line(f"  -> {_describe(call)}")
+            case ApprovalRequestedEvent():
+                self._asking[event.call_id] = event.tool
+                self._line(f"  ? {event.tool} wants to: {event.description}")
+                for n, line in enumerate(event.command.splitlines() or [""]):
+                    if event.tool == "bash":
+                        self._line(f"    {'$' if n == 0 else ' '} {line}")
+                    else:
+                        self._line(f"    {line}")
+                # Whole, never shortened: what is approved must be seen (files.md 5.3).
+                for line in (event.diff or "").splitlines():
+                    self._line(f"    {line}")
+                self._note_if_cut(event)
+                for warning in event.warnings:
+                    self._line(f"    ! {warning}")
+            case ApprovalResolvedEvent(call_id=call_id, decision=decision, by=by, reason=reason):
+                tool = self._asking.pop(call_id, "bash")
+                self._line(f"  {describe_approval(decision, by, reason, tool)}")
+            case ToolFinishedEvent(name=name) if name in OUTPUT_SHOWN:
+                self._output(event)
             case ToolFinishedEvent(name=name, is_error=is_error, preview=preview, duration_ms=ms):
                 if is_error:
                     # The first line of the preview is the first line of the whole result.
@@ -95,12 +146,29 @@ class TerminalRenderer:
             case _:
                 pass  # llm.requested, and hare-core's overview events
 
+    def _output(self, event: ToolFinishedEvent) -> None:
+        """The status line (bash's first line), then the output under it."""
+        status, *body = event.preview.splitlines() or [""]
+        outcome = "error" if event.is_error else "ok"
+        self._line(f"  {outcome} {event.name}  {event.duration_ms}ms  {status}")
+        shown = body[:MAX_OUTPUT_LINES]
+        for line in shown:
+            self._line(f"    {_cut(line, MAX_OUTPUT_LINE_CHARS)}")
+        line_cut = any(len(line) > MAX_OUTPUT_LINE_CHARS for line in shown)
+        if event.truncated or len(body) > len(shown) or line_cut:
+            self._line(
+                f"    ... first {len(shown)} lines shown, of {event.content_chars} characters"
+            )
+
     def _end_turn(self, usage: TokenUsage | None) -> None:
         if usage is not None:
             self._line(f"  {describe_usage(usage, label='turn total')}")
         self._line("")
 
-    def _note_if_cut(self, event: TurnStartedEvent | LLMRepliedEvent | TurnFailedEvent) -> None:
+    def _note_if_cut(
+        self,
+        event: TurnStartedEvent | LLMRepliedEvent | TurnFailedEvent | ApprovalRequestedEvent,
+    ) -> None:
         if event.truncated:
             self._line("! shown in part: too long to send whole")
 
@@ -118,6 +186,25 @@ def describe_usage(usage: TokenUsage, label: str = "tokens") -> str:
         f"  cache read {_count(usage.cache_read_tokens)}"
         f"  cache write {_count(usage.cache_write_tokens)}"
     )
+
+
+def describe_approval(decision: Decision, by: str, reason: str | None, tool: str = "bash") -> str:
+    """`approved (c2)`, `approved for this session (terminal)`, `denied (timeout): ...`,
+    `approved (--write allow)`."""
+    if decision == "deny":
+        return f"denied ({by}): {reason}" if reason else f"denied ({by})"
+    if by == "mode":
+        return f"approved ({mode_flag(tool)} allow)"
+    if by == "session":
+        return "approved (allowed earlier in this session)"
+    if decision == "allow_session":
+        return f"approved for this session ({by})"
+    return f"approved ({by})"
+
+
+def mode_flag(tool: str) -> str:
+    """The flag that sets how `tool` is approved: --bash, --write (files.md 5.1)."""
+    return "--write" if tool == "write_file" else "--bash"
 
 
 def _cut_off_note(*, has_calls: bool) -> str:
@@ -144,3 +231,7 @@ def _shorten(text: str) -> str:
     if len(first) > MAX_SUMMARY_CHARS or len(lines) > 1:
         return f"{first[:MAX_SUMMARY_CHARS]}..."
     return first
+
+
+def _cut(line: str, limit: int) -> str:
+    return f"{line[:limit]}..." if len(line) > limit else line

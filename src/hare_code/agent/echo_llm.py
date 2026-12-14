@@ -3,9 +3,15 @@
 It decides from the latest user message alone, so it is deterministic and reads nothing
 itself:
 
+- the message starts with "$ " and bash is offered ("$ ls -la"): one bash call with the
+  rest of the line, for trying bash and its approval without a real model
+- the message is "ls" or "ls PATH" and list_dir is offered: one list_dir call
+- the message is "> PATH: text" and write_file is offered: one write_file call that
+  creates PATH holding the text, for trying writes and their approval
 - the message has text naming files ("How long is README.md?"): one read_file call per
   file, at most MAX_READS; a file that does not exist shows the tool's error path
-- the message has tool results: one line per result ("README.md: 120 lines")
+- the message has tool results: one line per result ("README.md: 120 lines"); for bash,
+  list_dir and write_file, the whole result
 - anything else: it echoes the text back
 
 A word names a file when it is made of ASCII path characters, holds a letter, and has a
@@ -15,6 +21,8 @@ punctuation is dropped, so "Read README.md." asks for README.md.
 
 import re
 from collections.abc import Sequence
+
+from pydantic import JsonValue
 
 from hare_code.agent.llm import LLMReply
 from hare_code.agent.messages import (
@@ -29,7 +37,13 @@ from hare_code.agent.tools import ToolSpec
 
 MAX_READS = 5
 PREFIX = "(fake LLM) "
+COMMAND = "$ "
+COMMAND_DESCRIPTION = "Run the command the user typed"
+WRITE_DESCRIPTION = "Write the file the user asked for"
+SHOWN_WHOLE = frozenset({"bash", "list_dir", "write_file"})  # results reported as they are
 _WORD = re.compile(r"[A-Za-z0-9_./-]+")
+_LIST = re.compile(r"ls(?:\s+(\S+))?")
+_WRITE = re.compile(r">\s*([^\s:]+):\s?(.*)", re.DOTALL)
 
 
 class EchoLLM:
@@ -39,9 +53,25 @@ class EchoLLM:
         validate_history(messages)  # a real API rejects a broken history, so the fake does too
         latest = messages[-1]
         text = "".join(block.text for block in latest.content if isinstance(block, TextBlock))
+        offered = {spec.name for spec in tools}
+        if text.startswith(COMMAND) and text[len(COMMAND) :].strip() and "bash" in offered:
+            return _reply(assistant(_bash_call(text[len(COMMAND) :].strip(), messages)))
+        listing = _LIST.fullmatch(text.strip())
+        if listing and "list_dir" in offered:
+            path = listing.group(1) or "."
+            return _reply(assistant(_call("list_dir", {"path": path}, messages)))
+        writing = _WRITE.fullmatch(text.strip())
+        if writing and "write_file" in offered:
+            path, content = writing.groups()
+            tool_input: dict[str, JsonValue] = {
+                "path": path,
+                "description": WRITE_DESCRIPTION,
+                "content": content,
+            }
+            return _reply(assistant(_call("write_file", tool_input, messages)))
         if text:
             paths = file_paths(text)
-            if paths and any(spec.name == "read_file" for spec in tools):
+            if paths and "read_file" in offered:
                 return _reply(assistant(*_read_calls(paths, messages)))
             return _reply(assistant(f"{PREFIX}You said: {text}"))
         return _reply(assistant(_report(latest.tool_results, messages[-2])))
@@ -58,6 +88,15 @@ def file_paths(text: str) -> list[str]:
     return found[:MAX_READS]
 
 
+def _bash_call(command: str, history: Sequence[Message]) -> ToolUseBlock:
+    return _call("bash", {"command": command, "description": COMMAND_DESCRIPTION}, history)
+
+
+def _call(name: str, tool_input: dict[str, JsonValue], history: Sequence[Message]) -> ToolUseBlock:
+    used = sum(len(message.tool_uses) for message in history)
+    return ToolUseBlock(id=f"toolu_{used + 1:03d}", name=name, input=tool_input)
+
+
 def _read_calls(paths: list[str], history: Sequence[Message]) -> list[ToolUseBlock]:
     used = sum(len(message.tool_uses) for message in history)  # ids stay unique per session
     return [
@@ -67,8 +106,15 @@ def _read_calls(paths: list[str], history: Sequence[Message]) -> list[ToolUseBlo
 
 
 def _report(results: tuple[ToolResultBlock, ...], asked: Message) -> str:
-    paths = {call.id: str(call.input.get("path", call.name)) for call in asked.tool_uses}
-    lines = [f"{paths.get(result.tool_use_id, '?')}: {_summary(result)}" for result in results]
+    calls = {call.id: call for call in asked.tool_uses}
+    lines = []
+    for result in results:
+        call = calls.get(result.tool_use_id)
+        if call is not None and call.name in SHOWN_WHOLE:
+            lines.append(result.content.rstrip("\n"))
+        else:
+            name = str(call.input.get("path", call.name)) if call is not None else "?"
+            lines.append(f"{name}: {_summary(result)}")
     return PREFIX + "\n".join(lines)
 
 

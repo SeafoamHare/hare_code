@@ -19,6 +19,12 @@ unsubscribes the old session and subscribes the new one with since_seq=0, so its
 transcript is replayed from hare-core's buffer before the live events follow.
 
 Enter with no session chosen creates one (with the `hare tui` flags), as Ctrl+N does.
+
+When the watched session waits for approval of a command or a file write
+(approval.requested; its row says `waiting`), the prompt box answers it instead of
+starting a turn: `y` allows it once, `a` for the rest of the session (the same command, or
+writes to the same file), `n` (or `n why not`) denies it, and tool.approve sends
+the answer. Any client may answer, so one from elsewhere also ends the wait here.
 Sessions are shared: the table shows every client's, and any of them can be watched or
 driven. However the TUI ends (Ctrl+Q, the terminal closed, `kill`, an error in it), it
 closes only the sessions it created.
@@ -46,6 +52,7 @@ from textual.binding import Binding, BindingType
 from textual.driver import Driver
 from textual.widgets import DataTable, Footer, Header, Input, Log, Static
 
+from hare_code.agent.approval import denied
 from hare_code.cli.render import TerminalRenderer
 from hare_code.cli.signals import end_signals, exit_code
 from hare_code.protocol.commands import (
@@ -58,24 +65,35 @@ from hare_code.protocol.commands import (
     SessionSubscribeCommand,
     SessionUnsubscribeCommand,
     SubscribedResult,
+    ToolApproveCommand,
+    ToolApproveResult,
     TurnCancelCommand,
     TurnCancelResult,
     TurnStartCommand,
     TurnStartResult,
 )
-from hare_code.protocol.common import SessionSummary
+from hare_code.protocol.common import Decision, SessionSummary
 from hare_code.protocol.events import (
+    ApprovalRequestedEvent,
+    ApprovalResolvedEvent,
     EventParams,
     SessionClosedEvent,
     SessionCreatedEvent,
     SessionUpdatedEvent,
+    TurnCancelledEvent,
+    TurnFailedEvent,
+    TurnFinishedEvent,
 )
 from hare_code.rpc_client import AgentUnavailable, ClientError, RpcCallError, RpcClient
 from hare_code.tui.driver import outliving_the_terminal
 from hare_code.tui.table import COLUMNS, row
 
 OVERVIEW_EVENTS = (SessionCreatedEvent, SessionUpdatedEvent, SessionClosedEvent)
+TURN_ENDS = (TurnFinishedEvent, TurnFailedEvent, TurnCancelledEvent)
 SESSION_ACTIONS = frozenset({"new_session", "cancel_turn", "close_session"})
+PROMPT_PLACEHOLDER = "Ask the agent; Enter sends it"
+APPROVAL_PLACEHOLDER = "Allow the request above? y: once  a: for this session  n [why]: no"
+ANSWERS: dict[str, Decision] = {"y": "allow", "a": "allow_session", "n": "deny"}
 
 
 def _cells(summary: SessionSummary) -> tuple[Text, ...]:
@@ -122,6 +140,8 @@ class HareTui(App[None]):
         self._summaries: dict[str, SessionSummary] = {}
         self._watching: str | None = None
         self._shown_seq = 0  # the last event of the watched session in the transcript
+        # The watched session's tool calls that wait for approval, oldest first.
+        self._approvals: dict[str, ApprovalRequestedEvent] = {}
         self._watched_any = False
         # Overview events that arrive before the snapshot is in the table; then None.
         self._early: list[EventParams] | None = []
@@ -140,7 +160,7 @@ class HareTui(App[None]):
         yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
         yield Log(id="transcript")
         yield Static("", id="status", markup=False)  # paths may hold [brackets]
-        yield Input(placeholder="Ask the agent; Enter sends it", id="prompt")
+        yield Input(placeholder=PROMPT_PLACEHOLDER, id="prompt")
         yield Footer()
 
     async def on_mount(self) -> None:
@@ -192,6 +212,10 @@ class HareTui(App[None]):
     async def on_input_submitted(self, message: Input.Submitted) -> None:
         text = message.value
         if not text.strip():
+            return
+        if self._watching is not None and self._approvals:
+            if await self._answer(self._watching, text):
+                message.input.value = ""
             return
         session_id = self._watching or await self._create()
         if session_id is None:
@@ -257,6 +281,49 @@ class HareTui(App[None]):
         if fresh and self._renderer is not None:
             self._shown_seq = params.seq
             self._renderer(params.event)
+            self._track_approval(params.event)
+
+    def _track_approval(self, event: object) -> None:
+        before = bool(self._approvals)
+        match event:
+            case ApprovalRequestedEvent(call_id=call_id):
+                self._approvals[call_id] = event
+            case ApprovalResolvedEvent(call_id=call_id):
+                self._approvals.pop(call_id, None)
+            case _ if isinstance(event, TURN_ENDS):
+                self._approvals.clear()  # cancelled while waiting: no answer comes
+            case _:
+                return
+        if bool(self._approvals) != before:
+            self._show_prompt()
+
+    def _show_prompt(self) -> None:
+        waiting = bool(self._approvals)
+        prompt = self.query_one("#prompt", Input)
+        prompt.placeholder = APPROVAL_PLACEHOLDER if waiting else PROMPT_PLACEHOLDER
+        if waiting:
+            self._status("A tool call waits for approval: y, a or n [why] in the box below")
+        elif self._watching is not None and self._watching in self._summaries:
+            self._show_status(self._watching)
+
+    async def _answer(self, session_id: str, text: str) -> bool:
+        """Answer the oldest command waiting; False when the text is no answer."""
+        word, _, why = text.strip().partition(" ")
+        decision = ANSWERS.get(word.lower())
+        if decision is None:
+            self.notify("Answer y, a or n (n can take a reason: n use uv instead)")
+            return False
+        call_id = next(iter(self._approvals))
+        command = ToolApproveCommand(
+            session_id=session_id,
+            call_id=call_id,
+            decision=decision,
+            reason=denied(why) if decision == "deny" else None,
+        )
+        result = await self._ask(ToolApproveCommand.METHOD, command, ToolApproveResult)
+        if result is not None and not result.accepted:
+            self.notify("Already answered elsewhere, or no longer waiting.")
+        return result is not None
 
     def _on_overview(self, params: EventParams) -> None:
         match params.event:
@@ -329,6 +396,8 @@ class HareTui(App[None]):
             previous, self._watching = self._watching, session_id
             self._watched_any = True
             self._shown_seq = 0
+            self._approvals.clear()  # the replay brings back any still waiting
+            self._show_prompt()
             self._transcript().clear()
             self._show_status(session_id)
             self._select_row(session_id)
@@ -402,6 +471,8 @@ class HareTui(App[None]):
         self._mine.discard(session_id)
         if session_id == self._watching:
             self._watching = None
+            self._approvals.clear()
+            self._show_prompt()
             self._transcript().write_line("(session closed)")
             self._status("No session chosen: Enter starts a new one")
         with self._quietly() as table:

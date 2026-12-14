@@ -33,13 +33,15 @@ from hare_code.protocol.commands import (
     SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
+    ToolApproveCommand,
+    ToolApproveResult,
     TurnStartCommand,
     TurnStartResult,
 )
 from hare_code.protocol.envelope import SESSION_NOT_FOUND
 from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.rpc_client import RpcCallError, RpcClient
-from hare_code.tui.app import HareTui
+from hare_code.tui.app import APPROVAL_PLACEHOLDER, PROMPT_PLACEHOLDER, HareTui
 
 type App = HareTui
 
@@ -683,3 +685,101 @@ async def test_a_turn_start_without_a_reply_is_reported(workspace: Path) -> None
             assert "turn.start: no reply within" in notices(app)[0]
             assert prompt(app) == "my question"
             assert app.return_code is None
+
+
+# ---- approving commands (docs/design/bash.md 4.6) ----
+
+
+@pytest.fixture
+async def bash_server() -> AsyncIterator[SocketServer]:
+    """hare-core whose sessions ask before every bash command; EchoLLM runs `$ ...` lines."""
+    sessions = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="ask", write="off")
+    )
+    server = SocketServer(build_dispatcher(sessions), port=0)
+    await server.start()
+    yield server
+    await sessions.aclose()
+    await server.close()
+
+
+def placeholder(app: App) -> str:
+    return str(app.query_one("#prompt", Input).placeholder)
+
+
+async def test_the_prompt_box_approves_a_write_shown_as_a_diff(workspace: Path) -> None:
+    # bash off, write ask: writes are still asked about (docs/design/files.md 5.1).
+    sessions = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="ask")
+    )
+    server = SocketServer(build_dispatcher(sessions), port=0)
+    await server.start()
+    try:
+        app = tui(server.port, workspace)
+        async with app.run_test() as pilot:
+            await ask(pilot, "> made.md: hello")
+            await until(pilot, lambda: placeholder(app) == APPROVAL_PLACEHOLDER)
+            assert "    write made.md\n    --- /dev/null\n    +++ made.md\n" in transcript(app)
+
+            await ask(pilot, "a")
+            await until(pilot, lambda: "created made.md" in transcript(app))
+            assert re.search(r"approved for this session \(c\d+\)\n", transcript(app))
+            assert (workspace / "made.md").read_text() == "hello"
+    finally:
+        await sessions.aclose()
+        await server.close()
+
+
+async def test_the_prompt_box_approves_a_command(
+    bash_server: SocketServer, workspace: Path
+) -> None:
+    app = tui(bash_server.port, workspace)
+    async with app.run_test() as pilot:
+        await ask(pilot, "$ echo hi from bash")
+        await until(pilot, lambda: "? bash wants to" in transcript(app))
+        (session_id,) = [str(key.value) for key in table(app).rows]
+        await until(pilot, lambda: cells(app, session_id)[1] == "waiting")
+        assert placeholder(app) == APPROVAL_PLACEHOLDER
+
+        await ask(pilot, "y")
+        await until(pilot, lambda: "hi from bash" in transcript(app))
+        await until(pilot, lambda: cells(app, session_id)[1] == "idle")
+        assert placeholder(app) == PROMPT_PLACEHOLDER
+        assert re.search(
+            r"\n  approved \(c\d+\)\n  ok bash  0ms  exit code 0\n    hi from bash\n",
+            transcript(app),
+        )
+
+
+async def test_the_prompt_box_denies_with_a_reason(
+    bash_server: SocketServer, workspace: Path
+) -> None:
+    app = tui(bash_server.port, workspace)
+    async with app.run_test() as pilot:
+        await ask(pilot, "$ touch made")
+        await until(pilot, lambda: placeholder(app) == APPROVAL_PLACEHOLDER)
+        await ask(pilot, "maybe")  # not an answer: still waiting
+        assert placeholder(app) == APPROVAL_PLACEHOLDER
+
+        await ask(pilot, "n not in this repo")
+        await until(pilot, lambda: "bash was not run" in transcript(app))
+        assert re.search(
+            r"denied \(c\d+\): the user denied it: not in this repo\n", transcript(app)
+        )
+        assert not (workspace / "made").exists()
+
+
+async def test_an_answer_from_another_client_ends_the_wait(
+    bash_server: SocketServer, workspace: Path
+) -> None:
+    app = tui(bash_server.port, workspace)
+    async with app.run_test() as pilot:
+        await ask(pilot, "$ touch made")
+        await until(pilot, lambda: placeholder(app) == APPROVAL_PLACEHOLDER)
+        (session_id,) = [str(key.value) for key in table(app).rows]
+        (call_id,) = app._approvals
+        async with await RpcClient.connect("127.0.0.1", bash_server.port) as other:
+            deny = ToolApproveCommand(session_id=session_id, call_id=call_id, decision="deny")
+            assert (await other.call(ToolApproveCommand.METHOD, deny, ToolApproveResult)).accepted
+        await until(pilot, lambda: placeholder(app) == PROMPT_PLACEHOLDER)
+        await until(pilot, lambda: "bash was not run: the user denied it" in transcript(app))

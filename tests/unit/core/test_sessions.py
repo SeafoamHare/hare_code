@@ -2,6 +2,8 @@
 
 import asyncio
 import gc
+import json
+import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
@@ -12,9 +14,10 @@ from pydantic import SecretStr
 
 from hare_code.agent.events import Record
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
-from hare_code.agent.messages import Message, assistant, validate_history
+from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
 from hare_code.agent.recorder import read_records
 from hare_code.agent.tools import ToolSpec
+from hare_code.agent_setup import system_prompt
 from hare_code.config import Config
 from hare_code.core.dispatch import DispatchTable, RpcError
 from hare_code.core.sessions import SessionRegistry
@@ -47,6 +50,8 @@ from hare_code.protocol.trace import EventRecord, TraceEntry
 
 class FakeConnection:
     """Collects what a subscription sends, and the subscriptions it holds."""
+
+    name = "c1"
 
     def __init__(self) -> None:
         self.records: list[Record] = []
@@ -599,6 +604,7 @@ def test_it_registers_every_session_turn_and_overview_method(registry: SessionRe
         "session.close",
         "turn.start",
         "turn.cancel",
+        "tool.approve",
     }
     assert PLANNED_METHODS == {}
 
@@ -811,3 +817,63 @@ async def test_without_a_tracer_the_llm_gets_no_observer(workspace: Path) -> Non
     await registry.aclose()
 
     assert observers == [None]
+
+
+# ---- the task list (docs/design/tasks.md) ----
+
+
+def scripted(*script: Message) -> tuple[ScriptedLLM, Callable[..., tuple[LLM | None, str]]]:
+    llm = ScriptedLLM(script)
+    return llm, lambda choice, model, observe: (llm, "scripted LLM")
+
+
+async def run_one_turn(registry: SessionRegistry, workspace: Path) -> str:
+    connection = FakeConnection()
+    session_id = await create(registry, workspace)
+    await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+    await registry.start_turn(TurnStartCommand(session_id=session_id, text="hi"), connection)
+    await connection.until("turn.finished")
+    return session_id
+
+
+async def test_each_session_gets_its_own_task_list(tmp_path: Path, workspace: Path) -> None:
+    llm, make_llm = scripted(
+        assistant(ToolUseBlock(id="t1", name="task_create", input={"subject": "Plan"})),
+        assistant("done"),
+    )
+    config = Config(
+        session_dir=None, log_dir=None, task_dir=tmp_path / "tasks", bash="off", write="off"
+    )
+    registry = SessionRegistry(config, make_llm=make_llm)
+    try:
+        session_id = await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+
+    (task_file,) = (tmp_path / "tasks").glob("*/1.json")
+    assert re.fullmatch(rf"\d{{8}}-\d{{6}}-{session_id}", task_file.parent.name)
+    assert json.loads(task_file.read_text())["subject"] == "Plan"
+    first = llm.calls[0]
+    assert [t.name for t in first.tools] == [
+        "read_file",
+        "list_dir",
+        "task_create",
+        "task_get",
+        "task_update",
+        "task_list",
+    ]
+    assert first.system == system_prompt(tasks=True)
+
+
+async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off"),
+        make_llm=make_llm,
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    assert [t.name for t in llm.calls[0].tools] == ["read_file", "list_dir"]
+    assert llm.calls[0].system == system_prompt(tasks=False)

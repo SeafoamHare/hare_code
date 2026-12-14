@@ -12,8 +12,9 @@ import pytest
 
 from hare_code.agent.events import LLMReplied, RecordingSink
 from hare_code.agent.llm import LLMReply, Usage
-from hare_code.agent.loop import run_turn
+from hare_code.agent.loop import CUT_OFF, run_turn
 from hare_code.agent.messages import (
+    INVALID_ARGUMENTS_KEY,
     Message,
     TextBlock,
     ToolResultBlock,
@@ -22,7 +23,7 @@ from hare_code.agent.messages import (
     user,
 )
 from hare_code.agent.openai_chat import (
-    INVALID_ARGUMENTS_KEY,
+    ERROR_PREFIX,
     HttpEvent,
     HttpFailed,
     HttpReceived,
@@ -558,3 +559,57 @@ async def test_an_observer_that_raises_does_not_break_the_call(
 
     assert reply.message.text == "hi"
     assert "http observer failed" in caplog.text
+
+
+# ---- a tool call cut off mid-arguments (docs/design/files.md 4)
+
+
+def cut_off_call(arguments: str, finish_reason: str) -> dict[str, Any]:
+    body = copy(TOOL_CALL_RESPONSE)
+    choice = body["choices"][0]
+    choice["message"]["tool_calls"][0]["function"]["arguments"] = arguments
+    choice["finish_reason"] = finish_reason
+    return body
+
+
+async def test_a_call_cut_off_by_max_tokens_is_not_run_and_the_history_stays_sendable(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "README.md").write_text("never read\n")
+    server = FakeServer(ok(cut_off_call('{"path": "READ', "length")), ok(text_response("ok")))
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path))
+    history: list[Message] = []
+
+    await run_turn(history, "read it", llm=make_llm(server), tools=tools, system="s")
+
+    assistant_message, tool_message = server.body(1)["messages"][-2:]
+    (call,) = assistant_message["tool_calls"]
+    # Sent back as a JSON object, which the API accepts, keeping what the model wrote.
+    assert json.loads(call["function"]["arguments"]) == {INVALID_ARGUMENTS_KEY: '{"path": "READ'}
+    assert tool_message["tool_call_id"] == call["id"] == "call-1"
+    assert tool_message["content"] == ERROR_PREFIX + CUT_OFF
+    assert history[-1] == assistant("ok")
+
+
+async def test_arguments_that_are_not_json_without_a_cut_off_are_explained(
+    tmp_path: Path,
+) -> None:
+    server = FakeServer(ok(cut_off_call('{"path": "READ', "tool_calls")), ok(text_response("ok")))
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path))
+
+    await run_turn([], "read it", llm=make_llm(server), tools=tools, system="s")
+
+    tool_message = server.body(1)["messages"][-1]
+    assert tool_message["content"] == (
+        f"{ERROR_PREFIX}the arguments of read_file are not a JSON object (cut off?): "
+        '{"path": "READ'
+    )
+
+
+async def test_max_tokens_goes_in_every_request() -> None:
+    server = FakeServer(ok(text_response("hi")))
+    llm = OpenAIChatLLM(
+        api_key=KEY, model="m", max_tokens=16384, transport=httpx.MockTransport(server)
+    )
+    await llm.complete(system="s", messages=[user("hello")], tools=[])
+    assert server.body()["max_tokens"] == 16384

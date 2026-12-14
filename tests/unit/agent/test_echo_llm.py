@@ -4,7 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from hare_code.agent.echo_llm import MAX_READS, PREFIX, EchoLLM, file_paths
+from hare_code.agent.approval import allow_all
+from hare_code.agent.echo_llm import (
+    COMMAND_DESCRIPTION,
+    MAX_READS,
+    PREFIX,
+    WRITE_DESCRIPTION,
+    EchoLLM,
+    file_paths,
+)
 from hare_code.agent.loop import run_turn
 from hare_code.agent.messages import (
     HistoryError,
@@ -14,7 +22,15 @@ from hare_code.agent.messages import (
     assistant,
     user,
 )
-from hare_code.agent.tools import READ_FILE, ToolContext, ToolRegistry, default_tools
+from hare_code.agent.tools import (
+    BASH,
+    READ_FILE,
+    ToolContext,
+    ToolRegistry,
+    ToolSpec,
+    default_tools,
+    write_tools,
+)
 
 SPECS = [READ_FILE.spec()]
 
@@ -101,3 +117,93 @@ async def test_full_turns_with_real_tools(tmp_path: Path) -> None:
     assert second.text == f"{PREFIX}nope.md: error: file not found: nope.md"
     ids = [call.id for message in history for call in message.tool_uses]
     assert ids == ["toolu_001", "toolu_002"]  # unique across turns
+
+
+# ---- "$ command": bash ----
+
+
+def _bash_specs() -> list[ToolSpec]:
+    return [READ_FILE.spec(), BASH.spec()]
+
+
+async def test_a_dollar_line_runs_bash() -> None:
+    reply = await EchoLLM().complete(
+        system="s", messages=[user("$ ls -la README.md")], tools=_bash_specs()
+    )
+    assert reply.message.tool_uses == (
+        ToolUseBlock(
+            id="toolu_001",
+            name="bash",
+            input={"command": "ls -la README.md", "description": COMMAND_DESCRIPTION},
+        ),
+    )
+
+
+async def test_without_bash_a_dollar_line_is_text() -> None:
+    reply = await EchoLLM().complete(system="s", messages=[user("$ ls")], tools=SPECS)
+    assert reply.message.text == f"{PREFIX}You said: $ ls"
+
+
+async def test_a_bash_result_is_reported_whole() -> None:
+    call = ToolUseBlock(id="t1", name="bash", input={"command": "ls", "description": "d"})
+    history = [
+        user("$ ls"),
+        assistant(call),
+        user(ToolResultBlock(tool_use_id="t1", content="exit code 0\na\nb\n")),
+    ]
+    reply = await EchoLLM().complete(system="s", messages=history, tools=_bash_specs())
+    assert reply.message.text == f"{PREFIX}exit code 0\na\nb"
+
+
+# ---- "ls PATH": list_dir, "> PATH: text": write_file ----
+
+
+def _file_specs() -> list[ToolSpec]:
+    return [tool.spec() for tool in (*default_tools(), *write_tools())]
+
+
+@pytest.mark.parametrize(
+    ("text", "path"), [("ls", "."), ("ls src/", "src/"), (" ls  docs ", "docs")]
+)
+async def test_ls_lists_a_directory(text: str, path: str) -> None:
+    reply = await EchoLLM().complete(system="s", messages=[user(text)], tools=_file_specs())
+    assert reply.message.tool_uses == (
+        ToolUseBlock(id="toolu_001", name="list_dir", input={"path": path}),
+    )
+
+
+async def test_a_write_line_creates_the_file() -> None:
+    reply = await EchoLLM().complete(
+        system="s", messages=[user("> notes/a.md: # Notes: first")], tools=_file_specs()
+    )
+    assert reply.message.tool_uses == (
+        ToolUseBlock(
+            id="toolu_001",
+            name="write_file",
+            input={
+                "path": "notes/a.md",
+                "description": WRITE_DESCRIPTION,
+                "content": "# Notes: first",
+            },
+        ),
+    )
+
+
+async def test_without_the_tools_ls_and_writes_are_text() -> None:
+    for text in ("ls", "> a.md: x"):
+        reply = await EchoLLM().complete(system="s", messages=[user(text)], tools=[])
+        assert reply.message.text == f"{PREFIX}You said: {text}"
+
+
+async def test_write_then_list_with_real_tools(tmp_path: Path) -> None:
+    context = ToolContext(tmp_path, approver=allow_all)
+    tools = ToolRegistry((*default_tools(), *write_tools()), context)
+    history: list[Message] = []
+    llm = EchoLLM()
+
+    wrote = await run_turn(history, "> a.md: hello", llm=llm, tools=tools, system="")
+    listed = await run_turn(history, "ls", llm=llm, tools=tools, system="")
+
+    assert wrote.text == f"{PREFIX}created a.md: 1 lines, 5 bytes"
+    assert listed.text == f"{PREFIX}a.md  5"
+    assert (tmp_path / "a.md").read_text() == "hello"

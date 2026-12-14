@@ -53,6 +53,7 @@ class EventForwarder:
         writer: asyncio.StreamWriter,
         *,
         peer: object = None,
+        name: str = "?",
         max_pending: int = MAX_PENDING_LINES,
         on_written: Callable[[bytes], None] | None = None,
     ) -> None:
@@ -60,6 +61,7 @@ class EventForwarder:
         the order it hears them in is the order they left. It must be quick."""
         self._writer = writer
         self._peer = peer
+        self._name = name
         self._on_written = on_written
         # None is the last item: it tells the writer task to stop.
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=max_pending)
@@ -71,6 +73,10 @@ class EventForwarder:
         self._task = asyncio.get_running_loop().create_task(
             self._write_lines(), name=f"EventForwarder {peer}"
         )
+
+    @property
+    def name(self) -> str:
+        return self._name
 
     @property
     def closed(self) -> bool:

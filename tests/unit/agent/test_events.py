@@ -9,6 +9,8 @@ import pytest
 from hare_code.agent.events import (
     NULL_SINK,
     AgentEvent,
+    ApprovalRequested,
+    ApprovalResolved,
     EventBus,
     LLMReplied,
     LLMRequested,
@@ -36,6 +38,15 @@ ONE_OF_EACH: list[AgentEvent] = [
     LLMRequested(turn=1, step=1),
     LLMReplied(turn=1, step=1, message=assistant("Reading", CALL), stop_reason="tool_use"),
     ToolStarted(turn=1, call=CALL),
+    ApprovalRequested(
+        turn=1,
+        call_id="t1",
+        tool="bash",
+        command="sleep 1 &",
+        description="wait",
+        warnings=("this command may leave processes running after it ends",),
+    ),
+    ApprovalResolved(turn=1, call_id="t1", decision="deny", by="c3", reason="the user denied it"),
     ToolFinished(
         turn=1,
         name="read_file",

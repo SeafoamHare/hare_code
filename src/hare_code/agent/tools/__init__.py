@@ -5,27 +5,56 @@
 
 Adding a tool: write its input model and function in a module here (see read_file.py),
 wrap them in a Tool, and add it to default_tools.
+
+The task tools (tasks.py) are kept apart: a session offers them only when it has a task
+list, that is when its ToolContext has `tasks`. bash (bash.py) likewise needs `shell`, and
+write_file (write_file.py) a session whose --write is not off. Both ask for approval.
 """
 
 from typing import Any
 
 from hare_code.agent.tools.base import Tool, ToolContext, ToolError, ToolSpec
+from hare_code.agent.tools.bash import BASH
+from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.read_file import READ_FILE
 from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry
+from hare_code.agent.tools.tasks import TASK_CREATE, TASK_GET, TASK_LIST, TASK_UPDATE
+from hare_code.agent.tools.write_file import WRITE_FILE
 
 
 def default_tools() -> tuple[Tool[Any], ...]:
     """The built-in tools, in the order the model sees them."""
-    return (READ_FILE,)
+    return (READ_FILE, LIST_DIR)
+
+
+def task_tools() -> tuple[Tool[Any], ...]:
+    """The task list's tools, for a session whose ToolContext has `tasks`."""
+    return (TASK_CREATE, TASK_GET, TASK_UPDATE, TASK_LIST)
+
+
+def bash_tools() -> tuple[Tool[Any], ...]:
+    """bash, for a session whose ToolContext has `shell`."""
+    return (BASH,)
+
+
+def write_tools() -> tuple[Tool[Any], ...]:
+    """write_file, for a session that may write files (its --write is not off)."""
+    return (WRITE_FILE,)
 
 
 __all__ = [
+    "BASH",
+    "LIST_DIR",
     "MAX_RESULT_CHARS",
     "READ_FILE",
+    "WRITE_FILE",
     "Tool",
     "ToolContext",
     "ToolError",
     "ToolRegistry",
     "ToolSpec",
+    "bash_tools",
     "default_tools",
+    "task_tools",
+    "write_tools",
 ]

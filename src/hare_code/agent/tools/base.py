@@ -16,13 +16,26 @@ error results and caps the output.
 
 import re
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from hare_code.agent.approval import Approver, Shown
+from hare_code.agent.tasks import TaskStore
+from hare_code.agent.tools.shell import Shell
+
 # The tool-name rule of the Anthropic API.
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+
+CURRENT_CALL_ID: ContextVar[str] = ContextVar("current_call_id", default="-")
+"""The id of the tool call running in this task, set by ToolRegistry.run (bash puts it in
+HARE_BASH_RUN)."""
+
+CURRENT_SHOWN: ContextVar[Shown | None] = ContextVar("current_shown", default=None)
+"""What the person approved for the call running in this task (None: it needed no
+approval), set by ToolRegistry.run; write_file checks its `base` before writing."""
 
 
 class ToolSpec(BaseModel):
@@ -49,9 +62,18 @@ class ToolContext:
 
     `workspace` is resolved on construction; every path a tool touches goes through
     `resolve`, which keeps it inside.
+
+    `tasks` is the session's task list (agent/tasks), or None when the session has none;
+    the task tools are only offered when it is set. `shell` is the same for bash.
+
+    `approver` answers for tools with needs_approval (agent/approval.py). None: nobody
+    can, so those tools are refused.
     """
 
     workspace: Path
+    tasks: TaskStore | None = None
+    shell: Shell | None = None
+    approver: Approver | None = None
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()
@@ -78,7 +100,13 @@ class Tool[I: BaseModel]:
     Leave it non-strict: models sometimes send "10" for 10, and accepting that saves a
     wasted round. Set extra="forbid" so the schema says additionalProperties: false.
 
-    `read_only` is not used yet; permission prompts and parallel runs will rely on it.
+    `read_only` is not used yet; parallel runs will rely on it.
+
+    `needs_approval`: ToolRegistry asks the context's approver before every run.
+    `describe` turns the validated input into what the person approving sees; without
+    it they see the input as JSON. It may read what the call would change (write_file
+    reads the file to show a diff), and may raise ToolError for a call that cannot
+    succeed: the model gets that error and nobody is asked.
     """
 
     name: str
@@ -87,6 +115,8 @@ class Tool[I: BaseModel]:
     func: Callable[[I, ToolContext], Awaitable[str]]
     read_only: bool = False
     timeout_s: float = 30.0
+    needs_approval: bool = False
+    describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):

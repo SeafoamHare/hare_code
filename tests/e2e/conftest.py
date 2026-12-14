@@ -80,6 +80,9 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
                 {
                     "HARE_LOG_DIR": str(tmp_path / "logs"),
                     "HARE_SESSION_DIR": str(tmp_path / "core-sessions"),
+                    "HARE_TASK_DIR": str(tmp_path / "core-tasks"),
+                    "HARE_BASH": "off",
+                    "HARE_WRITE": "off",
                     **(env or {}),
                 }
             ),
@@ -106,6 +109,9 @@ def hare_env(tmp_path: Path) -> dict[str, str]:
         {
             "HARE_LOG_DIR": str(tmp_path / "logs"),
             "HARE_SESSION_DIR": str(tmp_path / "sessions"),
+            "HARE_TASK_DIR": str(tmp_path / "tasks"),
+            "HARE_BASH": "off",
+            "HARE_WRITE": "off",
         }
     )
 

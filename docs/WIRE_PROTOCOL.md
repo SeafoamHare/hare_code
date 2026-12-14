@@ -443,7 +443,8 @@ would be in neither.
     "SessionState": {
       "enum": [
         "idle",
-        "running"
+        "running",
+        "waiting"
       ],
       "type": "string"
     },
@@ -466,7 +467,7 @@ would be in neither.
         },
         "state": {
           "$ref": "#/$defs/SessionState",
-          "description": "running: a turn is in progress"
+          "description": "running: a turn is in progress; waiting: it is, and waits for someone to approve a command (tool.approve)"
         },
         "turns": {
           "description": "Turns started so far, the running one included",
@@ -721,11 +722,23 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 | `model` | `string` \| `null` | 否 | `null` | 長度 ≥ 1 |
 | `max_steps` | `integer` \| `null` | 否 | `null` | > 0 |
 | `record` | `boolean` | 否 | `true` |  |
+| `bash` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
+| `write` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
 
 <details><summary>JSON Schema</summary>
 
 ```json
 {
+  "$defs": {
+    "ToolMode": {
+      "enum": [
+        "ask",
+        "allow",
+        "off"
+      ],
+      "type": "string"
+    }
+  },
   "additionalProperties": false,
   "description": "Start a conversation: its history, LLM, tools and session file.\n\nThere is no API key field on purpose: keys live only in hare-core's environment.",
   "properties": {
@@ -777,6 +790,30 @@ There is no API key field on purpose: keys live only in hare-core's environment.
       "description": "Write a session file to hare-core's session_dir",
       "title": "Record",
       "type": "boolean"
+    },
+    "bash": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "ask: every command waits for tool.approve; allow: none waits; off: no bash tool. null: hare-core's HARE_BASH"
+    },
+    "write": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The same for write_file: ask, allow, or off (no write_file tool). null: hare-core's HARE_WRITE"
     }
   },
   "required": [
@@ -1006,6 +1043,110 @@ A call that succeeded and has nothing to report.
   "description": "A call that succeeded and has nothing to report.",
   "properties": {},
   "title": "EmptyResult",
+  "type": "object"
+}
+```
+
+</details>
+
+### `tool.approve`
+
+#### params: `ToolApproveCommand`
+
+Answer an approval.requested. The first answer counts; any later one is not accepted.
+
+Any client may answer, not only the one that started the turn: hare-core listens on this
+machine only, and a client that can reach it can already start turns.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `session_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `call_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `decision` | `"allow"` \| `"allow_session"` \| `"deny"` | 是 |  |  |
+| `reason` | `string` \| `null` | 否 | `null` | 長度 ≤ 2000 |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "Decision": {
+      "enum": [
+        "allow",
+        "allow_session",
+        "deny"
+      ],
+      "type": "string"
+    },
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Answer an approval.requested. The first answer counts; any later one is not accepted.\n\nAny client may answer, not only the one that started the turn: hare-core listens on this\nmachine only, and a client that can reach it can already start turns.",
+  "properties": {
+    "session_id": {
+      "$ref": "#/$defs/SessionId"
+    },
+    "call_id": {
+      "description": "As in approval.requested",
+      "minLength": 1,
+      "title": "Call Id",
+      "type": "string"
+    },
+    "decision": {
+      "$ref": "#/$defs/Decision"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For deny: what the model is told, as given (`the user denied it: use uv`); null: `the user denied it`",
+      "title": "Reason"
+    }
+  },
+  "required": [
+    "session_id",
+    "call_id",
+    "decision"
+  ],
+  "title": "ToolApproveCommand",
+  "type": "object"
+}
+```
+
+</details>
+
+#### result: `ToolApproveResult`
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `accepted` | `boolean` | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "accepted": {
+      "description": "false: nothing waits for this call_id any more (answered already, timed out, cancelled) or it never did",
+      "title": "Accepted",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "accepted"
+  ],
+  "title": "ToolApproveResult",
   "type": "object"
 }
 ```
@@ -1554,6 +1695,195 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
 
 </details>
 
+### `approval.requested`
+
+#### event: `ApprovalRequestedEvent`
+
+A tool call waits for someone to approve it: answer with tool.approve.
+
+Follows the call's tool.started. `command` is what is approved, whole: show all of it
+(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as
+a command that may leave processes running, or a write that replaces a file.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `turn` | `integer` | 是 |  | > 0 |
+| `truncated` | `boolean` | 否 | `false` |  |
+| `type` | `"approval.requested"` | 是 | `"approval.requested"` |  |
+| `call_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `tool` | `string` | 是 |  | 長度 ≥ 1 |
+| `command` | `string` | 是 |  |  |
+| `description` | `string` | 是 |  |  |
+| `warnings` | array[`string`] | 否 | `[]` |  |
+| `diff` | `string` \| `null` | 否 | `null` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
+  "properties": {
+    "turn": {
+      "description": "1 for the first turn of a session",
+      "exclusiveMinimum": 0,
+      "title": "Turn",
+      "type": "integer"
+    },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "type": {
+      "const": "approval.requested",
+      "default": "approval.requested",
+      "title": "Type",
+      "type": "string"
+    },
+    "call_id": {
+      "description": "As in tool.approve",
+      "minLength": 1,
+      "title": "Call Id",
+      "type": "string"
+    },
+    "tool": {
+      "minLength": 1,
+      "title": "Tool",
+      "type": "string"
+    },
+    "command": {
+      "title": "Command",
+      "type": "string"
+    },
+    "description": {
+      "description": "What it does and why, in the model's words",
+      "title": "Description",
+      "type": "string"
+    },
+    "warnings": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "diff": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "write_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
+      "title": "Diff"
+    }
+  },
+  "required": [
+    "turn",
+    "call_id",
+    "tool",
+    "command",
+    "description"
+  ],
+  "title": "ApprovalRequestedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `approval.resolved`
+
+#### event: `ApprovalResolvedEvent`
+
+How the approval.requested with this call_id was answered.
+
+by: a connection ("c3"), "terminal", "timeout" (nobody answered in time), "mode" (the
+session runs bash without asking), "session" (allowed earlier for the session), "error".
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `turn` | `integer` | 是 |  | > 0 |
+| `type` | `"approval.resolved"` | 是 | `"approval.resolved"` |  |
+| `call_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `decision` | `"allow"` \| `"allow_session"` \| `"deny"` | 是 |  |  |
+| `by` | `string` | 是 |  |  |
+| `reason` | `string` \| `null` | 否 | `null` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "Decision": {
+      "enum": [
+        "allow",
+        "allow_session",
+        "deny"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"error\".",
+  "properties": {
+    "turn": {
+      "description": "1 for the first turn of a session",
+      "exclusiveMinimum": 0,
+      "title": "Turn",
+      "type": "integer"
+    },
+    "type": {
+      "const": "approval.resolved",
+      "default": "approval.resolved",
+      "title": "Type",
+      "type": "string"
+    },
+    "call_id": {
+      "minLength": 1,
+      "title": "Call Id",
+      "type": "string"
+    },
+    "decision": {
+      "$ref": "#/$defs/Decision"
+    },
+    "by": {
+      "title": "By",
+      "type": "string"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For deny: what the model was told",
+      "title": "Reason"
+    }
+  },
+  "required": [
+    "turn",
+    "call_id",
+    "decision",
+    "by"
+  ],
+  "title": "ApprovalResolvedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `tool.finished`
 
 #### event: `ToolFinishedEvent`
@@ -2032,7 +2362,8 @@ The step limit or an error ended the turn.
     "SessionState": {
       "enum": [
         "idle",
-        "running"
+        "running",
+        "waiting"
       ],
       "type": "string"
     },
@@ -2055,7 +2386,7 @@ The step limit or an error ended the turn.
         },
         "state": {
           "$ref": "#/$defs/SessionState",
-          "description": "running: a turn is in progress"
+          "description": "running: a turn is in progress; waiting: it is, and waits for someone to approve a command (tool.approve)"
         },
         "turns": {
           "description": "Turns started so far, the running one included",
@@ -2216,7 +2547,8 @@ rely on which of the two arrives first.
     "SessionState": {
       "enum": [
         "idle",
-        "running"
+        "running",
+        "waiting"
       ],
       "type": "string"
     },
@@ -2239,7 +2571,7 @@ rely on which of the two arrives first.
         },
         "state": {
           "$ref": "#/$defs/SessionState",
-          "description": "running: a turn is in progress"
+          "description": "running: a turn is in progress; waiting: it is, and waits for someone to approve a command (tool.approve)"
         },
         "turns": {
           "description": "Turns started so far, the running one included",
@@ -2413,6 +2745,139 @@ session.close, or hare-core shutting down, ended the session.
 ```json
 {
   "$defs": {
+    "ApprovalRequestedEvent": {
+      "additionalProperties": false,
+      "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
+      "properties": {
+        "turn": {
+          "description": "1 for the first turn of a session",
+          "exclusiveMinimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "approval.requested",
+          "default": "approval.requested",
+          "title": "Type",
+          "type": "string"
+        },
+        "call_id": {
+          "description": "As in tool.approve",
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "description": {
+          "description": "What it does and why, in the model's words",
+          "title": "Description",
+          "type": "string"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "write_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
+          "title": "Diff"
+        }
+      },
+      "required": [
+        "turn",
+        "call_id",
+        "tool",
+        "command",
+        "description"
+      ],
+      "title": "ApprovalRequestedEvent",
+      "type": "object"
+    },
+    "ApprovalResolvedEvent": {
+      "additionalProperties": false,
+      "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"error\".",
+      "properties": {
+        "turn": {
+          "description": "1 for the first turn of a session",
+          "exclusiveMinimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "approval.resolved",
+          "default": "approval.resolved",
+          "title": "Type",
+          "type": "string"
+        },
+        "call_id": {
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "by": {
+          "title": "By",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For deny: what the model was told",
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "turn",
+        "call_id",
+        "decision",
+        "by"
+      ],
+      "title": "ApprovalResolvedEvent",
+      "type": "object"
+    },
+    "Decision": {
+      "enum": [
+        "allow",
+        "allow_session",
+        "deny"
+      ],
+      "type": "string"
+    },
     "JsonValue": {},
     "LLMRepliedEvent": {
       "additionalProperties": false,
@@ -2546,7 +3011,8 @@ session.close, or hare-core shutting down, ended the session.
     "SessionState": {
       "enum": [
         "idle",
-        "running"
+        "running",
+        "waiting"
       ],
       "type": "string"
     },
@@ -2569,7 +3035,7 @@ session.close, or hare-core shutting down, ended the session.
         },
         "state": {
           "$ref": "#/$defs/SessionState",
-          "description": "running: a turn is in progress"
+          "description": "running: a turn is in progress; waiting: it is, and waits for someone to approve a command (tool.approve)"
         },
         "turns": {
           "description": "Turns started so far, the running one included",
@@ -2989,6 +3455,8 @@ session.close, or hare-core shutting down, ended the session.
   },
   "discriminator": {
     "mapping": {
+      "approval.requested": "#/$defs/ApprovalRequestedEvent",
+      "approval.resolved": "#/$defs/ApprovalResolvedEvent",
       "llm.replied": "#/$defs/LLMRepliedEvent",
       "llm.requested": "#/$defs/LLMRequestedEvent",
       "session.closed": "#/$defs/SessionClosedEvent",
@@ -3015,6 +3483,12 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/ToolStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/ApprovalRequestedEvent"
+    },
+    {
+      "$ref": "#/$defs/ApprovalResolvedEvent"
     },
     {
       "$ref": "#/$defs/ToolFinishedEvent"
@@ -3060,7 +3534,7 @@ when no turn has ended yet.
 | `session_id` | `string` | 是 |  | 長度 ≥ 1 |
 | `workspace` | `string` | 是 |  |  |
 | `llm_name` | `string` | 是 |  |  |
-| `state` | `"idle"` \| `"running"` | 是 |  |  |
+| `state` | `"idle"` \| `"running"` \| `"waiting"` | 是 |  |  |
 | `turns` | `integer` | 是 |  | ≥ 0 |
 | `last_outcome` | `"finished"` \| `"failed"` \| `"cancelled"` \| `null` | 是 |  |  |
 | `usage` | `TokenUsage` \| `null` | 是 |  |  |

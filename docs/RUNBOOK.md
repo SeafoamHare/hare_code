@@ -14,9 +14,15 @@
 | `HARE_SESSION_DIR` | `~/.hare/sessions` | 每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄。透過 `hare-core` 對話時由 `hare-core` 寫，看的是 `hare-core` 的設定；`hare chat --local` 才看 `hare` 這邊的 |
 | `HARE_SESSION_IDLE_HOURS` | `24` | `hare-core` 自動關閉連續這麼多小時沒人用的 session（[規則](#沒人用的-session)）；可以有小數，0 表示不自動關閉 |
 | `HARE_TRACE_DIR` | （空：關閉） | `hare-core` 的 trace：每次啟動在這裡開一個 `<時間>-<pid>/` 目錄，把連線、請求與回應、事件、推送和 LLM 的 HTTP 請求寫在同一條時間線上，見下面的 [trace](#trace)。內容包含對話和 LLM 的完整 body，只在查問題時打開 |
+| `HARE_TASK_DIR` | `~/.hare/tasks` | 每個 session 的任務清單：一個 session 一個 `<時間>-<session_id>/` 目錄（`--local` 是 `<時間>-<pid>/`），一個任務一個 JSON 檔，見下面的[任務清單](#任務清單)。設成空字串就關閉：模型看不到任務工具。和 `HARE_SESSION_DIR` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
+| `HARE_BASH` | `ask` | 模型的 `bash` 工具：`ask` 每個指令都先問人，`allow` 不問就執行，`off` 不給模型 `bash`。`hare chat`、`hare tui` 的 `--bash` 優先；透過 `hare-core` 時，沒給 `--bash` 就看 `hare-core` 的設定。見下面的 [bash 與核准](#bash-與核准) |
+| `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
+| `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
+| `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
+| `HARE_NIM_MAX_TOKENS` | `4096` | 模型一次回覆最多幾個 token（256 到 65536）。回覆被這個上限截斷時，裡面的工具呼叫都不執行，見[故障排查](#模型收到-not-run-your-reply-hit-the-output-token-limit)；常常發生就調高 |
 
 優先順序，高的先：
 
@@ -68,6 +74,8 @@ cp .env.example .env
 | `--max-steps N` | 一輪最多呼叫幾次 LLM，預設 20 |
 | `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
+| `--bash ask\|allow\|off` | 這個 session 的 `bash` 模式，取代 `HARE_BASH`，見 [bash 與核准](#bash-與核准) |
+| `--write ask\|allow\|off` | 這個 session 的 `write_file` 模式，取代 `HARE_WRITE`，見 [寫檔與核准](#寫檔與核准) |
 
 - 按 Ctrl+C 會停掉正在跑的這一輪，對話繼續；在提示字元按 Ctrl+C 才會結束（結束碼 130）。
   透過 `hare-core` 時，Ctrl+C 會送出 `turn.cancel`，等 `hare-core` 回報這一輪已取消才回到提示字元。
@@ -79,7 +87,7 @@ cp .env.example .env
 
 `hare tui` 連到 `hare-core`，畫面由上而下是：所有 session 的概覽（`core.subscribe`）、選中那個 session 的過程、
 狀態列（session、LLM、workspace）、輸入框。它接受和 `hare chat` 一樣的 `--host`、`--port`、`--timeout`，
-以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`，後面這幾個用在它自己建立的 session。
+以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`、`--bash`，後面這幾個用在它自己建立的 session。
 
 | 按鍵 | 作用 |
 |---|---|
@@ -92,6 +100,8 @@ cp .env.example .env
 | Ctrl+Q | 離開，並關閉這個 TUI 自己建立的 session；別人的 session 不動 |
 
 - session 是共用的：別的終端機的 `hare chat` 開的 session 也會出現在表格裡，也可以在 TUI 裡對它下指令。
+- 選中的 session 在等核准時（表格裡是 `waiting`），輸入框改成回答核准：`y` 執行一次、`a` 這個 session 裡同樣的指令都執行、
+  `n` 拒絕，`n` 後面可以接理由（`n 用 uv 不要用 pip`），模型會讀到。有好幾個在等時，回答最早的那個。
 - 選中的 session 關閉之後，不會自動改選別的 session，免得打到一半的字送進別人的 session；在表格裡選一個，或直接輸入來開新的。
 - 重播只到 `hare-core` 緩衝區保留的最近 1000 個事件；更早的事件只在 session 檔裡，畫面上會註明從第幾個事件開始。
 - log 只寫到 `$HARE_LOG_DIR/hare-tui.log`，不寫 stderr，免得弄亂畫面。
@@ -276,6 +286,148 @@ hare trace -f -s s-1a2b3c4d -l push --raw | jq -c '[.record.conn, .record.seq, .
 寫入 trace 失敗時（例如磁碟滿了），`hare-core.log` 記一筆 `cannot write the trace; skipping records until it works again`，
 恢復後再記一筆 `the trace lost n=a-b`。agent 照常運作，`hare trace` 會報出缺的那幾號。
 
+### 任務清單
+
+模型遇到多步驟的工作時，會用 `task_create` 列出任務，並用 `task_update` 標出進度。
+任務檔放在 `HARE_TASK_DIR` 底下，每個 session 一個目錄，目錄在第一個任務建立時才出現：
+
+```bash
+ls -t ~/.hare/tasks | head -3                         # 最近的 session
+jq -c '[.id, .status, .subject, .blocked_by]' ~/.hare/tasks/20261214-100000-s-1a2b3c4d/*.json
+```
+
+```text
+["1","completed","Read README",[]]
+["2","in_progress","Summarise it",["1"]]
+```
+
+依賴規則（[設計](design/tasks.md#3-依賴規則)）：
+
+- `blocked_by` 只能列出存在的任務，不能列自己，也不能形成環。
+- 任務要等 `blocked_by` 全部 `completed`，才能改成 `in_progress` 或 `completed`。
+- 有依賴者已經開始時，不能把它依賴的任務改回未完成。
+
+違反規則的修改不會寫入任何檔案，模型會收到一行一條的錯誤，例如
+`#2 cannot be started: it is blocked by #1 (pending)`，然後自己修正。在 `hare chat` 裡看起來是：
+
+```text
+  -> task_update id=2 status=in_progress
+  error task_update  1ms  #2 cannot be started: it is blocked by #1 (pending)
+```
+
+因為 blocker 還沒完成而被擋下時，錯誤後面還會附上可以先做的事：
+
+```text
+#3 cannot be started: it is blocked by #1 (pending), #2 (in_progress)
+Ready to start: #1 Read README
+In progress: #2 Read RUNBOOK
+```
+
+模型可以用 `remove_blocked_by` 拿掉 blocker，因為計畫本來就可能改變。但每拿掉一個，回覆就會多一行
+`Removed blocker #1 (pending) from #3`，`hare-core.log` 也會記一筆 `task blocker removed`，
+所以事後查得到它是不是用這種方式跳過了順序：
+
+```bash
+grep 'task blocker removed' ~/.hare/logs/hare-core.log
+```
+
+同一個 turn 裡，同一個工具回傳完全相同的錯誤時：第 2 次錯誤後面會加上提示，告訴模型重試沒有用；
+第 3 次就結束這個 turn，不會一直重試到步數上限。這套機制適用於所有工具，不只任務工具，見[故障排查](#turn-failed-repeatedtoolfailureerror-)。
+
+任務檔可以手動修改，下一次工具呼叫就會看到改動。不過讀不懂的檔案、檔名和內容的 `id` 不符、多出來的檔案，
+或者改完之後違反規則（例如形成環），都會讓任務工具報錯，而不是被默默略過，見[故障排查](#模型收到-cannot-read--或-the-task-files--break-the-rules)。
+
+### bash 與核准
+
+模型想執行指令時，`hare chat` 會先把整個指令、它說的用途、還有警告顯示出來，再問你：
+
+```text
+  -> bash command=npm run dev & description=Start the dev server
+  ? bash wants to: Start the dev server
+    $ npm run dev &
+    ! this command may leave processes running after it ends
+  allow? [y] once  [a] this command for the session  [n] no > n
+  why not? (the model reads this; Enter to skip) > 不要開 dev server，跑測試就好
+  denied (terminal): the user denied it: 不要開 dev server，跑測試就好
+  error bash  0ms  bash was not run: the user denied it: 不要開 dev server，跑測試就好
+```
+
+- `y` 只執行這一次；`a` 之後這個 session 裡完全相同的指令不再問（`approved (allowed earlier in this session)`）；
+  `n` 拒絕，理由會原封不動交給模型，所以可以直接告訴它該怎麼做。
+- 透過 `hare-core` 時，核准由 `tool.approve` 送回，**任何連到這個 session 的 client 都能回答**，先到的算數，
+  例如在 `hare tui` 裡回答 `hare chat` 那邊的指令。括號裡是誰回答的：`c3` 這種是連線，`terminal` 是 `--local`，
+  `timeout` 是 `HARE_APPROVAL_TIMEOUT` 到了，`--bash allow` 是模式本身。
+- 從管線輸入（`hare chat < questions.txt`）時沒人能回答，所以每個指令都會被拒絕，
+  理由告訴模型要用 `--bash allow`。確定要讓它不問就執行時才用 `--bash allow`。
+- 每個指令都在 workspace 裡用一個全新的 `bash` 執行，沒有 stdin，輸出（stdout 和 stderr 合在一起）超過 30000 字元時
+  保留頭 10000、尾 20000。預設 120 秒逾時，模型最多能要求 600 秒。
+- 指令印出的東西會顯示在狀態行底下，所以看得到核准的指令實際做了什麼，不必靠模型轉述：
+
+  ```text
+    ok bash  840ms  exit code 0
+      ..........                                                     [100%]
+      10 passed in 0.84s
+  ```
+
+  最多顯示 20 行、每行 200 字元，超過時最後一行寫 `... first 20 lines shown, of 12034 characters`。
+  client 只收得到結果的前 4096 字元（`tool.finished` 的 `preview`），完整的輸出在模型的對話紀錄和 session 檔裡：
+
+  ```bash
+  jq -r 'select(.event.type == "tool.finished" and .event.name == "bash") | .event.result.content' <session 檔>
+  ```
+
+指令結束、逾時、這一輪被取消時，整個行程群組都會被停掉（先 `SIGTERM`，2 秒後 `SIGKILL`），
+所以 `sleep 100 &` 這種背景行程不會留下來。`hare-core` 本身被 `kill -9` 時，另外有一個看守行程
+（`bash_guard.py`，和 `hare-core` 一起開始、跟著它的 stdin 管線）負責收拾，並在 `$HARE_LOG_DIR/bash-guard.log` 留一行：
+
+```bash
+grep 'killed process groups' ~/.hare/logs/bash-guard.log
+```
+
+用 `setsid`、`nohup`、`disown`、`tmux`、`docker run -d` 這類方式刻意離開群組的指令，停不到，
+所以核准時會多一行 `! this command may leave processes running after it ends`。
+每個指令都帶著 `HARE_BASH_RUN=<session>/<call_id>` 這個環境變數，需要時可以用它找出這種漏網的行程：
+
+```bash
+ps eww -A | grep HARE_BASH_RUN=     # macOS；Linux 可以 grep /proc/*/environ
+```
+
+`hare-core.log`（`--local` 是 `hare-chat.log`）會記下每一次核准（`tool approval`）和每一次執行（`bash run`：
+指令、結果、花了多久、警告）。
+
+### 看目錄與寫檔
+
+`list_dir` 不需要核准：列出一個目錄（`depth` 1 到 5 層），一行一個項目，路徑都相對於 workspace，
+目錄以 `/` 結尾、檔案後面是位元組數。`.git`、`node_modules`、`.venv`、`__pycache__` 這類目錄只列名稱、不往下列；
+symlink 不追進去；最多 500 筆，超過時最後一行說還有幾筆沒列。
+
+### 寫檔與核准
+
+`write_file` 有三種 `mode`：`create`（預設，檔案已存在就失敗）、`overwrite`（取代已存在的檔案）、
+`append`（加在檔案最後）。核准時看到的是要寫的路徑和整段 diff：
+
+```text
+  ? write_file wants to: Fix the off-by-one in count_lines
+    write src/a.py
+    --- src/a.py
+    +++ src/a.py
+    @@ -10,3 +10,3 @@
+     def count_lines(text):
+    -    return text.count("\n")
+    +    return text.count("\n") + 1
+    ! overwrites an existing file
+  allow? [y] once  [a] writes to this file for the session  [n] no >
+```
+
+- `a` 的範圍是**這個路徑**：之後這個 session 寫同一個檔案不再問，寫別的檔案還是會問。全部都不想問就用 `--write allow`。
+- 不會寫的情況，模型會直接收到錯誤，不會來問你：workspace 外面、`.git/` 裡面、二進位或不是 UTF-8 的檔案、
+  超過 128 KB 的現有檔案（diff 顯示不完）、超過 64000 字元的內容。
+- 寫入是原子的：先寫到同一個目錄裡的 `.<檔名>.hare-<亂數>`，再一次換掉原檔，所以不會出現寫到一半的檔案；
+  原檔的權限保留，寫 symlink 時寫的是它指向的檔案。
+- 問你之前會記下檔案的 SHA-256，你核准後、真正寫入前再比一次；這段時間檔案被改過（例如你在編輯器裡存檔），
+  就不寫，模型會收到 `changed while waiting for approval`。
+- 每一次寫入在 log 裡是一行 `file write`（路徑、`mode`、位元組數）。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -396,6 +548,64 @@ agent 沒有回應就斷線了。
 
 - 用別的工具（例如 `nc`）送出超過 1 MiB（`MAX_LINE_BYTES`）的一行：agent 已經無法判斷訊息在哪裡結束，只能斷線。`hare` 自己送出前會先檢查。
 - agent 當掉或被結束了：看它的 stderr。
+
+### `turn failed: RepeatedToolFailureError: ...`
+
+例如 `task_update failed 3 times in this turn with the same error: #2 cannot be started: it is blocked by #1 (pending)`。
+模型在同一個 turn 裡，第 3 次碰到同一個工具回傳一模一樣的錯誤，所以 turn 提早結束，不必等到 20 步的上限。
+冒號後面就是那個錯誤，它會說明卡在哪裡。
+
+對話可以直接繼續：下一則訊息會接在同一份 history 後面，計數也會重新開始。
+可以在下一則訊息告訴模型怎麼解決，例如「先完成 #1」。如果是任務清單本身的問題，見下一節。
+
+### 模型收到 `cannot read ...` 或 `the task files ... break the rules`
+
+任務目錄裡的檔案被改壞了，通常是手動編輯造成的。錯誤訊息會寫出是哪個檔案、哪一條規則。修正方式：
+
+- `cannot read <檔>: ...`：修好那個 JSON，或刪掉那個檔。
+- `<檔> holds task #1, not #5`：檔名必須和內容的 `id` 相同。
+- `unexpected file in the task list: <檔>`：任務目錄只能放 `<id>.json`，把其他檔案移走（以 `.` 開頭的檔案會被略過）。
+- `break the rules: ...`：照訊息修正 `blocked_by` 或 `status`。
+
+不想修的話，把整個 session 目錄移走，模型會從空的清單重新開始。
+
+### `bash was not run: no one can approve commands: hare chat reads from a pipe, ...`
+
+`hare chat` 的輸入是管線或檔案，沒有終端機可以問，而 `bash` 是 `ask` 模式。
+要讓指令不問就執行，加上 `--bash allow`；不想讓模型執行指令，用 `--bash off`。
+
+### `write_file was not run: no one can approve writes: hare chat reads from a pipe, ...`
+
+和上面相同，只是對象是寫檔：要讓它不問就寫，加上 `--write allow`；不想讓模型寫檔，用 `--write off`。
+
+### 模型收到 `... changed while waiting for approval; nothing was written`
+
+等你核准的期間，那個檔案被改過了（你自己的編輯器、另一個指令），所以模型核准時給你看的 diff 已經不是真正會發生的改動。
+沒有寫入任何東西；模型會重新讀檔再寫，你會再被問一次。
+
+### 模型收到 `not run: your reply hit the output token limit`
+
+模型的回覆超過 `HARE_NIM_MAX_TOKENS`，被截斷了，裡面的工具呼叫可能不完整，所以一個都沒執行；
+畫面上會有 `! reply cut off at max_tokens; its tool calls were not run`。最常見的是一次寫很大的檔案。
+模型通常會改成先 `create` 一段、再 `append` 剩下的；常常發生就調高 `HARE_NIM_MAX_TOKENS`。
+
+### 模型收到 `the arguments of X are not a JSON object (cut off?)`
+
+模型給的工具參數不是合法的 JSON。通常也是被截斷，只是 API 沒有說；處理方式同上。
+
+### `bash was not run: no one approved it within 10m`
+
+透過 `hare-core` 的 session 在等核准，但 `HARE_APPROVAL_TIMEOUT` 秒內沒有任何 client 回答，例如 `hare chat`
+被斷線後沒人在看。`hare tui` 的表格裡，`waiting` 的 session 就是在等核准。
+
+### `bash needs approval, and no one can approve it in this session`
+
+只會出現在自己組裝 agent 的程式碼裡：工具需要核准，但 `ToolContext` 沒有給 `approver`。
+
+### `bash-guard.log` 裡有 `killed process groups ...`
+
+`hare-core`（或 `hare chat --local`）在指令還在跑的時候突然結束了（`kill -9`、當掉），看守行程替它停掉了那些指令。
+指令本身可能只做了一半，例如寫到一半的檔案。看同一個時間的 `hare-core.log` 最後幾行，找出它為什麼結束。
 
 ## `make verify` 失敗
 

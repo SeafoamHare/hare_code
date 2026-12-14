@@ -40,7 +40,7 @@ from pydantic import (
     model_validator,
 )
 
-from hare_code.protocol.common import SessionId, SessionSummary
+from hare_code.protocol.common import Decision, SessionId, SessionSummary
 from hare_code.protocol.common import TokenUsage as TokenUsage
 from hare_code.protocol.envelope import JsonRpcError, JsonRpcSuccess
 
@@ -108,6 +108,41 @@ class LLMRepliedEvent(_CuttableEvent):
 class ToolStartedEvent(_CuttableEvent):
     type: Literal["tool.started"] = "tool.started"
     call: ToolCall
+
+
+class ApprovalRequestedEvent(_CuttableEvent):
+    """A tool call waits for someone to approve it: answer with tool.approve.
+
+    Follows the call's tool.started. `command` is what is approved, whole: show all of it
+    (bash: the command; write_file: `write <path>`). `warnings` are for the person, such as
+    a command that may leave processes running, or a write that replaces a file.
+    """
+
+    type: Literal["approval.requested"] = "approval.requested"
+    call_id: str = Field(min_length=1, description="As in tool.approve")
+    tool: str = Field(min_length=1)
+    command: str
+    description: str = Field(description="What it does and why, in the model's words")
+    warnings: tuple[str, ...] = ()
+    diff: str | None = Field(
+        default=None,
+        description="write_file: the change as a unified diff (3 lines of context), to "
+        "show whole under the command. null for a tool that changes no file",
+    )
+
+
+class ApprovalResolvedEvent(_TurnEvent):
+    """How the approval.requested with this call_id was answered.
+
+    by: a connection ("c3"), "terminal", "timeout" (nobody answered in time), "mode" (the
+    session runs bash without asking), "session" (allowed earlier for the session), "error".
+    """
+
+    type: Literal["approval.resolved"] = "approval.resolved"
+    call_id: str = Field(min_length=1)
+    decision: Decision
+    by: str
+    reason: str | None = Field(default=None, description="For deny: what the model was told")
 
 
 class ToolFinishedEvent(_TurnEvent):
@@ -186,6 +221,8 @@ type Event = Annotated[
     | LLMRequestedEvent
     | LLMRepliedEvent
     | ToolStartedEvent
+    | ApprovalRequestedEvent
+    | ApprovalResolvedEvent
     | ToolFinishedEvent
     | TurnFinishedEvent
     | TurnFailedEvent

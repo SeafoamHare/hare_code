@@ -31,6 +31,12 @@ class TextBlock(_Model):
     text: str
 
 
+# A tool call whose arguments were not a JSON object (a provider sent text, or a reply cut
+# off mid-call) keeps them, as text, under this one key: the history stays valid to send
+# back, and ToolRegistry tells the model what went wrong (docs/design/files.md 4).
+INVALID_ARGUMENTS_KEY = "invalid_json_arguments"
+
+
 class ToolUseBlock(_Model):
     """The model asks for one tool call; `id` pairs it with its ToolResultBlock."""
 

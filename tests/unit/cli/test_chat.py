@@ -6,6 +6,7 @@ Chatting through hare-core is in tests/integration/test_chat_remote.py.
 import asyncio
 import builtins
 import io
+import os
 import re
 import signal
 from collections.abc import Sequence
@@ -14,11 +15,14 @@ from pathlib import Path
 import pytest
 
 from hare_code.agent.echo_llm import EchoLLM
-from hare_code.agent.llm import LLMReply
-from hare_code.agent.messages import Message
+from hare_code.agent.llm import LLMReply, ScriptedLLM
+from hare_code.agent.messages import Message, ToolUseBlock, assistant
 from hare_code.agent.tools import ToolSpec
+from hare_code.cli.approval_prompt import NO_TERMINAL
 from hare_code.cli.commands import chat
-from hare_code.cli.main import main
+from hare_code.cli.commands.chat import session_command
+from hare_code.cli.main import build_parser, main
+from hare_code.config import get_config
 
 EXPECTED = (
     "> hello\n"
@@ -174,3 +178,62 @@ def test_ctrl_c_during_a_turn_only_stops_that_turn(
     assert capsys.readouterr().out == (
         "> first\n! cancelled\n\n> second\n(fake LLM) You said: firstsecond\n\n"
     )
+
+
+def test_local_chat_keeps_a_task_list(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = ScriptedLLM(
+        [
+            assistant(ToolUseBlock(id="t1", name="task_create", input={"subject": "Plan"})),
+            assistant("done"),
+        ]
+    )
+    monkeypatch.setenv("HARE_TASK_DIR", str(home / "tasks"))
+    monkeypatch.setattr(chat, "_make_llm", lambda *_: (llm, "scripted LLM"))
+    pipe(monkeypatch, "plan it\n")
+
+    assert main(["chat", "--local", "--no-record"]) == 0
+    (task_file,) = (home / "tasks").glob("*/1.json")
+    assert re.fullmatch(rf"\d{{8}}-\d{{6}}-{os.getpid()}", task_file.parent.name)
+    assert "task_create" in [t.name for t in llm.calls[0].tools]
+    assert "-> task_create subject=Plan" in capsys.readouterr().out
+
+
+# ---- bash ----
+
+
+def test_a_piped_chat_cannot_approve_so_it_denies(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pipe(monkeypatch, "$ touch made\n")
+    assert main(["chat", "--local", "--bash", "ask", "--no-record"]) == 0
+    out = capsys.readouterr().out
+    assert "  ? bash wants to: Run the command the user typed\n    $ touch made\n" in out
+    assert f"  denied (terminal): {NO_TERMINAL}\n" in out
+    assert not (home / "made").exists()
+
+
+def test_bash_off_offers_no_bash(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pipe(monkeypatch, "$ touch made\n")
+    assert main(["chat", "--local", "--bash", "off", "--no-record"]) == 0
+    assert "You said: $ touch made" in capsys.readouterr().out
+    assert not (home / "made").exists()
+
+
+def test_hare_bash_is_the_default(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HARE_BASH", "ask")
+    pipe(monkeypatch, "$ touch made\n")
+    assert main(["chat", "--local", "--no-record"]) == 0
+    assert "denied (terminal)" in capsys.readouterr().out
+
+
+def test_remote_chat_asks_hare_core_for_its_bash_mode() -> None:
+    args = build_parser(get_config()).parse_args(["chat"])
+    assert session_command(args).bash is None
+    args = build_parser(get_config()).parse_args(["chat", "--bash", "allow"])
+    assert session_command(args).bash == "allow"
