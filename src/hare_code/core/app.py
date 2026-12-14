@@ -10,6 +10,10 @@ Lifecycle:
               overview), then stop accepting and let in-flight requests finish
               (SHUTDOWN_GRACE_S); exit 0. A second signal skips the wait (Ctrl+C: exit
               130, SIGTERM: killed)
+
+With --trace-dir (HARE_TRACE_DIR), every request, reply, pushed event, session event and
+LLM call also goes to a trace in a new directory for this run (core.trace). It is closed
+last, after the connections, so the lines they send while closing are in it too.
 """
 
 import argparse
@@ -32,8 +36,9 @@ from hare_code.config import (
 )
 from hare_code.core.dispatch import Dispatcher, DispatchTable
 from hare_code.core.handlers import make_ping_handler
-from hare_code.core.server import SocketServer
+from hare_code.core.server import NULL_TAP, SocketServer
 from hare_code.core.sessions import SessionRegistry
+from hare_code.core.trace import JsonlTraceWriter, Tracer, TraceTap
 from hare_code.logs import configure_logging
 from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.rpc_client import ClientError, RpcClient
@@ -88,13 +93,23 @@ async def describe_occupant(host: str, port: int) -> str:
     )
 
 
-async def serve(config: Config, stop: asyncio.Event, grace: float = SHUTDOWN_GRACE_S) -> None:
+async def serve(
+    config: Config,
+    stop: asyncio.Event,
+    grace: float = SHUTDOWN_GRACE_S,
+    *,
+    tracer: Tracer | None = None,
+) -> None:
     """Listen on config.host:config.port until `stop` is set, then shut down gracefully.
+
+    tracer, when given, hears every connection's lines and every session; the caller
+    closes it once this returns.
 
     Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
     """
-    sessions = SessionRegistry(config)
-    server = SocketServer(build_dispatcher(sessions), config.host, config.port)
+    sessions = SessionRegistry(config, tracer=tracer)
+    tap = TraceTap(tracer) if tracer is not None else NULL_TAP
+    server = SocketServer(build_dispatcher(sessions), config.host, config.port, tap=tap)
     try:
         await server.start()
     except OSError as exc:
@@ -138,10 +153,10 @@ def install_signal_handlers(stop: asyncio.Event) -> None:
             return
 
 
-async def _main(config: Config) -> None:
+async def _main(config: Config, tracer: Tracer | None) -> None:
     stop = asyncio.Event()
     install_signal_handlers(stop)
-    await serve(config, stop)
+    await serve(config, stop, tracer=tracer)
 
 
 def _parser(base: Config) -> argparse.ArgumentParser:
@@ -158,6 +173,12 @@ def _parser(base: Config) -> argparse.ArgumentParser:
         "--log-dir",
         help=f"rotating log files go here; '' for stderr only (default: {log_dir_default})",
     )
+    trace_dir_default = base.trace_dir if base.trace_dir is not None else "'' (no trace)"
+    parser.add_argument(
+        "--trace-dir",
+        help="record a trace of every request, event and LLM call in a new directory "
+        f"in here; '' for none (default: {trace_dir_default})",
+    )
     return parser
 
 
@@ -172,6 +193,7 @@ def run(argv: list[str] | None = None) -> int:
             log_level=args.log_level,
             log_format=args.log_format,
             log_dir=args.log_dir,
+            trace_dir=args.trace_dir,
         )
     except ConfigError as exc:
         print(f"hare-core: invalid config: {exc}", file=sys.stderr)
@@ -183,6 +205,14 @@ def run(argv: list[str] | None = None) -> int:
         print(f"hare-core: cannot open the log file in {config.log_dir}: {exc}", file=sys.stderr)
         return 2
 
+    trace_writer: JsonlTraceWriter | None = None
+    if config.trace_dir is not None:
+        try:
+            trace_writer = JsonlTraceWriter.new_run(config.trace_dir)
+        except OSError as exc:
+            log.error("cannot open the trace in %s: %s", config.trace_dir, exc)
+            return 2
+
     log.info(
         "starting hare-core %s",
         hare_code.__version__,
@@ -191,12 +221,14 @@ def run(argv: list[str] | None = None) -> int:
             "python": sys.version.split()[0],
             "env_file": find_env_file() or None,
             "log_file": str(log_file) if log_file else None,
+            "trace": str(trace_writer.directory) if trace_writer else None,
         },
     )
     log.info("effective config", extra={"config": config.model_dump(mode="json")})
 
+    tracer = Tracer(trace_writer) if trace_writer is not None else None
     try:
-        asyncio.run(_main(config))
+        asyncio.run(_main(config, tracer))
     except AlreadyRunning as exc:
         log.error("cannot start: %s", exc)
         return 1
@@ -206,4 +238,8 @@ def run(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         log.warning("stopped without finishing in-flight requests")
         return 130
+    finally:
+        # Last: the connections are closed by now, and what they sent while closing is in it.
+        if tracer is not None:
+            tracer.close()
     return 0

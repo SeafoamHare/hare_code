@@ -270,3 +270,44 @@ async def test_a_subscription_added_after_close_ends_at_once(pair: Pair) -> None
 
     assert unsubscribed.calls == ["s-1"]
     assert pair.forwarder.subscriptions == frozenset()
+
+
+# ---- on_written ----
+
+
+async def test_on_written_hears_every_line_in_the_order_it_left() -> None:
+    heard: list[bytes] = []
+    ours, theirs = socket.socketpair()
+    _, writer = await asyncio.open_connection(sock=ours)
+    client, client_writer = await asyncio.open_connection(sock=theirs, limit=MAX_LINE_BYTES)
+    forwarder = EventForwarder(writer, peer="test", on_written=heard.append)
+
+    forwarder.send_line(b'{"jsonrpc":"2.0","id":1,"result":{}}')
+    forwarder.follow("s-1")(record(1))
+    forwarder.send_line(b'{"jsonrpc":"2.0","id":2,"result":{}}')
+    received = [await asyncio.wait_for(client.readline(), timeout=2) for _ in range(3)]
+    await forwarder.aclose()
+    client_writer.close()
+
+    assert heard == [line.rstrip(b"\n") for line in received]
+
+
+async def test_an_on_written_that_raises_does_not_stop_the_writer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(line: bytes) -> None:
+        raise RuntimeError("watcher bug")
+
+    ours, theirs = socket.socketpair()
+    _, writer = await asyncio.open_connection(sock=ours)
+    client, client_writer = await asyncio.open_connection(sock=theirs, limit=MAX_LINE_BYTES)
+    forwarder = EventForwarder(writer, peer="test", on_written=broken)
+
+    forwarder.send_line(b'{"jsonrpc":"2.0","id":1,"result":{}}')
+    forwarder.send_line(b'{"jsonrpc":"2.0","id":2,"result":{}}')
+    lines = [await asyncio.wait_for(client.readline(), timeout=2) for _ in range(2)]
+    await forwarder.aclose()
+    client_writer.close()
+
+    assert [json.loads(line)["id"] for line in lines] == [1, 2]
+    assert "on_written failed" in caplog.text

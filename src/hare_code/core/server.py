@@ -17,10 +17,18 @@ on this machine can still connect.
 Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
 request already being handled finish and send its reply (up to `grace` seconds), then
 cancel whatever is left.
+
+A LineTap, if given, hears every connection open and close, and every line it reads or
+writes, at the moment it happens: these two places are the only way in and out, so they
+see every request, reply and pushed event. The server numbers its connections (c1, c2,
+...) for it. hare-core's trace is the tap (core.trace.TraceTap); the server does not know.
 """
 
 import asyncio
+import functools
+import itertools
 import logging
+from typing import Literal, Protocol
 
 from hare_code.core.dispatch import Dispatcher
 from hare_code.core.forwarder import EventForwarder
@@ -29,13 +37,47 @@ from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BY
 log = logging.getLogger(__name__)
 
 
+class LineTap(Protocol):
+    """Hears the connections' traffic. Called inline, so each call must be quick and must
+    not raise."""
+
+    def opened(self, conn: str, peer: object) -> None: ...
+
+    def line(self, conn: str, direction: Literal["in", "out"], line: bytes) -> None:
+        """One line without its newline: "in" as read, "out" once written to the socket."""
+        ...
+
+    def closed(self, conn: str) -> None: ...
+
+
+class _NullTap:
+    def opened(self, conn: str, peer: object) -> None:
+        pass
+
+    def line(self, conn: str, direction: Literal["in", "out"], line: bytes) -> None:
+        pass
+
+    def closed(self, conn: str) -> None:
+        pass
+
+
+NULL_TAP: LineTap = _NullTap()
+
+
 class SocketServer:
     def __init__(
-        self, dispatcher: Dispatcher, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT
+        self,
+        dispatcher: Dispatcher,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+        *,
+        tap: LineTap = NULL_TAP,
     ) -> None:
         self._dispatcher = dispatcher
         self._host = host
         self._port = port
+        self._tap = tap
+        self._conn_ids = itertools.count(1)
         self._server: asyncio.Server | None = None
         self._closing = False
         # One task per connection; the busy ones are between reading a line and queuing its reply.
@@ -108,8 +150,12 @@ class SocketServer:
             writer.close()
             return
         self._connections.add(task)
-        forwarder = EventForwarder(writer, peer=peer)
-        log.info("connection opened: %s", peer)
+        conn = f"c{next(self._conn_ids)}"
+        forwarder = EventForwarder(
+            writer, peer=peer, on_written=functools.partial(self._tap.line, conn, "out")
+        )
+        log.info("connection opened: %s", peer, extra={"conn": conn})
+        self._tap.opened(conn, peer)
         opened = False  # has a first line that is a JSON object arrived?
         try:
             while not self._closing:
@@ -124,6 +170,7 @@ class SocketServer:
                     break  # EOF
                 if not line.strip():
                     continue
+                self._tap.line(conn, "in", line.rstrip(b"\r\n"))
                 self._busy.add(task)
                 try:
                     response = await self._dispatcher.handle_line(line, forwarder)
@@ -141,4 +188,5 @@ class SocketServer:
             self._connections.discard(task)
             # Ends this connection's subscriptions and sends what is still queued.
             await forwarder.aclose()
-            log.info("connection closed: %s", peer)
+            self._tap.closed(conn)
+            log.info("connection closed: %s", peer, extra={"conn": conn})

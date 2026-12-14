@@ -21,13 +21,19 @@ and back from the response:
 reasoning_content, which reasoning models add, is not kept: the model never needs its old
 reasoning back, and it would cost input tokens on every later call. The whole response,
 reasoning included, is logged at DEBUG.
+
+`observe`, if given, hears every HTTP attempt as it happens: the body actually sent, and
+the status and body that came back or the error. Retries are separate attempts. Headers
+never reach it, so neither does the API key. hare-core's trace listens here
+(docs/design/trace.md); this module knows nothing of it.
 """
 
 import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -68,6 +74,37 @@ class LLMError(RuntimeError):
     the API key."""
 
 
+@dataclass(frozen=True, slots=True)
+class HttpSent:
+    """About to send attempt `attempt` (from 1) of one completion."""
+
+    attempt: int
+    url: str
+    body: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class HttpReceived:
+    """The API answered attempt `attempt`, with any status."""
+
+    attempt: int
+    status: int
+    body: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class HttpFailed:
+    """Attempt `attempt` got no answer: the connection failed or timed out."""
+
+    attempt: int
+    error: str
+
+
+type HttpEvent = HttpSent | HttpReceived | HttpFailed
+type HttpObserver = Callable[[HttpEvent], None]
+"""Called inside the request, so it must be quick. One that raises is logged and skipped."""
+
+
 class OpenAIChatLLM:
     def __init__(
         self,
@@ -79,6 +116,7 @@ class OpenAIChatLLM:
         timeout_s: float = 120.0,
         retry_delays: Sequence[float] = DEFAULT_RETRY_DELAYS,
         transport: httpx.AsyncBaseTransport | None = None,
+        observe: HttpObserver | None = None,
     ) -> None:
         """transport is for tests (httpx.MockTransport); leave it None for the network."""
         if not api_key:
@@ -90,6 +128,7 @@ class OpenAIChatLLM:
         self._timeout = httpx.Timeout(timeout_s, connect=10.0)
         self._retry_delays = tuple(retry_delays)
         self._transport = transport
+        self._observe = observe
 
     def __repr__(self) -> str:
         return f"OpenAIChatLLM(model={self.model!r}, url={self._url!r})"  # no api_key
@@ -115,15 +154,20 @@ class OpenAIChatLLM:
         # One client per call: `hare chat` runs each turn in its own event loop, and a
         # client must not outlive the loop it was used in.
         async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            # Built once, so every attempt sends the same bytes, and observe sees exactly them.
+            http_request = client.build_request("POST", self._url, json=request, headers=headers)
             for attempt in range(len(self._retry_delays) + 1):
                 last = attempt == len(self._retry_delays)
+                self._notify(HttpSent(attempt + 1, str(http_request.url), http_request.content))
                 try:
-                    response = await client.post(self._url, json=request, headers=headers)
+                    response = await client.send(http_request)
                 except httpx.TransportError as exc:
+                    self._notify(HttpFailed(attempt + 1, repr(exc)))
                     if last:
                         raise LLMError(f"cannot reach {self._url}: {exc!r}") from exc
                     log.warning("llm request failed, retrying", extra={"error": repr(exc)})
                 else:
+                    self._notify(HttpReceived(attempt + 1, response.status_code, response.content))
                     if response.status_code == 200:
                         return _json_object(response)
                     if last or response.status_code not in RETRY_STATUS:
@@ -134,6 +178,15 @@ class OpenAIChatLLM:
                     )
                 await asyncio.sleep(self._retry_delays[attempt])
         raise AssertionError("unreachable")  # the last attempt returns or raises
+
+    def _notify(self, event: HttpEvent) -> None:
+        if self._observe is None:
+            return
+        try:
+            self._observe(event)
+        except Exception:
+            # Watching a call must never break it.
+            log.exception("http observer failed", extra={"attempt": event.attempt})
 
 
 def to_chat_messages(system: str, messages: Sequence[Message]) -> list[dict[str, Any]]:

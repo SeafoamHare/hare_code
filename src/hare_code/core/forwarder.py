@@ -21,6 +21,10 @@ The forwarder also keeps every subscription made for its connection, and ends th
 when the connection ends however it ends: the client leaving, a write failing, the queue
 overflowing, hare-core shutting down. EventBus never drops a handler on its own, so
 without this a closed connection would keep receiving events forever.
+
+One hook lets something watch what leaves: on_written(line) runs after each line is
+written and drained. The server passes its LineTap there (docs/design/trace.md); the
+forwarder does not know what it is, and a hook that raises is logged, never fatal.
 """
 
 import asyncio
@@ -50,9 +54,13 @@ class EventForwarder:
         *,
         peer: object = None,
         max_pending: int = MAX_PENDING_LINES,
+        on_written: Callable[[bytes], None] | None = None,
     ) -> None:
+        """on_written hears each line (without its newline) once it is written and drained:
+        the order it hears them in is the order they left. It must be quick."""
         self._writer = writer
         self._peer = peer
+        self._on_written = on_written
         # None is the last item: it tells the writer task to stop.
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=max_pending)
         self._room_limit = max_pending // 2
@@ -167,10 +175,20 @@ class EventForwarder:
                     self._room.set()
                 self._writer.write(line + b"\n")
                 await self._writer.drain()
+                self._written(line)
         except OSError as exc:  # not only ConnectionError: a socket timeout is an OSError too
             log.info("connection to %s lost while writing: %s", self._peer, exc)
             self._stop("write failed")
             self._writer.transport.abort()
+
+    def _written(self, line: bytes) -> None:
+        if self._on_written is None:
+            return
+        try:
+            self._on_written(line)
+        except Exception:
+            # Whoever watches must not stop the writer: the connection would hang.
+            log.exception("on_written failed", extra={"peer": str(self._peer)})
 
     def _drop(self, why: str) -> None:
         log.warning("dropping the connection to %s: %s", self._peer, why)

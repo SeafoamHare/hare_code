@@ -23,6 +23,10 @@ from hare_code.agent.messages import (
 )
 from hare_code.agent.openai_chat import (
     INVALID_ARGUMENTS_KEY,
+    HttpEvent,
+    HttpFailed,
+    HttpReceived,
+    HttpSent,
     LLMError,
     OpenAIChatLLM,
     parse_arguments,
@@ -485,3 +489,72 @@ async def test_a_provider_that_reuses_a_call_id_does_not_break_the_session(
     # The third request paired the renamed call with its own result.
     third = server.body(2)["messages"]
     assert third[-1]["tool_call_id"] == third[-2]["tool_calls"][0]["id"] == ids[1]
+
+
+# ---- observe: every HTTP attempt, as it happens
+
+
+def observed_llm(server: FakeServer, heard: list[HttpEvent]) -> OpenAIChatLLM:
+    return OpenAIChatLLM(
+        api_key=KEY,
+        model="z-ai/glm-5.3-flash",
+        retry_delays=(0.0, 0.0),
+        transport=httpx.MockTransport(server),
+        observe=heard.append,
+    )
+
+
+async def test_observe_hears_every_attempt_and_what_it_sent() -> None:
+    heard: list[HttpEvent] = []
+    overloaded = httpx.Response(503, json={"message": "Overloaded"})
+    server = FakeServer(overloaded, httpx.ConnectError("refused"), ok(text_response("hi")))
+
+    await observed_llm(server, heard).complete(system="", messages=[user("x")], tools=[])
+
+    assert [(type(e).__name__, e.attempt) for e in heard] == [
+        ("HttpSent", 1),
+        ("HttpReceived", 1),
+        ("HttpSent", 2),
+        ("HttpFailed", 2),
+        ("HttpSent", 3),
+        ("HttpReceived", 3),
+    ]
+    sent = [e for e in heard if isinstance(e, HttpSent)]
+    # The bytes the server got, every time; the key travels only in a header.
+    assert {e.body for e in sent} == {request.content for request in server.requests}
+    assert sent[0].url == "https://integrate.api.nvidia.com/v1/chat/completions"
+    received = [e for e in heard if isinstance(e, HttpReceived)]
+    assert [e.status for e in received] == [503, 200]
+    assert json.loads(received[-1].body) == text_response("hi")
+    assert all(KEY.encode() not in body for body in [e.body for e in sent + received])
+    failed = [e for e in heard if isinstance(e, HttpFailed)]
+    assert "refused" in failed[0].error
+
+
+async def test_observe_keeps_what_parsing_drops() -> None:
+    heard: list[HttpEvent] = []
+    server = FakeServer(ok(copy(TOOL_CALL_RESPONSE)))
+
+    await observed_llm(server, heard).complete(system="", messages=[user("x")], tools=[SPEC])
+
+    received = [e for e in heard if isinstance(e, HttpReceived)]
+    assert b"reasoning_content" in received[0].body
+
+
+async def test_an_observer_that_raises_does_not_break_the_call(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(event: HttpEvent) -> None:
+        raise RuntimeError("observer bug")
+
+    llm = OpenAIChatLLM(
+        api_key=KEY,
+        model="m",
+        transport=httpx.MockTransport(FakeServer(ok(text_response("hi")))),
+        observe=broken,
+    )
+
+    reply = await llm.complete(system="", messages=[user("x")], tools=[])
+
+    assert reply.message.text == "hi"
+    assert "http observer failed" in caplog.text

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from hare_code.agent.loop import DEFAULT_MAX_STEPS
-from hare_code.cli.commands import chat, ping, replay, version
+from hare_code.cli.commands import chat, ping, replay, trace, version
 from hare_code.config import Config, ConfigError, get_config, with_overrides
 
 
@@ -119,6 +119,15 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         type=Path,
         help="session file (default: the newest one in HARE_SESSION_DIR)",
     )
+
+    trace_parser = commands.add_parser(
+        "trace",
+        help="read hare-core's trace: requests, events, pushes and LLM calls",
+        description="Read the trace hare-core writes with HARE_TRACE_DIR or --trace-dir, "
+        "filtered, and with -f as it is written. Every record is printed, left out by "
+        "the filters, or reported missing on stderr.",
+    )
+    trace.add_arguments(trace_parser)
     return parser
 
 
@@ -186,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
             return tui.run(args, config)
         case "replay":
             return replay.run(args, config)
+        case "trace":
+            return trace.run(args, config)
         case _:
             parser.print_help()
             return 1

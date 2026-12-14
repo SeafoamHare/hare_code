@@ -18,6 +18,7 @@ from hare_code.agent.tools import ToolSpec
 from hare_code.config import Config
 from hare_code.core.dispatch import DispatchTable, RpcError
 from hare_code.core.sessions import SessionRegistry
+from hare_code.core.trace import Tracer
 from hare_code.protocol.commands import (
     PLANNED_METHODS,
     CoreSubscribeCommand,
@@ -41,6 +42,7 @@ from hare_code.protocol.events import (
     EventParams,
     SessionClosedEvent,
 )
+from hare_code.protocol.trace import EventRecord, TraceEntry
 
 
 class FakeConnection:
@@ -133,7 +135,7 @@ async def registry(sessions_dir: Path) -> AsyncIterator[SessionRegistry]:
 async def hanging(sessions_dir: Path) -> AsyncIterator[SessionRegistry]:
     """A registry whose every LLM never answers: its turns stay running."""
 
-    def make_llm(choice: str, model: str | None) -> tuple[LLM | None, str]:
+    def make_llm(choice: str, model: str | None, observe: object) -> tuple[LLM | None, str]:
         return HangingLLM(), "hanging LLM"
 
     registry = SessionRegistry(Config(session_dir=sessions_dir, log_dir=None), make_llm=make_llm)
@@ -407,7 +409,7 @@ async def test_a_closed_session_is_freed_while_its_watcher_stays_connected(
     sessions: a TUI left open would hold the history of every session it ever watched."""
     llms: list[weakref.ref[ScriptedLLM]] = []
 
-    def make_llm(choice: str, model: str | None) -> tuple[LLM | None, str]:
+    def make_llm(choice: str, model: str | None, observe: object) -> tuple[LLM | None, str]:
         llm = ScriptedLLM([assistant("done")])
         llms.append(weakref.ref(llm))
         return llm, "scripted LLM"
@@ -458,7 +460,7 @@ class Expiring:
         llm = make_llm or ScriptedLLM([assistant("done") for _ in range(5)])
         self.registry = SessionRegistry(
             Config(session_dir=None, log_dir=None, session_idle_hours=hours),
-            make_llm=lambda choice, model: (llm, "fake LLM"),
+            make_llm=lambda choice, model, observe: (llm, "fake LLM"),
             clock=lambda: self.now,
         )
         self.creator = FakeConnection()
@@ -729,7 +731,7 @@ async def test_unsubscribe_stops_the_overview(registry: SessionRegistry, workspa
 async def test_usage_adds_up_over_turns(sessions_dir: Path, workspace: Path) -> None:
     usage = Usage(input_tokens=10, output_tokens=3, reasoning_tokens=1)
 
-    def make_llm(choice: str, model: str | None) -> tuple[LLM | None, str]:
+    def make_llm(choice: str, model: str | None, observe: object) -> tuple[LLM | None, str]:
         return ScriptedLLM([assistant("one"), assistant("two")], usage=usage), "scripted"
 
     registry = SessionRegistry(Config(session_dir=None, log_dir=None), make_llm=make_llm)
@@ -750,3 +752,62 @@ async def test_usage_adds_up_over_turns(sessions_dir: Path, workspace: Path) -> 
         input_tokens=20, output_tokens=6, cache_read_tokens=None, reasoning_tokens=2
     )
     await registry.aclose()
+
+
+# ---- trace ----
+
+
+class TraceList:
+    def __init__(self) -> None:
+        self.entries: list[TraceEntry] = []
+
+    def write(self, entry: TraceEntry) -> None:
+        self.entries.append(entry)
+
+    def close(self) -> None:
+        pass
+
+
+async def test_with_a_tracer_a_session_traces_its_events_and_hands_its_llm_an_observer(
+    workspace: Path,
+) -> None:
+    observers: list[object] = []
+
+    def make_llm(choice: str, model: str | None, observe: object) -> tuple[LLM | None, str]:
+        observers.append(observe)
+        return ScriptedLLM([assistant("done")]), "scripted LLM"
+
+    writer = TraceList()
+    registry = SessionRegistry(
+        Config(session_dir=None, log_dir=None), make_llm=make_llm, tracer=Tracer(writer)
+    )
+    session_id = await create(registry, workspace)
+    connection = FakeConnection()
+    await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+    await registry.start_turn(TurnStartCommand(session_id=session_id, text="hi"), CONNECTION)
+    await connection.until("turn.finished")
+    await registry.aclose()
+
+    (observe,) = observers
+    assert callable(observe)
+    events = [e.record for e in writer.entries if isinstance(e.record, EventRecord)]
+    assert [(r.session_id, r.type) for r in events] == [
+        (session_id, "turn.started"),
+        (session_id, "llm.requested"),
+        (session_id, "llm.replied"),
+        (session_id, "turn.finished"),
+    ]
+
+
+async def test_without_a_tracer_the_llm_gets_no_observer(workspace: Path) -> None:
+    observers: list[object] = []
+
+    def make_llm(choice: str, model: str | None, observe: object) -> tuple[LLM | None, str]:
+        observers.append(observe)
+        return ScriptedLLM([]), "scripted LLM"
+
+    registry = SessionRegistry(Config(session_dir=None, log_dir=None), make_llm=make_llm)
+    await create(registry, workspace)
+    await registry.aclose()
+
+    assert observers == [None]
