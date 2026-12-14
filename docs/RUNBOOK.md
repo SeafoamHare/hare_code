@@ -16,11 +16,13 @@
 | `HARE_TRACE_DIR` | （空：關閉） | `hare-core` 的 trace：每次啟動在這裡開一個 `<時間>-<pid>/` 目錄，把連線、請求與回應、事件、推送和 LLM 的 HTTP 請求寫在同一條時間線上，見下面的 [trace](#trace)。內容包含對話和 LLM 的完整 body，只在查問題時打開 |
 | `HARE_TASK_DIR` | `~/.hare/tasks` | 每個 session 的任務清單：一個 session 一個 `<時間>-<session_id>/` 目錄（`--local` 是 `<時間>-<pid>/`），一個任務一個 JSON 檔，見下面的[任務清單](#任務清單)。設成空字串就關閉：模型看不到任務工具。和 `HARE_SESSION_DIR` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_BASH` | `ask` | 模型的 `bash` 工具：`ask` 每個指令都先問人，`allow` 不問就執行，`off` 不給模型 `bash`。`hare chat`、`hare tui` 的 `--bash` 優先；透過 `hare-core` 時，沒給 `--bash` 就看 `hare-core` 的設定。見下面的 [bash 與核准](#bash-與核准) |
+| `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
+| `HARE_NIM_MAX_TOKENS` | `4096` | 模型一次回覆最多幾個 token（256 到 65536）。回覆被這個上限截斷時，裡面的工具呼叫都不執行，見[故障排查](#模型收到-not-run-your-reply-hit-the-output-token-limit)；常常發生就調高 |
 
 優先順序，高的先：
 
@@ -73,6 +75,7 @@ cp .env.example .env
 | `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
 | `--bash ask\|allow\|off` | 這個 session 的 `bash` 模式，取代 `HARE_BASH`，見 [bash 與核准](#bash-與核准) |
+| `--write ask\|allow\|off` | 這個 session 的 `write_file` 模式，取代 `HARE_WRITE`，見 [寫檔與核准](#寫檔與核准) |
 
 - 按 Ctrl+C 會停掉正在跑的這一輪，對話繼續；在提示字元按 Ctrl+C 才會結束（結束碼 130）。
   透過 `hare-core` 時，Ctrl+C 會送出 `turn.cancel`，等 `hare-core` 回報這一輪已取消才回到提示字元。
@@ -392,6 +395,39 @@ ps eww -A | grep HARE_BASH_RUN=     # macOS；Linux 可以 grep /proc/*/environ
 `hare-core.log`（`--local` 是 `hare-chat.log`）會記下每一次核准（`tool approval`）和每一次執行（`bash run`：
 指令、結果、花了多久、警告）。
 
+### 看目錄與寫檔
+
+`list_dir` 不需要核准：列出一個目錄（`depth` 1 到 5 層），一行一個項目，路徑都相對於 workspace，
+目錄以 `/` 結尾、檔案後面是位元組數。`.git`、`node_modules`、`.venv`、`__pycache__` 這類目錄只列名稱、不往下列；
+symlink 不追進去；最多 500 筆，超過時最後一行說還有幾筆沒列。
+
+### 寫檔與核准
+
+`write_file` 有三種 `mode`：`create`（預設，檔案已存在就失敗）、`overwrite`（取代已存在的檔案）、
+`append`（加在檔案最後）。核准時看到的是要寫的路徑和整段 diff：
+
+```text
+  ? write_file wants to: Fix the off-by-one in count_lines
+    write src/a.py
+    --- src/a.py
+    +++ src/a.py
+    @@ -10,3 +10,3 @@
+     def count_lines(text):
+    -    return text.count("\n")
+    +    return text.count("\n") + 1
+    ! overwrites an existing file
+  allow? [y] once  [a] writes to this file for the session  [n] no >
+```
+
+- `a` 的範圍是**這個路徑**：之後這個 session 寫同一個檔案不再問，寫別的檔案還是會問。全部都不想問就用 `--write allow`。
+- 不會寫的情況，模型會直接收到錯誤，不會來問你：workspace 外面、`.git/` 裡面、二進位或不是 UTF-8 的檔案、
+  超過 128 KB 的現有檔案（diff 顯示不完）、超過 64000 字元的內容。
+- 寫入是原子的：先寫到同一個目錄裡的 `.<檔名>.hare-<亂數>`，再一次換掉原檔，所以不會出現寫到一半的檔案；
+  原檔的權限保留，寫 symlink 時寫的是它指向的檔案。
+- 問你之前會記下檔案的 SHA-256，你核准後、真正寫入前再比一次；這段時間檔案被改過（例如你在編輯器裡存檔），
+  就不寫，模型會收到 `changed while waiting for approval`。
+- 每一次寫入在 log 裡是一行 `file write`（路徑、`mode`、位元組數）。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -537,6 +573,25 @@ agent 沒有回應就斷線了。
 
 `hare chat` 的輸入是管線或檔案，沒有終端機可以問，而 `bash` 是 `ask` 模式。
 要讓指令不問就執行，加上 `--bash allow`；不想讓模型執行指令，用 `--bash off`。
+
+### `write_file was not run: no one can approve writes: hare chat reads from a pipe, ...`
+
+和上面相同，只是對象是寫檔：要讓它不問就寫，加上 `--write allow`；不想讓模型寫檔，用 `--write off`。
+
+### 模型收到 `... changed while waiting for approval; nothing was written`
+
+等你核准的期間，那個檔案被改過了（你自己的編輯器、另一個指令），所以模型核准時給你看的 diff 已經不是真正會發生的改動。
+沒有寫入任何東西；模型會重新讀檔再寫，你會再被問一次。
+
+### 模型收到 `not run: your reply hit the output token limit`
+
+模型的回覆超過 `HARE_NIM_MAX_TOKENS`，被截斷了，裡面的工具呼叫可能不完整，所以一個都沒執行；
+畫面上會有 `! reply cut off at max_tokens; its tool calls were not run`。最常見的是一次寫很大的檔案。
+模型通常會改成先 `create` 一段、再 `append` 剩下的；常常發生就調高 `HARE_NIM_MAX_TOKENS`。
+
+### 模型收到 `the arguments of X are not a JSON object (cut off?)`
+
+模型給的工具參數不是合法的 JSON。通常也是被截斷，只是 API 沒有說；處理方式同上。
 
 ### `bash was not run: no one approved it within 10m`
 

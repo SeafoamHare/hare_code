@@ -125,7 +125,7 @@ def warnings(command: str) -> tuple[str, ...]:
     return (MAY_OUTLIVE,) if _OUTLIVING.search(command) else ()
 
 
-def describe(args: BashInput) -> Shown:
+async def describe(args: BashInput, _: ToolContext) -> Shown:
     return Shown(args.command, args.description, warnings(args.command))
 
 

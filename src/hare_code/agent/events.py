@@ -73,7 +73,8 @@ class ApprovalRequested(_Event):
     """A tool that needs approval (Tool.needs_approval) waits for a person.
 
     Comes after the call's tool.started; approval.resolved follows, unless the turn is
-    cancelled while it waits. `command` is the whole of what is approved, never cut.
+    cancelled while it waits. `command` is the whole of what is approved, never cut;
+    `diff` the change a write makes (write_file), shown under it.
     """
 
     type: Literal["approval.requested"] = "approval.requested"
@@ -82,6 +83,7 @@ class ApprovalRequested(_Event):
     command: str
     description: str
     warnings: tuple[str, ...] = ()
+    diff: str | None = None
 
 
 class ApprovalResolved(_Event):

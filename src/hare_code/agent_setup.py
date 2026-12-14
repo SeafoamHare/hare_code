@@ -6,17 +6,25 @@ shell, its tools and the system prompt.
 """
 
 import functools
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from hare_code.agent.approval import Approver, allow_all
+from hare_code.agent.approval import Approval, ApprovalRequest, Approver, allow_all
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.llm import LLM
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.tasks import TaskStore
-from hare_code.agent.tools import Tool, ToolContext, bash_tools, default_tools, task_tools
+from hare_code.agent.tools import (
+    Tool,
+    ToolContext,
+    bash_tools,
+    default_tools,
+    task_tools,
+    write_tools,
+)
 from hare_code.agent.tools.shell import BashGuard, Shell
-from hare_code.config import BashMode, Config
+from hare_code.config import Config, ToolMode
 
 SYSTEM_PROMPT = (
     "You are hare, a coding agent. Use the tools to look at the workspace before you answer."
@@ -38,6 +46,15 @@ BASH_PROMPT = (
     "run it in another form; ask them, or do something else."
 )
 
+# Added when the session has write_file (docs/design/files.md 3, 4).
+WRITE_PROMPT = (
+    "You can write files with write_file. Read a file before you overwrite it. A reply cut "
+    "off by the output limit is not run, so write a long file in parts: mode=create with "
+    "the first part, then mode=append for the rest. Give every write a short description: "
+    "the user may have to approve it. If the user denies a write, do not make it another "
+    "way; ask them, or do something else."
+)
+
 # Where the guard notes what it killed (agent/tools/bash_guard.py), in config.log_dir.
 GUARD_LOG_NAME = "bash-guard.log"
 
@@ -54,7 +71,7 @@ def task_store(config: Config, name: str) -> TaskStore | None:
     return None if config.task_dir is None else TaskStore(config.task_dir / name)
 
 
-def shell(config: Config, mode: BashMode, label: str) -> Shell | None:
+def shell(config: Config, mode: ToolMode, label: str) -> Shell | None:
     """What a session runs bash with; None when mode is off.
 
     label: names the session in HARE_BASH_RUN (hare-core's session id, `local-<pid>`).
@@ -71,30 +88,51 @@ def _guard(log_file: Path | None) -> BashGuard:
     return BashGuard(log_file)
 
 
-def approver(mode: BashMode, ask: Approver | None) -> Approver | None:
-    """Who approves a command: `ask` (a person) in ask mode, nobody needs to in allow."""
-    if mode == "allow":
+def approver(modes: Mapping[str, ToolMode], ask: Approver) -> Approver | None:
+    """Who approves each tool's calls: `ask` (a person) for a tool in ask mode, nobody for
+    one in allow mode (docs/design/files.md 5.1).
+
+    modes: tool name -> mode, for the tools that need approval ({"bash": ...,
+    "write_file": ...}). A tool that is off is not in the session, so it is never asked
+    about; None when every tool is off.
+    """
+    active = {tool: mode for tool, mode in modes.items() if mode != "off"}
+    if not active:
+        return None
+    if all(mode == "allow" for mode in active.values()):
         return allow_all
-    return ask if mode == "ask" else None
+    if all(mode == "ask" for mode in active.values()):
+        return ask
+
+    async def approve(request: ApprovalRequest) -> Approval:
+        if active.get(request.tool) == "allow":
+            return Approval("allow", by="mode")
+        return await ask(request)
+
+    return approve
 
 
-def session_tools(context: ToolContext) -> tuple[Tool[Any], ...]:
-    """The built-in tools, the task tools when the session has a task list, and bash when
-    it has a shell."""
+def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[Any], ...]:
+    """The built-in tools, the task tools when the session has a task list, bash when it
+    has a shell, and write_file when it may write (its write mode is not off)."""
     tools = default_tools()
     if context.tasks is not None:
         tools += task_tools()
     if context.shell is not None:
         tools += bash_tools()
+    if write:
+        tools += write_tools()
     return tools
 
 
-def system_prompt(*, tasks: bool, bash: bool = False) -> str:
+def system_prompt(*, tasks: bool, bash: bool = False, write: bool = False) -> str:
     parts = [SYSTEM_PROMPT]
     if tasks:
         parts.append(TASKS_PROMPT)
     if bash:
         parts.append(BASH_PROMPT)
+    if write:
+        parts.append(WRITE_PROMPT)
     return "\n\n".join(parts)
 
 
@@ -115,6 +153,7 @@ def make_llm(
         api_key=config.nim_api_key.get_secret_value(),
         model=model,
         base_url=config.nim_base_url,
+        max_tokens=config.nim_max_tokens,
         observe=observe,
     )
     return llm, f"NIM {model}"

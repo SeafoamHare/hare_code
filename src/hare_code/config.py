@@ -20,9 +20,10 @@ from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["text", "json"]
-# Whether a session may run bash, and who decides each command (docs/design/bash.md 4.1).
-BashMode = Literal["ask", "allow", "off"]
-BASH_MODES: tuple[str, ...] = get_args(BashMode)
+# Whether a session has a tool that changes things, and who decides each call: bash
+# (docs/design/bash.md 4.1) and write_file (docs/design/files.md 5.1) each have one.
+ToolMode = Literal["ask", "allow", "off"]
+TOOL_MODES: tuple[str, ...] = get_args(ToolMode)
 LOG_LEVELS: tuple[str, ...] = get_args(LogLevel)
 LOG_FORMATS: tuple[str, ...] = get_args(LogFormat)
 
@@ -41,11 +42,13 @@ ENV_VARS = {
     "task_dir": "HARE_TASK_DIR",
     "bash": "HARE_BASH",
     "bash_env": "HARE_BASH_ENV",
+    "write": "HARE_WRITE",
     "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
     # The provider's own variable name, so a key already exported for other tools works.
     "nim_api_key": "NVIDIA_API_KEY",
     "nim_model": "HARE_NIM_MODEL",
     "nim_base_url": "HARE_NIM_BASE_URL",
+    "nim_max_tokens": "HARE_NIM_MAX_TOKENS",
 }
 
 
@@ -83,10 +86,11 @@ class Config(BaseModel):
     # (set to empty): no task list, and no task tools.
     task_dir: Path | None = Path("~/.hare/tasks").expanduser()
     # bash (docs/design/bash.md): ask before every command, allow all, or no bash at all.
-    bash: BashMode = "ask"
+    bash: ToolMode = "ask"
     # Variable names a command gets from hare's environment, on top of the allowlist
     # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
     bash_env: tuple[str, ...] = ()
+    write: ToolMode = "ask"
     # hare-core denies a command nobody approved within this many seconds.
     approval_timeout_s: float = Field(default=600, gt=0, allow_inf_nan=False)
 
@@ -94,13 +98,16 @@ class Config(BaseModel):
     nim_api_key: SecretStr | None = None
     nim_model: str = Field(default="z-ai/glm-5.3-flash", min_length=1)
     nim_base_url: str = Field(default="https://integrate.api.nvidia.com/v1", min_length=1)
+    # The longest reply, in tokens; a tool call cut off by it is not run (agent/loop.py).
+    # The default is agent/openai_chat.py's DEFAULT_MAX_TOKENS.
+    nim_max_tokens: int = Field(default=4096, ge=256, le=65536)
 
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
 
-    @field_validator("bash", mode="before")
+    @field_validator("bash", "write", mode="before")
     @classmethod
     def _lower_mode(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value

@@ -155,6 +155,7 @@ def test_session_create_defaults() -> None:
         "max_steps": None,
         "record": True,
         "bash": None,
+        "write": None,
     }
 
 

@@ -263,18 +263,22 @@ class SessionRegistry:
         recorder = self._recorder(session_id) if command.record else None
         tasks = agent_setup.task_store(self._config, f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}")
         bash = command.bash or self._config.bash
+        write = command.write or self._config.write
         approvals = PendingApprovals(self._config.approval_timeout_s)
         shell = agent_setup.shell(self._config, bash, session_id)
         context = replace(
             context,
             tasks=tasks,
             shell=shell,
-            approver=agent_setup.approver(bash, approvals.ask),
+            approver=agent_setup.approver({"bash": bash, "write_file": write}, approvals.ask),
         )
+        writes = write != "off"
         runner = AgentRunner(
             llm=llm,
-            tools=ToolRegistry(agent_setup.session_tools(context), context),
-            system=agent_setup.system_prompt(tasks=tasks is not None, bash=shell is not None),
+            tools=ToolRegistry(agent_setup.session_tools(context, write=writes), context),
+            system=agent_setup.system_prompt(
+                tasks=tasks is not None, bash=shell is not None, write=writes
+            ),
             max_steps=command.max_steps or DEFAULT_MAX_STEPS,
             recorder=recorder,
         )
@@ -298,6 +302,7 @@ class SessionRegistry:
                 "workspace": str(context.workspace),
                 "session_file": session_file,
                 "bash": bash,
+                "write": write,
             },
         )
         return SessionCreatedResult(

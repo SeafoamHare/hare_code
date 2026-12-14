@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from hare_code.protocol.common import BashMode, Decision, SessionId, SessionSummary
+from hare_code.protocol.common import Decision, SessionId, SessionSummary, ToolMode
 
 
 class _Payload(BaseModel):
@@ -109,10 +109,15 @@ class SessionCreateCommand(_Payload):
     record: bool = Field(
         default=True, description="Write a session file to hare-core's session_dir"
     )
-    bash: BashMode | None = Field(
+    bash: ToolMode | None = Field(
         default=None,
         description="ask: every command waits for tool.approve; allow: none waits; off: no "
         "bash tool. null: hare-core's HARE_BASH",
+    )
+    write: ToolMode | None = Field(
+        default=None,
+        description="The same for write_file: ask, allow, or off (no write_file tool). "
+        "null: hare-core's HARE_WRITE",
     )
 
 

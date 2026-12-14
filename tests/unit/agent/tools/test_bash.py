@@ -2,10 +2,13 @@
 the output trimming, and the guard's list. Running real commands is in
 tests/integration/agent/test_bash.py."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from hare_code.agent.approval import Shown
+from hare_code.agent.tools import ToolContext
 from hare_code.agent.tools.bash import (
     BACKSTOP_TIMEOUT_S,
     BASH,
@@ -87,10 +90,10 @@ def test_no_warning_for_ordinary_commands(command: str) -> None:
     assert warnings(command) == ()
 
 
-def test_describe_shows_the_whole_command() -> None:
+async def test_describe_shows_the_whole_command(tmp_path: Path) -> None:
     command = "echo " + "x" * 5000 + " &"
     args = BashInput.model_validate({"command": command, "description": "print x"})
-    assert describe(args) == Shown(command, "print x", (MAY_OUTLIVE,))
+    assert await describe(args, ToolContext(tmp_path)) == Shown(command, "print x", (MAY_OUTLIVE,))
 
 
 def test_environment_is_an_allowlist() -> None:

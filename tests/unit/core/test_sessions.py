@@ -841,7 +841,9 @@ async def test_each_session_gets_its_own_task_list(tmp_path: Path, workspace: Pa
         assistant(ToolUseBlock(id="t1", name="task_create", input={"subject": "Plan"})),
         assistant("done"),
     )
-    config = Config(session_dir=None, log_dir=None, task_dir=tmp_path / "tasks", bash="off")
+    config = Config(
+        session_dir=None, log_dir=None, task_dir=tmp_path / "tasks", bash="off", write="off"
+    )
     registry = SessionRegistry(config, make_llm=make_llm)
     try:
         session_id = await run_one_turn(registry, workspace)
@@ -854,6 +856,7 @@ async def test_each_session_gets_its_own_task_list(tmp_path: Path, workspace: Pa
     first = llm.calls[0]
     assert [t.name for t in first.tools] == [
         "read_file",
+        "list_dir",
         "task_create",
         "task_get",
         "task_update",
@@ -865,11 +868,12 @@ async def test_each_session_gets_its_own_task_list(tmp_path: Path, workspace: Pa
 async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
     llm, make_llm = scripted(assistant("done"))
     registry = SessionRegistry(
-        Config(session_dir=None, log_dir=None, task_dir=None, bash="off"), make_llm=make_llm
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off"),
+        make_llm=make_llm,
     )
     try:
         await run_one_turn(registry, workspace)
     finally:
         await registry.aclose()
-    assert [t.name for t in llm.calls[0].tools] == ["read_file"]
+    assert [t.name for t in llm.calls[0].tools] == ["read_file", "list_dir"]
     assert llm.calls[0].system == system_prompt(tasks=False)

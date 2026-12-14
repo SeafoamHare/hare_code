@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 
 import pytest
 
@@ -12,8 +13,10 @@ from hare_code.agent.approval import ApprovalRequest
 from hare_code.cli.approval_prompt import (
     AGAIN,
     NO_TERMINAL,
+    NO_TERMINAL_WRITE,
     PROMPT,
     REASON_PROMPT,
+    WRITE_PROMPT,
     TerminalApprover,
     TerminalPrompt,
 )
@@ -85,3 +88,19 @@ async def test_without_a_terminal_every_command_is_denied() -> None:
     approver = TerminalApprover(TerminalPrompt(io.StringIO(), 0), interactive=False)
     approval = await approver(REQUEST)
     assert (approval.decision, approval.by, approval.reason) == ("deny", "terminal", NO_TERMINAL)
+
+
+async def test_without_a_terminal_a_write_is_denied_naming_its_flag() -> None:
+    approver = TerminalApprover(TerminalPrompt(io.StringIO(), 0), interactive=False)
+    approval = await approver(replace(REQUEST, tool="write_file"))
+    assert approval.reason == NO_TERMINAL_WRITE
+    assert "--write allow" in NO_TERMINAL_WRITE
+
+
+async def test_a_write_says_what_a_covers(terminal: tuple[int, int]) -> None:
+    read_fd, write_fd = terminal
+    os.write(write_fd, b"a\n")
+    out = io.StringIO()
+    assert await TerminalPrompt(out, read_fd).ask("write_file") == ("allow_session", None)
+    assert out.getvalue() == WRITE_PROMPT
+    assert "writes to this file for the session" in WRITE_PROMPT

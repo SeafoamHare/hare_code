@@ -28,7 +28,8 @@ bash (docs/design/bash.md): with --bash ask (the default unless HARE_BASH says o
 each command the model wants to run is shown, and the chat asks y / a / n before it runs.
 Through hare-core the answer goes back with tool.approve, so another client (hare tui) may
 answer it first. With piped input nobody can answer, so every command is denied, saying to
-use --bash allow; --bash off gives the model no bash at all.
+use --bash allow; --bash off gives the model no bash at all. write_file
+(docs/design/files.md) is the same with --write: the chat shows the change as a diff.
 
 Exit codes: 0 on Ctrl+D or end of input; 2 for a bad flag, an unwritable log or session
 file, or a session hare-core refuses (missing API key, bad workspace); 1 when hare-core
@@ -59,7 +60,7 @@ from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry
 from hare_code.agent_setup import make_llm, session_tools, system_prompt, task_store
-from hare_code.cli.approval_prompt import NO_TERMINAL, TerminalApprover, TerminalPrompt
+from hare_code.cli.approval_prompt import TerminalApprover, TerminalPrompt, no_terminal
 from hare_code.cli.remote import Ask, RemoteSession
 from hare_code.cli.render import TerminalRenderer
 from hare_code.cli.signals import Ended, EndSignals
@@ -207,16 +208,17 @@ def session_command(args: argparse.Namespace) -> SessionCreateCommand:
         max_steps=args.max_steps,
         record=not args.no_record,
         bash=args.bash,  # None: hare-core's HARE_BASH
+        write=args.write,  # None: hare-core's HARE_WRITE
     )
 
 
 def _asker(prompt: TerminalPrompt, interactive: bool) -> Ask:
     """How hare chat answers approval.requested: ask the terminal, or say nobody can."""
 
-    async def ask(_: ApprovalRequestedEvent) -> tuple[Decision, str | None]:
+    async def ask(request: ApprovalRequestedEvent) -> tuple[Decision, str | None]:
         if not interactive:
-            return "deny", NO_TERMINAL
-        return await prompt.ask()
+            return "deny", no_terminal(request.tool)
+        return await prompt.ask(request.tool)
 
     return ask
 
@@ -248,8 +250,11 @@ def _local(args: argparse.Namespace, config: Config) -> int:
     interactive = sys.stdin.isatty()
     prompt = TerminalPrompt(sys.stderr)
     bash = args.bash or config.bash
+    write = args.write or config.write
     shell = agent_setup.shell(config, bash, f"local-{os.getpid()}")
-    approver = agent_setup.approver(bash, TerminalApprover(prompt, interactive=interactive))
+    approver = agent_setup.approver(
+        {"bash": bash, "write_file": write}, TerminalApprover(prompt, interactive=interactive)
+    )
     try:
         # Named like the session file: <time>-<pid>, so two chats never share a task list.
         tasks = task_store(config, f"{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}")
@@ -274,8 +279,8 @@ def _local(args: argparse.Namespace, config: Config) -> int:
 
     runner = AgentRunner(
         llm=llm,
-        tools=ToolRegistry(session_tools(context), context),
-        system=system_prompt(tasks=tasks is not None, bash=shell is not None),
+        tools=ToolRegistry(session_tools(context, write=write != "off"), context),
+        system=system_prompt(tasks=tasks is not None, bash=shell is not None, write=write != "off"),
         max_steps=args.max_steps,
         recorder=recorder,
     )
@@ -301,6 +306,7 @@ def _local(args: argparse.Namespace, config: Config) -> int:
             "agent": "local",
             "llm": llm_name,
             "bash": bash,
+            "write": write,
             "workspace": str(context.workspace),
             "session_file": str(session_file) if session_file else None,
             "log_file": str(log_file) if log_file else None,

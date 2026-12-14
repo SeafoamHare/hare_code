@@ -123,7 +123,12 @@ def bash_call(command: str = "rm -rf build", id: str = "t1") -> Message:
 
 
 def registry_with(llm: LLM, **config: object) -> SessionRegistry:
-    settings: dict[str, object] = {"session_dir": None, "log_dir": None, "task_dir": None}
+    settings: dict[str, object] = {
+        "session_dir": None,
+        "log_dir": None,
+        "task_dir": None,
+        "write": "off",
+    }
     return SessionRegistry(
         Config.model_validate(settings | config),
         make_llm=lambda choice, model, observe: (llm, "scripted LLM"),

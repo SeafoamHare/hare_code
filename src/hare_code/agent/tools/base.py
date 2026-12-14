@@ -33,6 +33,10 @@ CURRENT_CALL_ID: ContextVar[str] = ContextVar("current_call_id", default="-")
 """The id of the tool call running in this task, set by ToolRegistry.run (bash puts it in
 HARE_BASH_RUN)."""
 
+CURRENT_SHOWN: ContextVar[Shown | None] = ContextVar("current_shown", default=None)
+"""What the person approved for the call running in this task (None: it needed no
+approval), set by ToolRegistry.run; write_file checks its `base` before writing."""
+
 
 class ToolSpec(BaseModel):
     """What the model is told about a tool. input_schema is a JSON Schema object."""
@@ -100,7 +104,9 @@ class Tool[I: BaseModel]:
 
     `needs_approval`: ToolRegistry asks the context's approver before every run.
     `describe` turns the validated input into what the person approving sees; without
-    it they see the input as JSON.
+    it they see the input as JSON. It may read what the call would change (write_file
+    reads the file to show a diff), and may raise ToolError for a call that cannot
+    succeed: the model gets that error and nobody is asked.
     """
 
     name: str
@@ -110,7 +116,7 @@ class Tool[I: BaseModel]:
     read_only: bool = False
     timeout_s: float = 30.0
     needs_approval: bool = False
-    describe: Callable[[I], Shown] | None = None
+    describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):

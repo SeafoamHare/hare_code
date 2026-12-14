@@ -111,10 +111,11 @@ class ToolStartedEvent(_CuttableEvent):
 
 
 class ApprovalRequestedEvent(_CuttableEvent):
-    """A command waits for someone to approve it: answer with tool.approve.
+    """A tool call waits for someone to approve it: answer with tool.approve.
 
-    Follows the call's tool.started. `command` is what is approved, whole: show all of it.
-    `warnings` are for the person, such as a command that may leave processes running.
+    Follows the call's tool.started. `command` is what is approved, whole: show all of it
+    (bash: the command; write_file: `write <path>`). `warnings` are for the person, such as
+    a command that may leave processes running, or a write that replaces a file.
     """
 
     type: Literal["approval.requested"] = "approval.requested"
@@ -123,6 +124,11 @@ class ApprovalRequestedEvent(_CuttableEvent):
     command: str
     description: str = Field(description="What it does and why, in the model's words")
     warnings: tuple[str, ...] = ()
+    diff: str | None = Field(
+        default=None,
+        description="write_file: the change as a unified diff (3 lines of context), to "
+        "show whole under the command. null for a tool that changes no file",
+    )
 
 
 class ApprovalResolvedEvent(_TurnEvent):

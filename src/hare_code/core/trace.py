@@ -471,6 +471,7 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
                 "tool": event.tool,
                 "command_chars": len(event.command),
                 "warnings": list(event.warnings),
+                "diff_chars": None if event.diff is None else len(event.diff),
             }
         case ApprovalResolved():
             return {"call_id": event.call_id, "decision": event.decision, "by": event.by}

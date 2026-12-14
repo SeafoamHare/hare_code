@@ -40,7 +40,9 @@ from hare_code.rpc_client import RpcClient
 
 @pytest.fixture
 async def server(tmp_path: Path) -> AsyncIterator[SocketServer]:
-    config = Config(session_dir=tmp_path / "sessions", log_dir=None, task_dir=None, bash="ask")
+    config = Config(
+        session_dir=tmp_path / "sessions", log_dir=None, task_dir=None, bash="ask", write="off"
+    )
     sessions = SessionRegistry(config)
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()

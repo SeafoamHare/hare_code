@@ -84,6 +84,7 @@ def wire_event(event: AgentEvent) -> Event:
                 command=event.command,
                 description=event.description,
                 warnings=event.warnings,
+                diff=event.diff,
             )
         case ApprovalResolved():
             return wire.ApprovalResolvedEvent(
@@ -176,8 +177,12 @@ def _cut(params: EventParams, limit: int, *, drop_inputs: bool = False) -> Event
             update = {"call": cut_call(call)}
         case wire.TurnFailedEvent(error=error):
             update = {"error": error[:limit]}
-        case wire.ApprovalRequestedEvent(command=command, description=description):
-            update = {"command": command[:limit], "description": description[:limit]}
+        case wire.ApprovalRequestedEvent(command=command, description=description, diff=diff):
+            update = {
+                "command": command[:limit],
+                "description": description[:limit],
+                "diff": None if diff is None else diff[:limit],
+            }
         case _:
             return params
     cut = event.model_copy(update={**update, "truncated": True})

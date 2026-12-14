@@ -279,3 +279,19 @@ def test_cutting_a_tool_call_keeps_its_short_arguments() -> None:
 def test_an_event_that_cannot_be_cut_to_fit_gives_no_line() -> None:
     # An id pairs a call with its result, so it is never cut.
     assert event_line(params_of(ToolStarted(turn=1, call=call("t" * MAX_LINE_BYTES)))) is None
+
+
+def test_a_long_diff_is_cut_and_says_so() -> None:
+    asked = ApprovalRequested(
+        turn=1,
+        call_id="t1",
+        tool="write_file",
+        command="write a.py",
+        description="d",
+        diff="+" + "x" * MAX_LINE_BYTES,
+    )
+    event = read_back(event_line(params_of(asked))).event
+    assert isinstance(event, wire.ApprovalRequestedEvent)
+    assert event.truncated
+    assert event.command == "write a.py"
+    assert event.diff and asked.diff and asked.diff.startswith(event.diff)

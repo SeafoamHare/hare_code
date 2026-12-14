@@ -19,7 +19,8 @@ from hare_code.agent.events import (
 from hare_code.agent.llm import ScriptedLLM
 from hare_code.agent.loop import RepeatedToolFailureError, run_turn
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock, assistant
-from hare_code.agent.tools import Tool, ToolContext, ToolRegistry
+from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
+from hare_code.agent.tools.base import CURRENT_SHOWN
 
 
 class RunInput(BaseModel):
@@ -35,14 +36,32 @@ async def do(args: RunInput, _: ToolContext) -> str:
     return f"did {args.command}"
 
 
-RISKY = Tool(
-    "risky",
-    "Does something",
+async def describe_risky(args: RunInput, _: ToolContext) -> Shown:
+    if args.command == "impossible":
+        raise ToolError("impossible cannot work: try possible")
+    if args.command == "buggy":
+        raise KeyError("oops")
+    return Shown(args.command, "do it", ("careful",), diff="-old\n+new", base="sha")
+
+
+seen: list[Shown | None] = []
+
+
+async def remember_shown(args: RunInput, _: ToolContext) -> str:
+    seen.append(CURRENT_SHOWN.get())
+    return "done"
+
+
+RISKY = Tool("risky", "Does something", RunInput, do, needs_approval=True, describe=describe_risky)
+WATCHED = Tool(
+    "watched",
+    "Sees what was approved",
     RunInput,
-    do,
+    remember_shown,
     needs_approval=True,
-    describe=lambda args: Shown(args.command, "do it", ("careful",)),
+    describe=describe_risky,
 )
+LOOKS = Tool("looks", "Needs no approval, sees nothing", RunInput, remember_shown)
 PLAIN = Tool("plain", "Does something unapproved", RunInput, do, needs_approval=True)
 SAFE = Tool("safe", "Needs no approval", RunInput, do)
 
@@ -50,6 +69,7 @@ SAFE = Tool("safe", "Needs no approval", RunInput, do)
 @pytest.fixture(autouse=True)
 def clear_ran() -> None:
     ran.clear()
+    seen.clear()
 
 
 class Answers:
@@ -65,7 +85,9 @@ class Answers:
 
 
 def registry(tmp_path: Path, approver: Approver | None) -> ToolRegistry:
-    return ToolRegistry([RISKY, PLAIN, SAFE], ToolContext(tmp_path, approver=approver))
+    return ToolRegistry(
+        [RISKY, PLAIN, SAFE, WATCHED, LOOKS], ToolContext(tmp_path, approver=approver)
+    )
 
 
 def call(command: str, name: str = "risky", id: str = "t1") -> ToolUseBlock:
@@ -77,7 +99,9 @@ async def test_allow_runs_and_says_how(tmp_path: Path) -> None:
     sink = RecordingSink()
     result = await registry(tmp_path, answers).run(call("ls"), events=sink, turn=4)
     assert result == ToolResultBlock(tool_use_id="t1", content="did ls")
-    assert answers.asked == [ApprovalRequest(4, "t1", "risky", "ls", "do it", ("careful",))]
+    assert answers.asked == [
+        ApprovalRequest(4, "t1", "risky", "ls", "do it", ("careful",), diff="-old\n+new")
+    ]
     assert sink.events == [
         ApprovalRequested(
             turn=4,
@@ -86,6 +110,7 @@ async def test_allow_runs_and_says_how(tmp_path: Path) -> None:
             command="ls",
             description="do it",
             warnings=("careful",),
+            diff="-old\n+new",
         ),
         ApprovalResolved(turn=4, call_id="t1", decision="allow", by="terminal"),
     ]
@@ -221,3 +246,35 @@ async def test_the_same_denial_three_times_ends_the_turn(tmp_path: Path) -> None
         )
     assert isinstance(sink.events[-1], TurnFailed)
     assert ran == []
+
+
+# ---- describe before asking (docs/design/files.md 3.1, 3.2)
+
+
+async def test_a_call_that_cannot_succeed_is_refused_before_anyone_is_asked(
+    tmp_path: Path,
+) -> None:
+    answers = Answers()
+    sink = RecordingSink()
+    result = await registry(tmp_path, answers).run(call("impossible"), events=sink)
+    assert result == ToolResultBlock(
+        tool_use_id="t1", content="impossible cannot work: try possible", is_error=True
+    )
+    assert (answers.asked, sink.events, ran) == ([], [], [])
+
+
+async def test_a_describe_that_crashes_never_runs_or_asks(tmp_path: Path) -> None:
+    answers = Answers()
+    result = await registry(tmp_path, answers).run(call("buggy"))
+    assert result.is_error
+    assert result.content.startswith("internal error in risky: KeyError.")
+    assert (answers.asked, ran) == ([], [])
+
+
+async def test_the_tool_sees_what_was_approved(tmp_path: Path) -> None:
+    answers = Answers(Approval("allow", by="terminal"))
+    tools = registry(tmp_path, answers)
+    await tools.run(call("ls", name="watched"))
+    await tools.run(call("ls", name="looks", id="t2"))
+    assert seen == [Shown("ls", "do it", ("careful",), diff="-old\n+new", base="sha"), None]
+    assert CURRENT_SHOWN.get() is None  # reset once the call is done

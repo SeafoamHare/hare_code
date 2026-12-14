@@ -9,6 +9,8 @@ for, any warning); this only reads the answer:
       allow? [y] once  [a] this command for the session  [n] no > n
       why not? (the model reads this; Enter to skip) > use uv instead
 
+For write_file, [a] says what it covers there: writes to this file for the session.
+
 `hare chat --local` uses TerminalApprover, an Approver (agent/approval.py) built on it;
 `hare chat` through hare-core sends the answer with tool.approve instead (cli/remote.py).
 
@@ -26,15 +28,33 @@ import threading
 from typing import TextIO
 
 from hare_code.agent.approval import Approval, ApprovalRequest, Decision, denied
+from hare_code.cli.render import mode_flag
 
 POLL_S = 0.1
 PROMPT = "  allow? [y] once  [a] this command for the session  [n] no > "
+WRITE_PROMPT = "  allow? [y] once  [a] writes to this file for the session  [n] no > "
 REASON_PROMPT = "  why not? (the model reads this; Enter to skip) > "
 AGAIN = "  answer y, a or n"
 NO_TERMINAL = (
     "no one can approve commands: hare chat reads from a pipe, not a terminal. Start it "
     "with --bash allow to run commands without asking"
 )
+NO_TERMINAL_WRITE = (
+    "no one can approve writes: hare chat reads from a pipe, not a terminal. Start it "
+    "with --write allow to write files without asking"
+)
+
+
+def no_terminal(tool: str) -> str:
+    """Why a call is denied when nobody can answer: names the flag that allows `tool`."""
+    return NO_TERMINAL_WRITE if mode_flag(tool) == "--write" else NO_TERMINAL
+
+
+def prompt_for(tool: str) -> str:
+    """The y / a / n question, saying what [a] covers for `tool`."""
+    return WRITE_PROMPT if tool == "write_file" else PROMPT
+
+
 ANSWERS: dict[str, Decision] = {
     "y": "allow",
     "yes": "allow",
@@ -56,14 +76,15 @@ class TerminalPrompt:
         self._fd = stdin_fd
         self._open = False  # a prompt is on screen, waiting for its line
 
-    async def ask(self) -> tuple[Decision, str | None]:
-        """The person's decision, and for deny what the model is told (None: nothing).
+    async def ask(self, tool: str = "bash") -> tuple[Decision, str | None]:
+        """The person's decision about a call of `tool`, and for deny what the model is
+        told (None: nothing).
 
         End of input counts as no. Cancelling it ends the prompt's line first.
         """
         while True:
             try:
-                answer = (await self.read_line(PROMPT)).strip().lower()
+                answer = (await self.read_line(prompt_for(tool))).strip().lower()
             except EOFError:
                 return "deny", None
             decision = ANSWERS.get(answer)
@@ -116,10 +137,10 @@ class TerminalApprover:
         self._prompt = prompt
         self._interactive = interactive
 
-    async def __call__(self, _: ApprovalRequest) -> Approval:
+    async def __call__(self, request: ApprovalRequest) -> Approval:
         if not self._interactive:
-            return Approval("deny", by="terminal", reason=NO_TERMINAL)
-        decision, reason = await self._prompt.ask()
+            return Approval("deny", by="terminal", reason=no_terminal(request.tool))
+        decision, reason = await self._prompt.ask(request.tool)
         return Approval(decision, by="terminal", reason=reason)
 
 

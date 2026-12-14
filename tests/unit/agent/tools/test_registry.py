@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
+from hare_code.agent.messages import INVALID_ARGUMENTS_KEY, ToolResultBlock, ToolUseBlock
 from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
-from hare_code.agent.tools.registry import NO_RETRY_HINT
+from hare_code.agent.tools.registry import NO_RETRY_HINT, SHOWN_ARGUMENT_CHARS
 
 
 class EchoInput(BaseModel):
@@ -113,6 +113,20 @@ async def test_missing_field(registry: ToolRegistry) -> None:
 async def test_unexpected_field(registry: ToolRegistry) -> None:
     got = await registry.run(call("echo", colour="red"))
     assert got == error("invalid input for echo: colour: Extra inputs are not permitted")
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ('{"text": "hi', '{"text": "hi'),
+        ("x" * (SHOWN_ARGUMENT_CHARS + 1), "x" * SHOWN_ARGUMENT_CHARS + "..."),
+    ],
+)
+async def test_arguments_that_were_not_json_are_explained(
+    registry: ToolRegistry, raw: str, shown: str
+) -> None:
+    got = await registry.run(ToolUseBlock(id="t1", name="echo", input={INVALID_ARGUMENTS_KEY: raw}))
+    assert got == error(f"the arguments of echo are not a JSON object (cut off?): {shown}")
 
 
 async def test_every_problem_is_listed(registry: ToolRegistry) -> None:

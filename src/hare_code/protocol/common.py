@@ -33,7 +33,7 @@ type TurnOutcome = Literal["finished", "failed", "cancelled"]
 # A copy of hare_code.agent.approval.Decision; a unit test fails when they drift apart.
 type Decision = Literal["allow", "allow_session", "deny"]
 # Who may run bash in a session, and who decides (docs/design/bash.md 4.1).
-type BashMode = Literal["ask", "allow", "off"]
+type ToolMode = Literal["ask", "allow", "off"]
 
 
 class SessionSummary(_Model):

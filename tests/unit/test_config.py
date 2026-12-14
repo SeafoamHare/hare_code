@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from hare_code.agent.openai_chat import DEFAULT_MAX_TOKENS
 from hare_code.config import (
     Config,
     ConfigError,
@@ -48,6 +49,8 @@ def test_unrelated_variables_are_ignored() -> None:
             {"HARE_SESSION_IDLE_HOURS": "nan"}, "HARE_SESSION_IDLE_HOURS", id="idle-not-a-number"
         ),
         pytest.param({"HARE_BASH": "maybe"}, "HARE_BASH", id="bash-unknown"),
+        pytest.param({"HARE_WRITE": "yes"}, "HARE_WRITE", id="write-unknown"),
+        pytest.param({"HARE_NIM_MAX_TOKENS": "100"}, "HARE_NIM_MAX_TOKENS", id="max-tokens-tiny"),
         pytest.param({"HARE_BASH_ENV": "JAVA_*"}, "HARE_BASH_ENV", id="bash-env-wildcard"),
         pytest.param({"HARE_BASH_ENV": "A B"}, "HARE_BASH_ENV", id="bash-env-space"),
         pytest.param({"HARE_APPROVAL_TIMEOUT": "0"}, "HARE_APPROVAL_TIMEOUT", id="approval-zero"),
@@ -169,6 +172,11 @@ def test_nim_defaults() -> None:
     assert config.nim_api_key is None
     assert config.nim_model == "z-ai/glm-5.3-flash"
     assert config.nim_base_url == "https://integrate.api.nvidia.com/v1"
+    assert config.nim_max_tokens == DEFAULT_MAX_TOKENS  # the client's own default
+
+
+def test_nim_max_tokens_is_read() -> None:
+    assert load_config({"HARE_NIM_MAX_TOKENS": "16384"}).nim_max_tokens == 16384
 
 
 def test_nim_api_key_is_read_from_its_provider_variable_and_never_shown() -> None:
@@ -201,12 +209,14 @@ def test_bash_settings_are_read() -> None:
     config = load_config(
         {
             "HARE_BASH": "OFF",
+            "HARE_WRITE": " Allow ",
             "HARE_BASH_ENV": " JAVA_HOME, GOPATH ,",
             "HARE_APPROVAL_TIMEOUT": "1.5",
         }
     )
-    assert (config.bash, config.bash_env, config.approval_timeout_s) == (
+    assert (config.bash, config.write, config.bash_env, config.approval_timeout_s) == (
         "off",
+        "allow",
         ("JAVA_HOME", "GOPATH"),
         1.5,
     )

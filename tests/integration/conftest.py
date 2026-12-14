@@ -26,7 +26,7 @@ async def agent_server(session_dir: Path, task_dir: Path) -> AsyncIterator[Socke
     Its session files go to the session_dir fixture, its task lists to task_dir.
     """
     sessions = SessionRegistry(
-        Config(session_dir=session_dir, log_dir=None, task_dir=task_dir, bash="off")
+        Config(session_dir=session_dir, log_dir=None, task_dir=task_dir, bash="off", write="off")
     )
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()

@@ -5,6 +5,7 @@ sees what went wrong and can try again:
 
 1. look the tool up by name            unknown tool: grep. Available: read_file
 2. validate the input                  invalid input for read_file: offset: Input should be ...
+                                       the arguments of read_file are not a JSON object ...
    ask for approval, if the tool needs it (below)
 3. run it under the tool's timeout     read_file timed out after 30s
 4. ToolError                           its message, verbatim
@@ -35,8 +36,15 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ValidationError
 
 from hare_code.agent.approval import DENIED, Approval, ApprovalRequest, Shown
-from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
-from hare_code.agent.tools.base import CURRENT_CALL_ID, Tool, ToolContext, ToolError, ToolSpec
+from hare_code.agent.messages import INVALID_ARGUMENTS_KEY, ToolResultBlock, ToolUseBlock
+from hare_code.agent.tools.base import (
+    CURRENT_CALL_ID,
+    CURRENT_SHOWN,
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolSpec,
+)
 
 if TYPE_CHECKING:
     from hare_code.agent.events import EventSink
@@ -44,6 +52,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 50_000
+SHOWN_ARGUMENT_CHARS = 200  # of arguments that were not JSON, in the error back
 NO_RETRY_HINT = "This is a bug in the tool, not in your input; retrying will not help."
 
 
@@ -88,22 +97,32 @@ class ToolRegistry:
             available = ", ".join(self._tools) or "none"
             return _error(call, f"unknown tool: {call.name}. Available: {available}")
 
+        if set(call.input) == {INVALID_ARGUMENTS_KEY}:
+            return _error(call, _not_json(tool.name, call.input[INVALID_ARGUMENTS_KEY]))
         try:
             args = tool.input_model.model_validate(call.input)
         except ValidationError as exc:
             return _error(call, f"invalid input for {tool.name}: {_describe(exc)}")
 
+        shown: Shown | None = None
         if tool.needs_approval:
             # Imported here: events imports llm, which imports this package.
             from hare_code.agent import events as agent_events
 
+            try:
+                shown = await self._describe(tool, args, call)
+            except ToolError as exc:  # it cannot succeed: say so, and ask nobody
+                return _error(call, str(exc))
+            except Exception as exc:
+                return _crashed(call, tool, exc)
             sink = agent_events.NULL_SINK if events is None else events
-            refused = await self._approve(tool, args, call, sink, turn)
+            refused = await self._approve(tool, shown, call, sink, turn)
             if refused is not None:
                 return refused
 
         deadline = asyncio.timeout(tool.timeout_s)
         token = CURRENT_CALL_ID.set(call.id)
+        shown_token = CURRENT_SHOWN.set(shown)
         try:
             async with deadline:
                 output = await tool.func(args, self._context)
@@ -116,16 +135,21 @@ class ToolRegistry:
         except Exception as exc:
             return _crashed(call, tool, exc)
         finally:
+            CURRENT_SHOWN.reset(shown_token)
             CURRENT_CALL_ID.reset(token)
         return ToolResultBlock(tool_use_id=call.id, content=self._cap(output))
 
+    async def _describe(self, tool: Tool[Any], args: BaseModel, call: ToolUseBlock) -> Shown:
+        if tool.describe is None:
+            return _as_json(call)
+        return await tool.describe(args, self._context)
+
     async def _approve(
-        self, tool: Tool[Any], args: BaseModel, call: ToolUseBlock, events: "EventSink", turn: int
+        self, tool: Tool[Any], shown: Shown, call: ToolUseBlock, events: "EventSink", turn: int
     ) -> ToolResultBlock | None:
         """Ask for approval; None when the tool may run, else the result to answer with."""
         from hare_code.agent import events as agent_events  # see run
 
-        shown = tool.describe(args) if tool.describe is not None else _as_json(call)
         key = (tool.name, shown.command)
         approver = self._context.approver
         if key not in self._allowed and approver is None:
@@ -140,6 +164,7 @@ class ToolRegistry:
                 command=shown.command,
                 description=shown.description,
                 warnings=shown.warnings,
+                diff=shown.diff,
             )
         )
         if key in self._allowed:
@@ -147,7 +172,13 @@ class ToolRegistry:
         else:
             assert approver is not None
             request = ApprovalRequest(
-                turn, call.id, tool.name, shown.command, shown.description, shown.warnings
+                turn,
+                call.id,
+                tool.name,
+                shown.command,
+                shown.description,
+                shown.warnings,
+                shown.diff,
             )
             try:
                 approval = await approver(request)
@@ -202,6 +233,13 @@ def _crashed(call: ToolUseBlock, tool: Tool[Any], exc: Exception) -> ToolResultB
 def _as_json(call: ToolUseBlock) -> Shown:
     """What a tool without describe() shows the person: its input, as sent."""
     return Shown(json.dumps(call.input, ensure_ascii=False, sort_keys=True), "")
+
+
+def _not_json(tool: str, raw: object) -> str:
+    """What the model is told when its arguments were not a JSON object at all."""
+    text = str(raw)
+    shown = f"{text[:SHOWN_ARGUMENT_CHARS]}..." if len(text) > SHOWN_ARGUMENT_CHARS else text
+    return f"the arguments of {tool} are not a JSON object (cut off?): {shown}"
 
 
 def _describe(exc: ValidationError) -> str:

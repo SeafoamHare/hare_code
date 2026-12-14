@@ -91,6 +91,7 @@ class TerminalRenderer:
         on screen after the prompt."""
         self._out = out
         self._show_user_text = show_user_text
+        self._asking: dict[str, str] = {}  # call_id -> tool, from approval.requested
 
     def __call__(self, event: Event) -> None:
         match event:
@@ -109,14 +110,22 @@ class TerminalRenderer:
             case ToolStartedEvent(call=call):
                 self._line(f"  -> {_describe(call)}")
             case ApprovalRequestedEvent():
+                self._asking[event.call_id] = event.tool
                 self._line(f"  ? {event.tool} wants to: {event.description}")
                 for n, line in enumerate(event.command.splitlines() or [""]):
-                    self._line(f"    {'$' if n == 0 else ' '} {line}")
+                    if event.tool == "bash":
+                        self._line(f"    {'$' if n == 0 else ' '} {line}")
+                    else:
+                        self._line(f"    {line}")
+                # Whole, never shortened: what is approved must be seen (files.md 5.3).
+                for line in (event.diff or "").splitlines():
+                    self._line(f"    {line}")
                 self._note_if_cut(event)
                 for warning in event.warnings:
                     self._line(f"    ! {warning}")
-            case ApprovalResolvedEvent(decision=decision, by=by, reason=reason):
-                self._line(f"  {describe_approval(decision, by, reason)}")
+            case ApprovalResolvedEvent(call_id=call_id, decision=decision, by=by, reason=reason):
+                tool = self._asking.pop(call_id, "bash")
+                self._line(f"  {describe_approval(decision, by, reason, tool)}")
             case ToolFinishedEvent(name=name) if name in OUTPUT_SHOWN:
                 self._output(event)
             case ToolFinishedEvent(name=name, is_error=is_error, preview=preview, duration_ms=ms):
@@ -179,17 +188,23 @@ def describe_usage(usage: TokenUsage, label: str = "tokens") -> str:
     )
 
 
-def describe_approval(decision: Decision, by: str, reason: str | None) -> str:
-    """`approved (c2)`, `approved for this session (terminal)`, `denied (timeout): ...`"""
+def describe_approval(decision: Decision, by: str, reason: str | None, tool: str = "bash") -> str:
+    """`approved (c2)`, `approved for this session (terminal)`, `denied (timeout): ...`,
+    `approved (--write allow)`."""
     if decision == "deny":
         return f"denied ({by}): {reason}" if reason else f"denied ({by})"
     if by == "mode":
-        return "approved (--bash allow)"
+        return f"approved ({mode_flag(tool)} allow)"
     if by == "session":
         return "approved (allowed earlier in this session)"
     if decision == "allow_session":
         return f"approved for this session ({by})"
     return f"approved ({by})"
+
+
+def mode_flag(tool: str) -> str:
+    """The flag that sets how `tool` is approved: --bash, --write (files.md 5.1)."""
+    return "--write" if tool == "write_file" else "--bash"
 
 
 def _cut_off_note(*, has_calls: bool) -> str:

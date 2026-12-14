@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from hare_code import config
 from hare_code.agent import approval
-from hare_code.protocol.common import BashMode, Decision, SessionSummary, TokenUsage
+from hare_code.protocol.common import Decision, SessionSummary, TokenUsage, ToolMode
 
 
 def _summary(**overrides: object) -> dict[str, object]:
@@ -90,4 +90,4 @@ def test_a_waiting_session_is_in_a_turn() -> None:
 def test_copies_have_the_values_of_the_originals() -> None:
     # protocol depends on nothing else in hare_code, so these are copies.
     assert typing.get_args(Decision.__value__) == typing.get_args(approval.Decision.__value__)
-    assert typing.get_args(BashMode.__value__) == typing.get_args(config.BashMode)
+    assert typing.get_args(ToolMode.__value__) == typing.get_args(config.ToolMode)

@@ -20,9 +20,10 @@ transcript is replayed from hare-core's buffer before the live events follow.
 
 Enter with no session chosen creates one (with the `hare tui` flags), as Ctrl+N does.
 
-When the watched session waits for a command's approval (approval.requested; its row
-says `waiting`), the prompt box answers it instead of starting a turn: `y` runs it once,
-`a` for the rest of the session, `n` (or `n why not`) denies it, and tool.approve sends
+When the watched session waits for approval of a command or a file write
+(approval.requested; its row says `waiting`), the prompt box answers it instead of
+starting a turn: `y` allows it once, `a` for the rest of the session (the same command, or
+writes to the same file), `n` (or `n why not`) denies it, and tool.approve sends
 the answer. Any client may answer, so one from elsewhere also ends the wait here.
 Sessions are shared: the table shows every client's, and any of them can be watched or
 driven. However the TUI ends (Ctrl+Q, the terminal closed, `kill`, an error in it), it
@@ -91,7 +92,7 @@ OVERVIEW_EVENTS = (SessionCreatedEvent, SessionUpdatedEvent, SessionClosedEvent)
 TURN_ENDS = (TurnFinishedEvent, TurnFailedEvent, TurnCancelledEvent)
 SESSION_ACTIONS = frozenset({"new_session", "cancel_turn", "close_session"})
 PROMPT_PLACEHOLDER = "Ask the agent; Enter sends it"
-APPROVAL_PLACEHOLDER = "Run the command above? y: once  a: for this session  n [why]: no"
+APPROVAL_PLACEHOLDER = "Allow the request above? y: once  a: for this session  n [why]: no"
 ANSWERS: dict[str, Decision] = {"y": "allow", "a": "allow_session", "n": "deny"}
 
 
@@ -139,7 +140,7 @@ class HareTui(App[None]):
         self._summaries: dict[str, SessionSummary] = {}
         self._watching: str | None = None
         self._shown_seq = 0  # the last event of the watched session in the transcript
-        # The watched session's commands that wait for approval, oldest first.
+        # The watched session's tool calls that wait for approval, oldest first.
         self._approvals: dict[str, ApprovalRequestedEvent] = {}
         self._watched_any = False
         # Overview events that arrive before the snapshot is in the table; then None.
@@ -301,7 +302,7 @@ class HareTui(App[None]):
         prompt = self.query_one("#prompt", Input)
         prompt.placeholder = APPROVAL_PLACEHOLDER if waiting else PROMPT_PLACEHOLDER
         if waiting:
-            self._status("A command waits for approval: y, a or n [why] in the box below")
+            self._status("A tool call waits for approval: y, a or n [why] in the box below")
         elif self._watching is not None and self._watching in self._summaries:
             self._show_status(self._watching)
 

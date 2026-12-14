@@ -723,13 +723,14 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 | `max_steps` | `integer` \| `null` | 否 | `null` | > 0 |
 | `record` | `boolean` | 否 | `true` |  |
 | `bash` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
+| `write` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
 
 <details><summary>JSON Schema</summary>
 
 ```json
 {
   "$defs": {
-    "BashMode": {
+    "ToolMode": {
       "enum": [
         "ask",
         "allow",
@@ -793,7 +794,7 @@ There is no API key field on purpose: keys live only in hare-core's environment.
     "bash": {
       "anyOf": [
         {
-          "$ref": "#/$defs/BashMode"
+          "$ref": "#/$defs/ToolMode"
         },
         {
           "type": "null"
@@ -801,6 +802,18 @@ There is no API key field on purpose: keys live only in hare-core's environment.
       ],
       "default": null,
       "description": "ask: every command waits for tool.approve; allow: none waits; off: no bash tool. null: hare-core's HARE_BASH"
+    },
+    "write": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The same for write_file: ask, allow, or off (no write_file tool). null: hare-core's HARE_WRITE"
     }
   },
   "required": [
@@ -1686,10 +1699,11 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
 
 #### event: `ApprovalRequestedEvent`
 
-A command waits for someone to approve it: answer with tool.approve.
+A tool call waits for someone to approve it: answer with tool.approve.
 
-Follows the call's tool.started. `command` is what is approved, whole: show all of it.
-`warnings` are for the person, such as a command that may leave processes running.
+Follows the call's tool.started. `command` is what is approved, whole: show all of it
+(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as
+a command that may leave processes running, or a write that replaces a file.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
@@ -1701,13 +1715,14 @@ Follows the call's tool.started. `command` is what is approved, whole: show all 
 | `command` | `string` | 是 |  |  |
 | `description` | `string` | 是 |  |  |
 | `warnings` | array[`string`] | 否 | `[]` |  |
+| `diff` | `string` \| `null` | 否 | `null` |  |
 
 <details><summary>JSON Schema</summary>
 
 ```json
 {
   "additionalProperties": false,
-  "description": "A command waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it.\n`warnings` are for the person, such as a command that may leave processes running.",
+  "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
   "properties": {
     "turn": {
       "description": "1 for the first turn of a session",
@@ -1754,6 +1769,19 @@ Follows the call's tool.started. `command` is what is approved, whole: show all 
       },
       "title": "Warnings",
       "type": "array"
+    },
+    "diff": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "write_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
+      "title": "Diff"
     }
   },
   "required": [
@@ -2719,7 +2747,7 @@ session.close, or hare-core shutting down, ended the session.
   "$defs": {
     "ApprovalRequestedEvent": {
       "additionalProperties": false,
-      "description": "A command waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it.\n`warnings` are for the person, such as a command that may leave processes running.",
+      "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
       "properties": {
         "turn": {
           "description": "1 for the first turn of a session",
@@ -2766,6 +2794,19 @@ session.close, or hare-core shutting down, ended the session.
           },
           "title": "Warnings",
           "type": "array"
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "write_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
+          "title": "Diff"
         }
       },
       "required": [

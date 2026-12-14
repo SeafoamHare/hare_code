@@ -71,7 +71,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]
 def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """cwd is a workspace with a README; logs, sessions and tasks go under it, never to ~/.hare.
 
-    No bash (HARE_BASH=off): a test that wants it says so.
+    No bash and no write_file (HARE_BASH=off, HARE_WRITE=off): a test that wants them
+    says so.
 
     chat configures the root logger, so its handlers and level are restored afterwards.
     """
@@ -80,6 +81,7 @@ def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("HARE_SESSION_DIR", str(clean_env / "sessions"))
     monkeypatch.setenv("HARE_TASK_DIR", str(clean_env / "tasks"))
     monkeypatch.setenv("HARE_BASH", "off")
+    monkeypatch.setenv("HARE_WRITE", "off")
     root = logging.getLogger()
     handlers, level = root.handlers[:], root.level
     yield clean_env

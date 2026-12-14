@@ -12,6 +12,8 @@ import pytest
 
 from hare_code.agent.events import (
     AgentEvent,
+    ApprovalRequested,
+    ApprovalResolved,
     EventBus,
     LLMReplied,
     LLMRequested,
@@ -296,3 +298,46 @@ async def test_replay_prints_exactly_what_the_live_run_printed(tmp_path: Path) -
     assert "  -> read_file path=README.md limit=3\n" in live.getvalue()
     assert "  error read_file" in live.getvalue()
     assert "! turn failed: MaxStepsExceededError" in live.getvalue()
+
+
+# ---- approval: what is asked, and how it was answered (files.md 5.3)
+
+
+def test_a_command_to_approve_is_shown_after_a_dollar() -> None:
+    asked = ApprovalRequested(
+        turn=1, call_id="t1", tool="bash", command="ls\npwd", description="Look", warnings=("w",)
+    )
+    resolved = ApprovalResolved(turn=1, call_id="t1", decision="allow", by="mode")
+    assert render(asked, resolved) == (
+        "  ? bash wants to: Look\n    $ ls\n      pwd\n    ! w\n  approved (--bash allow)\n"
+    )
+
+
+def test_a_write_to_approve_shows_its_whole_diff() -> None:
+    diff = "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-old\n+new\n" + "".join(f"+{n}\n" for n in range(50))
+    asked = ApprovalRequested(
+        turn=1,
+        call_id="t1",
+        tool="write_file",
+        command="write a.py",
+        description="Fix it",
+        warnings=("overwrites an existing file",),
+        diff=diff,
+    )
+    lines = render(asked).splitlines()
+    assert lines[:4] == [
+        "  ? write_file wants to: Fix it",
+        "    write a.py",
+        "    --- a.py",
+        "    +++ a.py",
+    ]
+    assert lines[-2:] == ["    +49", "    ! overwrites an existing file"]
+    assert len(lines) == 2 + len(diff.splitlines()) + 1  # never shortened
+
+
+def test_allowed_by_mode_names_the_flag_of_its_tool() -> None:
+    asked = ApprovalRequested(
+        turn=1, call_id="w1", tool="write_file", command="write a", description="d"
+    )
+    resolved = ApprovalResolved(turn=1, call_id="w1", decision="allow", by="mode")
+    assert render(asked, resolved).endswith("  approved (--write allow)\n")

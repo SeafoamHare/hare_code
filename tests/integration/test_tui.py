@@ -693,7 +693,9 @@ async def test_a_turn_start_without_a_reply_is_reported(workspace: Path) -> None
 @pytest.fixture
 async def bash_server() -> AsyncIterator[SocketServer]:
     """hare-core whose sessions ask before every bash command; EchoLLM runs `$ ...` lines."""
-    sessions = SessionRegistry(Config(session_dir=None, log_dir=None, task_dir=None, bash="ask"))
+    sessions = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="ask", write="off")
+    )
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()
     yield server
@@ -703,6 +705,29 @@ async def bash_server() -> AsyncIterator[SocketServer]:
 
 def placeholder(app: App) -> str:
     return str(app.query_one("#prompt", Input).placeholder)
+
+
+async def test_the_prompt_box_approves_a_write_shown_as_a_diff(workspace: Path) -> None:
+    # bash off, write ask: writes are still asked about (docs/design/files.md 5.1).
+    sessions = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="ask")
+    )
+    server = SocketServer(build_dispatcher(sessions), port=0)
+    await server.start()
+    try:
+        app = tui(server.port, workspace)
+        async with app.run_test() as pilot:
+            await ask(pilot, "> made.md: hello")
+            await until(pilot, lambda: placeholder(app) == APPROVAL_PLACEHOLDER)
+            assert "    write made.md\n    --- /dev/null\n    +++ made.md\n" in transcript(app)
+
+            await ask(pilot, "a")
+            await until(pilot, lambda: "created made.md" in transcript(app))
+            assert re.search(r"approved for this session \(c\d+\)\n", transcript(app))
+            assert (workspace / "made.md").read_text() == "hello"
+    finally:
+        await sessions.aclose()
+        await server.close()
 
 
 async def test_the_prompt_box_approves_a_command(

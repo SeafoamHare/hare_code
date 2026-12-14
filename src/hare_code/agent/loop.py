@@ -69,7 +69,8 @@ NOT_STARTED = "cancelled before this tool ran"
 CUT_OFF = (
     "not run: your reply hit the output token limit (max_tokens) before this call was "
     "complete, so its input may be cut off. Retry with a smaller input, or split the work "
-    "into several calls."
+    "into several calls: for a long file, write_file with mode=create and the first part, "
+    "then mode=append for each next part."
 )
 
 

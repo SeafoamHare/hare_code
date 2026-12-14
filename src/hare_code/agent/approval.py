@@ -35,13 +35,20 @@ DENIED = "the user denied it"
 class Shown:
     """What a tool asks approval for, in words a person can judge (Tool.describe).
 
-    command: shown in full, never shortened: it is what the person approves.
+    command: shown in full, never shortened: it is what the person approves. ToolRegistry
+      also remembers it for allow_session, so it names what "the same again" means: the
+      whole command for bash, the path for write_file (docs/design/files.md 5.2).
     warnings: things to look out for, such as processes that may outlive the command.
+    diff: the change a write makes, as a unified diff, shown whole under the command.
+    base: what the tool saw when it described the call (write_file: the file's SHA-256),
+      for the tool to check nothing changed while the person was deciding. Not shown.
     """
 
     command: str
     description: str
     warnings: tuple[str, ...] = ()
+    diff: str | None = None
+    base: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +59,7 @@ class ApprovalRequest:
     command: str
     description: str
     warnings: tuple[str, ...] = ()
+    diff: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
