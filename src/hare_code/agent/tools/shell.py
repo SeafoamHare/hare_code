@@ -249,30 +249,37 @@ async def run(
         await process.wait()
         raise
 
+    # From here every await is inside the try whose finally stops the group: a cancel that
+    # lands anywhere, even while the pipe is being connected, still ends it.
     output = Output()
     timed_out = False
+    pipe = os.fdopen(read_fd, "rb", buffering=0)  # owns read_fd from now on
+    transport: asyncio.ReadTransport | None = None
+    reading: asyncio.Task[None] | None = None
     try:
         loop = asyncio.get_running_loop()
         reader = asyncio.StreamReader()
-        pipe = os.fdopen(read_fd, "rb", buffering=0)
         transport, _ = await loop.connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(reader), pipe
         )
         reading = loop.create_task(_read(reader, output))
         try:
-            try:
-                async with asyncio.timeout(timeout_s):
-                    await process.wait()
-            except TimeoutError:
-                timed_out = True
-        finally:
-            try:
-                await stop_group(pgid)
-            finally:
-                guard.forget(pgid)
-                await _drain(reading, transport)
+            async with asyncio.timeout(timeout_s):
+                await process.wait()
+        except TimeoutError:
+            timed_out = True
     finally:
-        output.feed(b"", final=True)
+        try:
+            await stop_group(pgid)
+        finally:
+            guard.forget(pgid)
+            try:
+                if reading is not None and transport is not None:
+                    await _drain(reading, transport)
+                else:  # never connected: nobody reads, so just close it
+                    pipe.close()
+            finally:
+                output.feed(b"", final=True)
     return Finished(process.returncode, timed_out, output.text())
 
 

@@ -208,6 +208,31 @@ async def test_cancel_ends_the_group(ctx: ToolContext, workspace: Path) -> None:
     assert group_gone(pgid, within=0.5)
 
 
+async def test_cancel_while_connecting_the_pipe_ends_the_group(
+    ctx: ToolContext, workspace: Path, guard: BashGuard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The command has started and is watched, but its output pipe is not connected yet:
+    # a cancel landing on that await must stop the group, and close the pipe, too.
+    loop = asyncio.get_running_loop()
+    connecting = asyncio.Event()
+
+    async def never_connects(*_: object) -> None:
+        connecting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(loop, "connect_read_pipe", never_connects)
+    guard.start()  # its pipe is not the one to count
+    fds = len(os.listdir("/dev/fd"))
+    task = asyncio.create_task(sh(ctx, "echo $$ > pgid; sleep 100"))
+    await connecting.wait()
+    pgid = int(await wait_for_file(workspace / "pgid"))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert group_gone(pgid, within=0.5)
+    assert len(os.listdir("/dev/fd")) == fds
+
+
 async def test_a_second_cancel_during_the_grace_period_still_kills(
     ctx: ToolContext, workspace: Path
 ) -> None:
