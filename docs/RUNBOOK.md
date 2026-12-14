@@ -358,6 +358,20 @@ grep 'task blocker removed' ~/.hare/logs/hare-core.log
   理由告訴模型要用 `--bash allow`。確定要讓它不問就執行時才用 `--bash allow`。
 - 每個指令都在 workspace 裡用一個全新的 `bash` 執行，沒有 stdin，輸出（stdout 和 stderr 合在一起）超過 30000 字元時
   保留頭 10000、尾 20000。預設 120 秒逾時，模型最多能要求 600 秒。
+- 指令印出的東西會顯示在狀態行底下，所以看得到核准的指令實際做了什麼，不必靠模型轉述：
+
+  ```text
+    ok bash  840ms  exit code 0
+      ..........                                                     [100%]
+      10 passed in 0.84s
+  ```
+
+  最多顯示 20 行、每行 200 字元，超過時最後一行寫 `... first 20 lines shown, of 12034 characters`。
+  client 只收得到結果的前 4096 字元（`tool.finished` 的 `preview`），完整的輸出在模型的對話紀錄和 session 檔裡：
+
+  ```bash
+  jq -r 'select(.event.type == "tool.finished" and .event.name == "bash") | .event.result.content' <session 檔>
+  ```
 
 指令結束、逾時、這一輪被取消時，整個行程群組都會被停掉（先 `SIGTERM`，2 秒後 `SIGKILL`），
 所以 `sleep 100 &` 這種背景行程不會留下來。`hare-core` 本身被 `kill -9` 時，另外有一個看守行程

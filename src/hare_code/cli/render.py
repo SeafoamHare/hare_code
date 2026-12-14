@@ -40,6 +40,21 @@ how it was answered (by whom: a connection, the terminal, a timeout, the session
       denied (c2): the user denied it: not now
       error bash  0ms  bash was not run: the user denied it: not now
 
+What a command printed is shown too, since the person approved it and should see what it
+did, not only what the model says it did. The status line comes first, then up to
+MAX_OUTPUT_LINES lines of the output, each cut to MAX_OUTPUT_LINE_CHARS:
+
+      -> bash command=pytest -q description=Run the tests
+      ...
+      error bash  840ms  exit code 1
+        F.
+        FAILED tests/test_a.py::test_x - assert 1 == 2
+        ... first 20 lines shown, of 12034 characters
+
+Only what tool.finished carries can be shown: its preview, the first PREVIEW_MAX_CHARS
+characters. The rest is in the history the model reads and the session file. Other tools'
+results (a whole file for read_file) stay hidden; an error shows its first line.
+
 llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
 uses it for a "thinking" indicator instead.
 """
@@ -63,6 +78,9 @@ from hare_code.protocol.events import (
 )
 
 MAX_SUMMARY_CHARS = 100
+MAX_OUTPUT_LINES = 20
+MAX_OUTPUT_LINE_CHARS = 200
+OUTPUT_SHOWN = frozenset({"bash"})  # tools whose result is shown, not only summed up
 
 
 class TerminalRenderer:
@@ -99,6 +117,8 @@ class TerminalRenderer:
                     self._line(f"    ! {warning}")
             case ApprovalResolvedEvent(decision=decision, by=by, reason=reason):
                 self._line(f"  {describe_approval(decision, by, reason)}")
+            case ToolFinishedEvent(name=name) if name in OUTPUT_SHOWN:
+                self._output(event)
             case ToolFinishedEvent(name=name, is_error=is_error, preview=preview, duration_ms=ms):
                 if is_error:
                     # The first line of the preview is the first line of the whole result.
@@ -116,6 +136,20 @@ class TerminalRenderer:
                 self._end_turn(usage)
             case _:
                 pass  # llm.requested, and hare-core's overview events
+
+    def _output(self, event: ToolFinishedEvent) -> None:
+        """The status line (bash's first line), then the output under it."""
+        status, *body = event.preview.splitlines() or [""]
+        outcome = "error" if event.is_error else "ok"
+        self._line(f"  {outcome} {event.name}  {event.duration_ms}ms  {status}")
+        shown = body[:MAX_OUTPUT_LINES]
+        for line in shown:
+            self._line(f"    {_cut(line, MAX_OUTPUT_LINE_CHARS)}")
+        line_cut = any(len(line) > MAX_OUTPUT_LINE_CHARS for line in shown)
+        if event.truncated or len(body) > len(shown) or line_cut:
+            self._line(
+                f"    ... first {len(shown)} lines shown, of {event.content_chars} characters"
+            )
 
     def _end_turn(self, usage: TokenUsage | None) -> None:
         if usage is not None:
@@ -182,3 +216,7 @@ def _shorten(text: str) -> str:
     if len(first) > MAX_SUMMARY_CHARS or len(lines) > 1:
         return f"{first[:MAX_SUMMARY_CHARS]}..."
     return first
+
+
+def _cut(line: str, limit: int) -> str:
+    return f"{line[:limit]}..." if len(line) > limit else line

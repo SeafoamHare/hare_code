@@ -327,6 +327,10 @@ sequenceDiagram
 Ctrl+C 仍然取消 turn，和 `cli/signals.py` 現有的處理方式相同。
 
 顯示時，指令原樣呈現，不截短，因為使用者核准的必須是完整的指令。很長的指令可以換行顯示，但不能省略。
+
+指令印出的東西也要顯示（`cli/render.py`，三個 client 共用）：使用者核准了指令，就該看得到它做了什麼，而不是只看得到模型怎麼說。
+狀態行之後接著輸出，最多 20 行、每行 200 字元，有省略時最後一行寫出 `... first N lines shown, of M characters`。
+只能顯示 `tool.finished` 的 `preview`，也就是結果的前 4096 字元；其他工具（例如 `read_file` 的整個檔案）維持只顯示一行摘要。
 指令可能留下背景程序時（3.4），提示多一行 `this command may leave processes running after it ends`。
 這行提醒由 agent 端產生，放在 `approval.requested` 的 `warnings` 欄位，所以每個 client 顯示的內容都一樣。
 
@@ -413,3 +417,4 @@ Ctrl+C 仍然取消 turn，和 `cli/signals.py` 現有的處理方式相同。
 | `--bash allow` 時仍然發出核准事件 | 只有一條執行路徑；session 檔和畫面上都看得到指令是因為模式而執行的 |
 | TUI 用輸入框回答（`y`、`a`、`n 理由`），不用單鍵 | 單鍵容易在打字時誤觸；輸入框本來就有焦點，理由也能一起打 |
 | EchoLLM 只在有提供 bash 時才把 `$ ` 開頭的訊息當成指令 | `--bash off` 時照常回話，看得出模型沒有 bash |
+| client 顯示 bash 的輸出（前 20 行），其他工具只顯示摘要 | 第一版只印 `ok bash 12ms`，使用者看不到核准的指令做了什麼；協定已經有 `preview`，只改 renderer，不改協定 |

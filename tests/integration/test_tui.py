@@ -720,7 +720,10 @@ async def test_the_prompt_box_approves_a_command(
         await until(pilot, lambda: "hi from bash" in transcript(app))
         await until(pilot, lambda: cells(app, session_id)[1] == "idle")
         assert placeholder(app) == PROMPT_PLACEHOLDER
-        assert re.search(r"\n  approved \(c\d+\)\n  ok bash  0ms\n", transcript(app))
+        assert re.search(
+            r"\n  approved \(c\d+\)\n  ok bash  0ms  exit code 0\n    hi from bash\n",
+            transcript(app),
+        )
 
 
 async def test_the_prompt_box_denies_with_a_reason(

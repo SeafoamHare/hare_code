@@ -28,10 +28,16 @@ from hare_code.agent.loop import MaxStepsExceededError, run_turn
 from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock, assistant
 from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
-from hare_code.cli.render import MAX_SUMMARY_CHARS, TerminalRenderer
+from hare_code.cli.render import (
+    MAX_OUTPUT_LINE_CHARS,
+    MAX_OUTPUT_LINES,
+    MAX_SUMMARY_CHARS,
+    TerminalRenderer,
+)
 from hare_code.core.wire import wire_event
 from hare_code.protocol.common import SessionSummary
 from hare_code.protocol.events import (
+    PREVIEW_MAX_CHARS,
     LLMRepliedEvent,
     SessionClosedEvent,
     SessionCreatedEvent,
@@ -205,6 +211,54 @@ def test_long_error_messages_are_cut_to_one_line(content: str, shown: str) -> No
     result = ToolResultBlock(tool_use_id="t1", content=content, is_error=True)
     text = render(ToolFinished(turn=1, name="t", result=result, duration_ms=0))
     assert text == f"  error t  0ms  {shown}\n"
+
+
+# ---- bash: what the command printed ----
+
+
+def bash_result(content: str, *, is_error: bool = False) -> str:
+    result = ToolResultBlock(tool_use_id="t1", content=content, is_error=is_error)
+    return render(ToolFinished(turn=1, name="bash", result=result, duration_ms=5))
+
+
+def test_a_commands_output_is_shown_under_its_status() -> None:
+    assert bash_result("exit code 0\na\n  b\n") == "  ok bash  5ms  exit code 0\n    a\n      b\n"
+
+
+def test_a_failed_commands_output_is_shown_whole_too() -> None:
+    assert bash_result("exit code 1\nboom\n", is_error=True) == (
+        "  error bash  5ms  exit code 1\n    boom\n"
+    )
+
+
+def test_a_command_that_was_not_run_shows_why() -> None:
+    text = bash_result("bash was not run: the user denied it", is_error=True)
+    assert text == "  error bash  5ms  bash was not run: the user denied it\n"
+
+
+def test_long_output_shows_its_first_lines_and_says_how_long_it_is() -> None:
+    content = "exit code 0\n" + "".join(f"line {n}\n" for n in range(100))
+    lines = bash_result(content).splitlines()
+    assert lines[1:3] == ["    line 0", "    line 1"]
+    assert lines[-2] == f"    line {MAX_OUTPUT_LINES - 1}"
+    assert (
+        lines[-1] == f"    ... first {MAX_OUTPUT_LINES} lines shown, of {len(content)} characters"
+    )
+
+
+def test_a_long_line_is_cut() -> None:
+    content = "exit code 0\n" + "x" * (MAX_OUTPUT_LINE_CHARS + 1)
+    assert bash_result(content).splitlines()[1:] == [
+        f"    {'x' * MAX_OUTPUT_LINE_CHARS}...",
+        f"    ... first 1 lines shown, of {len(content)} characters",
+    ]
+
+
+def test_output_beyond_the_preview_is_counted_not_shown() -> None:
+    content = "exit code 0\n" + "y" * 100 + "\n" + "z" * PREVIEW_MAX_CHARS
+    lines = bash_result(content).splitlines()
+    assert "z" * MAX_OUTPUT_LINE_CHARS not in "\n".join(lines[:2])
+    assert lines[-1] == f"    ... first 2 lines shown, of {len(content)} characters"
 
 
 async def test_replay_prints_exactly_what_the_live_run_printed(tmp_path: Path) -> None:
