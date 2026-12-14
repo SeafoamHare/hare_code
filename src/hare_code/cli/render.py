@@ -57,6 +57,11 @@ results (a whole file for read_file) stay hidden; an error shows its first line.
 
 llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
 uses it for a "thinking" indicator instead.
+
+Nearly all of what is printed comes from the model, a tool or a file, so every line goes
+through visible() first: a control character in it is written out (\\x1b), not sent to the
+terminal. Otherwise `\\x1b[2K\\x1b[1G` in a command would erase what came before it on the
+line, and the person would approve a command they did not see whole.
 """
 
 from typing import TextIO
@@ -81,6 +86,20 @@ MAX_SUMMARY_CHARS = 100
 MAX_OUTPUT_LINES = 20
 MAX_OUTPUT_LINE_CHARS = 200
 OUTPUT_SHOWN = frozenset({"bash"})  # tools whose result is shown, not only summed up
+
+# Every C0 control character but newline and tab, DEL, and the C1 controls (\x9b is CSI
+# on some terminals), as \x1b and the like.
+_VISIBLE = {
+    code: f"\\x{code:02x}" for code in (*range(0x20), *range(0x7F, 0xA0)) if chr(code) not in "\n\t"
+}
+
+
+def visible(text: str) -> str:
+    """`text` with the characters that would drive the terminal written out instead.
+
+    What it returns is printable, so making it visible again changes nothing.
+    """
+    return text.translate(_VISIBLE)
 
 
 class TerminalRenderer:
@@ -186,7 +205,7 @@ class TerminalRenderer:
             self._line("! shown in part: too long to send whole")
 
     def _line(self, text: str) -> None:
-        print(text, file=self._out, flush=True)
+        print(visible(text), file=self._out, flush=True)
 
 
 def describe_usage(usage: TokenUsage, label: str = "tokens") -> str:

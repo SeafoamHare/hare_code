@@ -1,25 +1,10 @@
-"""The scrollback view's own text: what it prints must not drive the terminal, and the
-status line's count of sessions."""
+"""The scrollback view's own text: the status line's count of sessions.
 
-import pytest
+That nothing it prints drives the terminal is tested with visible(), in cli/test_render.py.
+"""
 
 from hare_code.protocol.common import SessionSummary
-from hare_code.tui.scrollback import counts, visible
-
-
-@pytest.mark.parametrize(
-    ("text", "shown"),
-    [
-        ("clear\x1b[2Jscreen", "clear\\x1b[2Jscreen"),
-        ("title\x1b]2;pwned\x07", "title\\x1b]2;pwned\\x07"),
-        ("over\rwrite", "over\\x0dwrite"),
-        ("back\x08space\x7f", "back\\x08space\\x7f"),
-        ("tabs\tand\nnewlines stay", "tabs\tand\nnewlines stay"),
-        ("中文 · ok", "中文 · ok"),
-    ],
-)
-def test_control_characters_are_made_visible(text: str, shown: str) -> None:
-    assert visible(text) == shown
+from hare_code.tui.scrollback import counts
 
 
 def summary(session_id: str, state: str) -> SessionSummary:

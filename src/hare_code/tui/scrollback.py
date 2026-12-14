@@ -13,7 +13,8 @@
 docs/design/tui-scrollback.md has the why. Every line of the transcript goes through
 StdoutProxy, which prints it above the three bottom lines and draws them again, so what is
 being typed is never disturbed. Control characters in those lines (a command's output may
-hold any) are made visible first: they must not drive the terminal (visible()).
+hold any) are made visible first: they must not drive the terminal (cli.render.visible(),
+which TerminalRenderer already applies; the lines the TUI adds itself need it too).
 
 Keys: Enter sends; Esc, or Ctrl+C while the watched session runs a turn, stops it; Ctrl+C
 otherwise clears the line; Ctrl+D on an empty line quits; Tab completes commands and
@@ -51,7 +52,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import TextArea
 
 from hare_code.cli.approval_prompt import PROMPT, WRITE_PROMPT
-from hare_code.cli.render import mode_flag
+from hare_code.cli.render import mode_flag, visible
 from hare_code.cli.signals import end_signals, exit_code
 from hare_code.protocol.commands import SessionCreateCommand
 from hare_code.protocol.common import SessionSummary
@@ -63,14 +64,6 @@ ESCAPE_WAIT_S = 0.05  # how long Esc waits to be sure it is not the start of Alt
 WRITE_DELAY_S = 0.02  # StdoutProxy gathers what is printed this long before drawing it
 STATES = ("running", "waiting", "idle")
 STYLE = Style.from_dict({"status": "reverse", "keys": "#888888"})
-
-# Every C0 control character and DEL but newline and tab, as \x1b and the like.
-_VISIBLE = {code: f"\\x{code:02x}" for code in (*range(0x20), 0x7F) if chr(code) not in "\n\t"}
-
-
-def visible(text: str) -> str:
-    """`text` with the characters that would drive the terminal written out instead."""
-    return text.translate(_VISIBLE)
 
 
 def counts(summaries: Iterable[SessionSummary]) -> str:

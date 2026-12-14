@@ -120,7 +120,8 @@ esc stop turn  /sessions  /watch N  /new  /close  ^d quit
   不用 `PromptSession` 每次呼叫 `prompt_async()`：兩次呼叫之間沒有輸入列，被拒絕的文字也得重新塞回去。
 - 捲動紀錄的輸出透過 prompt_toolkit 的 `StdoutProxy`：它把文字印在即時區上方，再把即時區畫回來，正在輸入的字不受影響。
   只把 `TerminalRenderer` 和 controller 的訊息接到它，不用 `patch_stdout()` 換掉整個 `sys.stdout`；log 本來就只寫到檔案（`to_stream=False`）。
-- **控制字元**：寫進 `StdoutProxy` 之前，除了 `\n`、`\t`，其他 C0 控制字元和 DEL 都換成 `\x1b` 這種看得見的寫法。
+- **控制字元**：寫進 `StdoutProxy` 之前，除了 `\n`、`\t`，其他 C0 控制字元、DEL 和 C1 控制字元都換成 `\x1b` 這種看得見的寫法。
+  過濾函式是 `cli/render.py` 的 `visible()`，`TerminalRenderer` 每一行都會先經過它，所以 `hare chat`、`hare replay` 也一樣（見 8）。
   Textual 的 `Log` 不會解讀它們；但印到真正的終端機時，bash 的輸出或檔案內容裡的 escape 序列可以改視窗標題、清畫面，
   甚至讓終端機回送字元。自己過濾，不依賴 `StdoutProxy` 的 `raw` 參數，才測得到。
 - 錯誤和提示（現在的 `notify`）改成捲動紀錄裡 `hare: ` 開頭的一行，和 `hare chat` 印到 stderr 的訊息同一種格式，事後也找得到。
@@ -169,7 +170,8 @@ class View(Protocol):
 
 - **`hare chat` 改用同一個 view**：`hare chat` 在 `input()` 等待時不讀事件（`cli/commands/chat.py`：loop 在 `input()` 等待時閒置），
   所以另一個 client 的事件要等下一次 Enter 才看得到。換成這裡的 view 就能即時顯示，但管線輸入、`--local` 都要一起考慮，另外處理。
-- **`hare chat` 的控制字元**：它直接寫到 stdout，有 5 的同一個問題。修法相同（共用一個過濾函式），但不在這一步。
+- **`hare chat` 的控制字元**：原本直接寫到 stdout，有 5 的同一個問題，而且更嚴重：核准提示裡的 `\x1b[2K\x1b[1G` 會清掉同一行前面的字，
+  使用者看到的指令和要核准的指令不一樣。之後已經修正：過濾移到 `TerminalRenderer`，三個 client 共用。
 - **多行輸入**：Enter 就送出，和現在一樣。
 - **滑鼠**：滑鼠交給終端機（捲動、選取），程式不處理。
 - **顏色**：`TerminalRenderer` 只輸出純文字，這一步不加顏色。
@@ -196,7 +198,7 @@ class View(Protocol):
 | 重播 | 同上 | 回到看過的 session 只印新的事件；沒有新的印 `(nothing new)`；不印的 `approval.requested` 仍然讓 `_approvals` 和 renderer 記住；緩衝區缺口的提示；session 關閉後 `_shown` 拿掉那一筆 |
 | 斜線指令 | 同上 | `/watch` 用編號和 id 開頭；不存在的編號；`//` 送出一個斜線；未知指令保留原文；等待核准時指令照常可用 |
 | renderer | `tests/unit/cli/test_render.py` | `remember` 不輸出，但之後的 `approval.resolved` 印出正確的旗標 |
-| 控制字元 | `tests/unit/tui/test_scrollback.py`（新） | `\x1b[2J`、`\x07`、`\r` 都被換成看得見的寫法；`\n`、`\t`、中文不變 |
+| 控制字元 | `tests/unit/cli/test_render.py` | `\x1b[2J`、`\x07`、`\r`、`\x9b` 都被換成看得見的寫法；`\n`、`\t`、中文不變；再過濾一次不變；每一種事件、核准提示的指令、說明和 diff 都不會把控制字元送到終端機 |
 | view | `tests/integration/test_tui_scrollback.py`（新） | 用 prompt_toolkit 的 `create_pipe_input()` 加 `DummyOutput` 驅動：Enter 送出、Esc 和 Ctrl+C 停止 turn、Ctrl+D 結束、等待核准時輸入列換成核准提示、狀態列的數量；捲動紀錄寫到注入的 `StringIO`，不經過真的終端機 |
 | CLI | `tests/unit/cli/test_tui.py` | 旗標照舊傳到 app；失敗訊息在即時區消失之後才印 |
 | 啟動 | `tests/e2e/test_startup.py` | 其他指令不載入 `prompt_toolkit`（取代現在檢查 `textual` 的那一個） |
