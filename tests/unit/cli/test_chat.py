@@ -232,6 +232,22 @@ def test_hare_bash_is_the_default(
     assert "denied (terminal)" in capsys.readouterr().out
 
 
+def test_hare_max_steps_is_the_default_with_local(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HARE_MAX_STEPS", "1")
+    pipe(monkeypatch, "README.md\n")  # needs 2 LLM calls
+    assert main(["chat", "--local", "--no-record"]) == 0
+    assert "no final answer after 1 LLM calls" in capsys.readouterr().out
+
+
+def test_remote_chat_asks_hare_core_for_its_max_steps() -> None:
+    args = build_parser(get_config()).parse_args(["chat"])
+    assert session_command(args).max_steps is None
+    args = build_parser(get_config()).parse_args(["chat", "--max-steps", "60"])
+    assert session_command(args).max_steps == 60
+
+
 def test_remote_chat_asks_hare_core_for_its_bash_mode() -> None:
     args = build_parser(get_config()).parse_args(["chat"])
     assert session_command(args).bash is None

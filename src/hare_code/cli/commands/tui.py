@@ -22,7 +22,7 @@ LOG_FILE_NAME = "hare-tui.log"
 
 def run(args: argparse.Namespace, config: Config) -> int:
     """cli.main has already checked --host, --port and --timeout."""
-    if args.max_steps < 1:
+    if args.max_steps is not None and args.max_steps < 1:
         print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
         return 2
     try:

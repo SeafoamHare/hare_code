@@ -19,6 +19,7 @@
 | `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
+| `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
@@ -71,7 +72,7 @@ cp .env.example .env
 | `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`（透過 `hare-core` 時是它那邊的），沒有就結束碼 2 |
 | `--model NAME` | `--llm nim` 用的模型，取代 `HARE_NIM_MODEL`；可用的模型見 `GET $HARE_NIM_BASE_URL/models` |
 | `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕。送給 `hare-core` 前會先轉成絕對路徑 |
-| `--max-steps N` | 一輪最多呼叫幾次 LLM，預設 20 |
+| `--max-steps N` | 一輪最多呼叫幾次 LLM。沒給時用 session 所在處的 `HARE_MAX_STEPS`（透過 `hare-core` 看它的，`--local` 看自己的），再沒有就是 20 |
 | `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
 | `--bash ask\|allow\|off` | 這個 session 的 `bash` 模式，取代 `HARE_BASH`，見 [bash 與核准](#bash-與核准) |
@@ -567,10 +568,20 @@ agent 沒有回應就斷線了。
 - 用別的工具（例如 `nc`）送出超過 1 MiB（`MAX_LINE_BYTES`）的一行：agent 已經無法判斷訊息在哪裡結束，只能斷線。`hare` 自己送出前會先檢查。
 - agent 當掉或被結束了：看它的 stderr。
 
+### `turn failed: MaxStepsExceededError: no final answer after N LLM calls`
+
+模型在一輪裡呼叫了 N 次 LLM，還沒給出最後的回答。常見原因是工作本身步驟多：任務清單也要花步數，
+每個 `task_create`、`task_update` 都是一次工具呼叫，模型沒有在同一則回覆裡一次送出好幾個的話，每個就是一步。
+例如 5 個任務，建立 5 步、開始和完成各 5 步，光是規劃就用掉 15 步，20 步的預設很快就用完。
+
+- 對話可以直接繼續：送一則「繼續」，模型會接著做，任務清單也還在。
+- 經常遇到就調高：這次用 `--max-steps 60`；要改預設就設 `HARE_MAX_STEPS`，透過 `hare-core` 時要設在 `hare-core` 那邊，改完重啟它。
+- 同一個錯誤一直重複的話，不會走到這裡：第 3 次就以 `RepeatedToolFailureError` 結束，見下一節。
+
 ### `turn failed: RepeatedToolFailureError: ...`
 
 例如 `task_update failed 3 times in this turn with the same error: #2 cannot be started: it is blocked by #1 (pending)`。
-模型在同一個 turn 裡，第 3 次碰到同一個工具回傳一模一樣的錯誤，所以 turn 提早結束，不必等到 20 步的上限。
+模型在同一個 turn 裡，第 3 次碰到同一個工具回傳一模一樣的錯誤，所以 turn 提早結束，不必等到步數上限（`HARE_MAX_STEPS`，預設 20）。
 冒號後面就是那個錯誤，它會說明卡在哪裡。
 
 對話可以直接繼續：下一則訊息會接在同一份 history 後面，計數也會重新開始。
