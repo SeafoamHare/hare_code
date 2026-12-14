@@ -11,9 +11,15 @@
 
 Each line is flushed at once, so a crash loses at most the line being written. The file is
 opened for appending: a resumed session keeps adding to the same file.
+
+A session file holds what the tools returned, a `cat .env` too, so what the recorder
+creates is private to this user, like the trace (core/trace.py): the file 0600, a
+directory it has to make 0700. A file or directory that exists keeps its mode: it may be
+one the user set up on purpose (HARE_SESSION_DIR, --record).
 """
 
 import logging
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from types import TracebackType
@@ -30,9 +36,14 @@ class JsonlRecorder:
     """An EventBus handler that appends each Record to a JSON Lines file."""
 
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = path
-        self._file = path.open("a", encoding="utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            self._file = os.fdopen(fd, "a", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
 
     def __call__(self, record: Record) -> None:
         self._file.write(record.model_dump_json() + "\n")

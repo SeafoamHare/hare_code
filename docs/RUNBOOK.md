@@ -174,6 +174,13 @@ client 被 `kill -9`、當掉，或結束時 `hare-core` 沒有回應，它的 s
 
 `hare replay FILE` 照原樣重播一個記錄檔；不給檔案時，重播 `HARE_SESSION_DIR` 裡最近寫入的那一個。
 
+記錄檔裡有工具回傳的完整內容，模型 `cat .env` 的結果也在裡面，所以新的記錄檔是 `0600`，需要新建的目錄是 `0700`，和 trace 一樣。
+已經存在的目錄和檔案不改權限（可能是你特意設定的）；在這個規則之前建立的，可以自己收緊：
+
+```bash
+chmod 700 ~/.hare/sessions && chmod 600 ~/.hare/sessions/*.jsonl
+```
+
 ### 生命週期
 
 | 階段 | 做什麼 |
