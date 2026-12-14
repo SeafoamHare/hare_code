@@ -9,6 +9,8 @@ from pydantic import JsonValue
 
 from hare_code.agent.events import (
     AgentEvent,
+    ApprovalRequested,
+    ApprovalResolved,
     LLMReplied,
     LLMRequested,
     Record,
@@ -47,6 +49,10 @@ ONE_OF_EACH: list[AgentEvent] = [
         turn=1, step=1, message=assistant("Reading", CALL), stop_reason="tool_use", usage=USAGE
     ),
     ToolStarted(turn=1, call=CALL),
+    ApprovalRequested(
+        turn=1, call_id="t1", tool="bash", command="ls", description="List", warnings=("w",)
+    ),
+    ApprovalResolved(turn=1, call_id="t1", decision="allow_session", by="c2"),
     finished("     1\ta"),
     TurnFinished(turn=1, steps=2, usage=USAGE),
     TurnFailed(turn=2, error="MaxStepsExceededError: no final answer after 20 LLM calls"),
@@ -68,10 +74,16 @@ def test_the_wire_event_keeps_the_type_and_turn(event: AgentEvent) -> None:
 def test_plain_events_carry_over_field_for_field() -> None:
     assert wire_event(ONE_OF_EACH[0]) == wire.TurnStartedEvent(turn=1, text="How many lines?")
     assert wire_event(ONE_OF_EACH[1]) == wire.LLMRequestedEvent(turn=1, step=1)
-    assert wire_event(ONE_OF_EACH[6]) == wire.TurnFailedEvent(
+    assert wire_event(ONE_OF_EACH[4]) == wire.ApprovalRequestedEvent(
+        turn=1, call_id="t1", tool="bash", command="ls", description="List", warnings=("w",)
+    )
+    assert wire_event(ONE_OF_EACH[5]) == wire.ApprovalResolvedEvent(
+        turn=1, call_id="t1", decision="allow_session", by="c2", reason=None
+    )
+    assert wire_event(ONE_OF_EACH[8]) == wire.TurnFailedEvent(
         turn=2, error="MaxStepsExceededError: no final answer after 20 LLM calls"
     )
-    assert wire_event(ONE_OF_EACH[7]) == wire.TurnCancelledEvent(turn=3)
+    assert wire_event(ONE_OF_EACH[9]) == wire.TurnCancelledEvent(turn=3)
 
 
 def test_a_reply_is_flattened_to_text_and_tool_calls() -> None:

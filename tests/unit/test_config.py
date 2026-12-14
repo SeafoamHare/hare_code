@@ -47,6 +47,10 @@ def test_unrelated_variables_are_ignored() -> None:
         pytest.param(
             {"HARE_SESSION_IDLE_HOURS": "nan"}, "HARE_SESSION_IDLE_HOURS", id="idle-not-a-number"
         ),
+        pytest.param({"HARE_BASH": "maybe"}, "HARE_BASH", id="bash-unknown"),
+        pytest.param({"HARE_BASH_ENV": "JAVA_*"}, "HARE_BASH_ENV", id="bash-env-wildcard"),
+        pytest.param({"HARE_BASH_ENV": "A B"}, "HARE_BASH_ENV", id="bash-env-space"),
+        pytest.param({"HARE_APPROVAL_TIMEOUT": "0"}, "HARE_APPROVAL_TIMEOUT", id="approval-zero"),
     ],
 )
 def test_bad_value_names_the_variable(environ: dict[str, str], variable: str) -> None:
@@ -186,3 +190,28 @@ def test_an_error_about_a_secret_does_not_repeat_it() -> None:
         with_overrides(Config(), nim_api_key=123)  # not a string: fails validation
     assert "123" not in str(error.value)
     assert "'***'" in str(error.value)
+
+
+def test_bash_defaults_to_asking() -> None:
+    config = load_config({})
+    assert (config.bash, config.bash_env, config.approval_timeout_s) == ("ask", (), 600)
+
+
+def test_bash_settings_are_read() -> None:
+    config = load_config(
+        {
+            "HARE_BASH": "OFF",
+            "HARE_BASH_ENV": " JAVA_HOME, GOPATH ,",
+            "HARE_APPROVAL_TIMEOUT": "1.5",
+        }
+    )
+    assert (config.bash, config.bash_env, config.approval_timeout_s) == (
+        "off",
+        ("JAVA_HOME", "GOPATH"),
+        1.5,
+    )
+
+
+def test_bad_bash_env_says_what_is_wrong() -> None:
+    with pytest.raises(ConfigError, match="no wildcards"):
+        load_config({"HARE_BASH_ENV": "JAVA_*"})

@@ -1,0 +1,87 @@
+"""TerminalPrompt: the y / a / n question, read from a pipe standing in for the terminal."""
+
+import asyncio
+import contextlib
+import io
+import os
+from collections.abc import Iterator
+
+import pytest
+
+from hare_code.agent.approval import ApprovalRequest
+from hare_code.cli.approval_prompt import (
+    AGAIN,
+    NO_TERMINAL,
+    PROMPT,
+    REASON_PROMPT,
+    TerminalApprover,
+    TerminalPrompt,
+)
+
+REQUEST = ApprovalRequest(turn=1, call_id="t1", tool="bash", command="ls", description="d")
+
+
+@pytest.fixture
+def terminal() -> Iterator[tuple[int, int]]:
+    read_fd, write_fd = os.pipe()
+    yield read_fd, write_fd
+    for fd in (read_fd, write_fd):
+        with contextlib.suppress(OSError):  # a test may have closed it already
+            os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("typed", "answer"),
+    [
+        ("y\n", ("allow", None)),
+        ("A\n", ("allow_session", None)),
+        ("n\n\n", ("deny", "the user denied it")),
+        ("n\nuse uv\n", ("deny", "the user denied it: use uv")),
+    ],
+)
+async def test_answers(terminal: tuple[int, int], typed: str, answer: tuple[str, object]) -> None:
+    read_fd, write_fd = terminal
+    os.write(write_fd, typed.encode())
+    out = io.StringIO()
+    assert await TerminalPrompt(out, read_fd).ask() == answer
+    assert out.getvalue().startswith(PROMPT)
+
+
+async def test_anything_else_is_asked_again(terminal: tuple[int, int]) -> None:
+    read_fd, write_fd = terminal
+    os.write(write_fd, b"maybe\ny\n")
+    out = io.StringIO()
+    assert await TerminalPrompt(out, read_fd).ask() == ("allow", None)
+    assert out.getvalue() == f"{PROMPT}{AGAIN}\n{PROMPT}"
+
+
+async def test_end_of_input_is_no(terminal: tuple[int, int]) -> None:
+    read_fd, write_fd = terminal
+    os.write(write_fd, b"n\n")
+    os.close(write_fd)
+    out = io.StringIO()
+    assert await TerminalPrompt(out, read_fd).ask() == ("deny", "the user denied it")
+    assert out.getvalue() == PROMPT + REASON_PROMPT
+
+
+async def test_a_withdrawn_question_ends_its_line_and_takes_no_input(
+    terminal: tuple[int, int],
+) -> None:
+    read_fd, write_fd = terminal
+    out = io.StringIO()
+    asking = asyncio.create_task(TerminalPrompt(out, read_fd).ask())
+    await asyncio.sleep(0.05)
+    asking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    assert out.getvalue() == PROMPT + "\n"
+
+    await asyncio.sleep(0.15)  # the reading thread has seen it is no longer wanted
+    os.write(write_fd, b"next line\n")
+    assert os.read(read_fd, 100) == b"next line\n"  # still there for whoever reads next
+
+
+async def test_without_a_terminal_every_command_is_denied() -> None:
+    approver = TerminalApprover(TerminalPrompt(io.StringIO(), 0), interactive=False)
+    approval = await approver(REQUEST)
+    assert (approval.decision, approval.by, approval.reason) == ("deny", "terminal", NO_TERMINAL)

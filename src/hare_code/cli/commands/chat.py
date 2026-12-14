@@ -24,6 +24,12 @@ NIM; then every reply also shows the tokens it cost, and the session file record
 With piped input (`hare chat < questions.txt`) there is no prompt and each line is shown
 as `> text`, so the output reads exactly like `hare replay` of the session.
 
+bash (docs/design/bash.md): with --bash ask (the default unless HARE_BASH says otherwise)
+each command the model wants to run is shown, and the chat asks y / a / n before it runs.
+Through hare-core the answer goes back with tool.approve, so another client (hare tui) may
+answer it first. With piped input nobody can answer, so every command is denied, saying to
+use --bash allow; --bash off gives the model no bash at all.
+
 Exit codes: 0 on Ctrl+D or end of input; 2 for a bad flag, an unwritable log or session
 file, or a session hare-core refuses (missing API key, bad workspace); 1 when hare-core
 cannot be reached or goes away, or another client closed the session; 130 on Ctrl+C at the
@@ -46,21 +52,24 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from hare_code import agent_setup
 from hare_code.agent.events import Record
 from hare_code.agent.llm import LLM
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry
 from hare_code.agent_setup import make_llm, session_tools, system_prompt, task_store
-from hare_code.cli.remote import RemoteSession
+from hare_code.cli.approval_prompt import NO_TERMINAL, TerminalApprover, TerminalPrompt
+from hare_code.cli.remote import Ask, RemoteSession
 from hare_code.cli.render import TerminalRenderer
 from hare_code.cli.signals import Ended, EndSignals
 from hare_code.config import Config
 from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
 from hare_code.protocol.commands import SessionCreateCommand
+from hare_code.protocol.common import Decision
 from hare_code.protocol.envelope import INVALID_PARAMS, LLM_UNAVAILABLE, SESSION_NOT_FOUND
-from hare_code.protocol.events import EventParams
+from hare_code.protocol.events import ApprovalRequestedEvent, EventParams
 from hare_code.rpc_client import AgentUnavailable, ClientError, RequestTooLarge, RpcCallError
 
 log = logging.getLogger(__name__)
@@ -101,9 +110,11 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
     interactive = sys.stdin.isatty()
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
     ending = EndSignals()
+    prompt = TerminalPrompt(sys.stderr)
 
     def show(params: EventParams) -> None:
         if ending.received is None:  # else the terminal may be gone
+            prompt.break_line()  # an answer from another client ends our question
             renderer(params.event)
 
     command = session_command(args)
@@ -115,7 +126,12 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
         try:
             session = loop.run(
                 RemoteSession.open(
-                    args.host, args.port, command, on_event=show, timeout=args.timeout
+                    args.host,
+                    args.port,
+                    command,
+                    on_event=show,
+                    timeout=args.timeout,
+                    ask=_asker(prompt, interactive),
                 )
             )
         except KeyboardInterrupt:
@@ -190,7 +206,19 @@ def session_command(args: argparse.Namespace) -> SessionCreateCommand:
         model=args.model or None,  # --model "": the configured one, as with --local
         max_steps=args.max_steps,
         record=not args.no_record,
+        bash=args.bash,  # None: hare-core's HARE_BASH
     )
+
+
+def _asker(prompt: TerminalPrompt, interactive: bool) -> Ask:
+    """How hare chat answers approval.requested: ask the terminal, or say nobody can."""
+
+    async def ask(_: ApprovalRequestedEvent) -> tuple[Decision, str | None]:
+        if not interactive:
+            return "deny", NO_TERMINAL
+        return await prompt.ask()
+
+    return ask
 
 
 def _refused(exc: RpcCallError) -> int:
@@ -217,10 +245,17 @@ def _local(args: argparse.Namespace, config: Config) -> int:
             file=sys.stderr,
         )
         return 2
+    interactive = sys.stdin.isatty()
+    prompt = TerminalPrompt(sys.stderr)
+    bash = args.bash or config.bash
+    shell = agent_setup.shell(config, bash, f"local-{os.getpid()}")
+    approver = agent_setup.approver(bash, TerminalApprover(prompt, interactive=interactive))
     try:
         # Named like the session file: <time>-<pid>, so two chats never share a task list.
         tasks = task_store(config, f"{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}")
-        context = ToolContext(args.workspace or Path.cwd(), tasks=tasks)
+        context = ToolContext(
+            args.workspace or Path.cwd(), tasks=tasks, shell=shell, approver=approver
+        )
     except ValueError as exc:
         print(f"hare: --workspace: {exc}", file=sys.stderr)
         return 2
@@ -237,17 +272,17 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         print(f"hare: cannot record to {session_file}: {exc}", file=sys.stderr)
         return 2
 
-    interactive = sys.stdin.isatty()
     runner = AgentRunner(
         llm=llm,
         tools=ToolRegistry(session_tools(context), context),
-        system=system_prompt(tasks=tasks is not None),
+        system=system_prompt(tasks=tasks is not None, bash=shell is not None),
         max_steps=args.max_steps,
         recorder=recorder,
     )
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
 
     def show(record: Record) -> None:
+        prompt.break_line()
         renderer(wire_event(record.event))  # what a client of hare-core gets
 
     runner.subscribe(show)
@@ -265,6 +300,7 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         extra={
             "agent": "local",
             "llm": llm_name,
+            "bash": bash,
             "workspace": str(context.workspace),
             "session_file": str(session_file) if session_file else None,
             "log_file": str(log_file) if log_file else None,

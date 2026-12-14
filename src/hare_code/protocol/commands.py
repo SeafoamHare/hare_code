@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from hare_code.protocol.common import SessionId, SessionSummary
+from hare_code.protocol.common import BashMode, Decision, SessionId, SessionSummary
 
 
 class _Payload(BaseModel):
@@ -108,6 +108,11 @@ class SessionCreateCommand(_Payload):
     )
     record: bool = Field(
         default=True, description="Write a session file to hare-core's session_dir"
+    )
+    bash: BashMode | None = Field(
+        default=None,
+        description="ask: every command waits for tool.approve; allow: none waits; off: no "
+        "bash tool. null: hare-core's HARE_BASH",
     )
 
 
@@ -192,6 +197,34 @@ class TurnCancelResult(_Payload):
     cancelled: bool = Field(description="false: no turn was running")
 
 
+# ---- tool ----
+
+
+class ToolApproveCommand(_SessionCommand):
+    """Answer an approval.requested. The first answer counts; any later one is not accepted.
+
+    Any client may answer, not only the one that started the turn: hare-core listens on this
+    machine only, and a client that can reach it can already start turns.
+    """
+
+    METHOD: ClassVar[str] = "tool.approve"
+
+    call_id: str = Field(min_length=1, description="As in approval.requested")
+    decision: Decision
+    reason: Annotated[str, Field(max_length=2000)] | None = Field(
+        default=None,
+        description="For deny: what the model is told, as given (`the user denied it: "
+        "use uv`); null: `the user denied it`",
+    )
+
+
+class ToolApproveResult(_Payload):
+    accepted: bool = Field(
+        description="false: nothing waits for this call_id any more (answered already, timed "
+        "out, cancelled) or it never did"
+    )
+
+
 type Registry = dict[str, tuple[type[BaseModel], type[BaseModel]]]
 
 # method -> (params model, result model) for every method hare-core serves.
@@ -207,6 +240,7 @@ METHODS: Final[Registry] = {
     SessionCloseCommand.METHOD: (SessionCloseCommand, EmptyResult),
     TurnStartCommand.METHOD: (TurnStartCommand, TurnStartResult),
     TurnCancelCommand.METHOD: (TurnCancelCommand, TurnCancelResult),
+    ToolApproveCommand.METHOD: (ToolApproveCommand, ToolApproveResult),
 }
 
 # Defined and documented, but hare-core does not serve them yet: calling one gets

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from hare_code.agent.loop import DEFAULT_MAX_STEPS
 from hare_code.cli.commands import chat, ping, replay, trace, version
-from hare_code.config import Config, ConfigError, get_config, with_overrides
+from hare_code.config import BASH_MODES, Config, ConfigError, get_config, with_overrides
 
 
 def _connection_options(config: Config) -> argparse.ArgumentParser:
@@ -44,6 +44,13 @@ def _session_options(config: Config) -> argparse.ArgumentParser:
         "--workspace",
         type=Path,
         help="directory the tools may read (default: the current directory)",
+    )
+    options.add_argument(
+        "--bash",
+        choices=BASH_MODES,
+        help="ask: approve every command the model wants to run; allow: run them without "
+        "asking; off: no bash (default: HARE_BASH where the session runs, hare-core's or "
+        "this process's with --local; else ask)",
     )
     options.add_argument(
         "--max-steps",

@@ -31,6 +31,7 @@ A turn emits, in order:
     turn.started
     llm.requested, llm.replied                     once per step
     tool.started, tool.finished                    per tool, after an llm.replied with tool_use
+    approval.requested, approval.resolved          between them, for a tool that needs approval
     turn.finished | turn.failed | turn.cancelled   exactly one, last
 """
 
@@ -203,7 +204,8 @@ async def _answer(
         for call in calls:
             events.emit(ToolStarted(turn=turn, call=call))
             started = time.monotonic()
-            result, count = _count_failure(failures, call, await tools.run(call))
+            ran = await tools.run(call, events=events, turn=turn)
+            result, count = _count_failure(failures, call, ran)
             if count == REPEAT_LIMIT and stop is None:
                 error = result.content.partition("\n")[0]
                 stop = f"{call.name} failed {count} times in this turn with the same error: {error}"

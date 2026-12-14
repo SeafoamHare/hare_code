@@ -26,6 +26,7 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
 
+from hare_code.agent.approval import Decision
 from hare_code.agent.llm import StopReason, Usage
 from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock
 
@@ -66,6 +67,31 @@ class LLMReplied(_Event):
 class ToolStarted(_Event):
     type: Literal["tool.started"] = "tool.started"
     call: ToolUseBlock
+
+
+class ApprovalRequested(_Event):
+    """A tool that needs approval (Tool.needs_approval) waits for a person.
+
+    Comes after the call's tool.started; approval.resolved follows, unless the turn is
+    cancelled while it waits. `command` is the whole of what is approved, never cut.
+    """
+
+    type: Literal["approval.requested"] = "approval.requested"
+    call_id: str
+    tool: str
+    command: str
+    description: str
+    warnings: tuple[str, ...] = ()
+
+
+class ApprovalResolved(_Event):
+    """The answer to the approval.requested with the same call_id (agent/approval.py)."""
+
+    type: Literal["approval.resolved"] = "approval.resolved"
+    call_id: str
+    decision: Decision
+    by: str
+    reason: str | None = None
 
 
 class ToolFinished(_Event):
@@ -114,6 +140,8 @@ type AgentEvent = Annotated[
     | LLMRequested
     | LLMReplied
     | ToolStarted
+    | ApprovalRequested
+    | ApprovalResolved
     | ToolFinished
     | TurnFinished
     | TurnFailed

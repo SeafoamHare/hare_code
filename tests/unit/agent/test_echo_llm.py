@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hare_code.agent.echo_llm import MAX_READS, PREFIX, EchoLLM, file_paths
+from hare_code.agent.echo_llm import COMMAND_DESCRIPTION, MAX_READS, PREFIX, EchoLLM, file_paths
 from hare_code.agent.loop import run_turn
 from hare_code.agent.messages import (
     HistoryError,
@@ -14,7 +14,14 @@ from hare_code.agent.messages import (
     assistant,
     user,
 )
-from hare_code.agent.tools import READ_FILE, ToolContext, ToolRegistry, default_tools
+from hare_code.agent.tools import (
+    BASH,
+    READ_FILE,
+    ToolContext,
+    ToolRegistry,
+    ToolSpec,
+    default_tools,
+)
 
 SPECS = [READ_FILE.spec()]
 
@@ -101,3 +108,39 @@ async def test_full_turns_with_real_tools(tmp_path: Path) -> None:
     assert second.text == f"{PREFIX}nope.md: error: file not found: nope.md"
     ids = [call.id for message in history for call in message.tool_uses]
     assert ids == ["toolu_001", "toolu_002"]  # unique across turns
+
+
+# ---- "$ command": bash ----
+
+
+def _bash_specs() -> list[ToolSpec]:
+    return [READ_FILE.spec(), BASH.spec()]
+
+
+async def test_a_dollar_line_runs_bash() -> None:
+    reply = await EchoLLM().complete(
+        system="s", messages=[user("$ ls -la README.md")], tools=_bash_specs()
+    )
+    assert reply.message.tool_uses == (
+        ToolUseBlock(
+            id="toolu_001",
+            name="bash",
+            input={"command": "ls -la README.md", "description": COMMAND_DESCRIPTION},
+        ),
+    )
+
+
+async def test_without_bash_a_dollar_line_is_text() -> None:
+    reply = await EchoLLM().complete(system="s", messages=[user("$ ls")], tools=SPECS)
+    assert reply.message.text == f"{PREFIX}You said: $ ls"
+
+
+async def test_a_bash_result_is_reported_whole() -> None:
+    call = ToolUseBlock(id="t1", name="bash", input={"command": "ls", "description": "d"})
+    history = [
+        user("$ ls"),
+        assistant(call),
+        user(ToolResultBlock(tool_use_id="t1", content="exit code 0\na\nb\n")),
+    ]
+    reply = await EchoLLM().complete(system="s", messages=history, tools=_bash_specs())
+    assert reply.message.text == f"{PREFIX}exit code 0\na\nb"

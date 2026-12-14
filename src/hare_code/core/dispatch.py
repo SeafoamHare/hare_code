@@ -53,6 +53,11 @@ class Connection(Protocol):
     core.forwarder.EventForwarder is the real one: the server makes one per connection.
     """
 
+    @property
+    def name(self) -> str:
+        """The connection's name in logs and traces ("c3"); approval.resolved's `by`."""
+        ...
+
     def follow(self, session_id: str) -> Callable[[Record], None]:
         """An EventBus handler that sends that session's records to this connection."""
         ...

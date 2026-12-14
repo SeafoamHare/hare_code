@@ -22,6 +22,7 @@ from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.llm import LLM, LLMReply
 from hare_code.agent.messages import Message
 from hare_code.agent.tools import ToolSpec
+from hare_code.cli.approval_prompt import NO_TERMINAL
 from hare_code.cli.commands import chat
 from hare_code.cli.main import main
 from hare_code.cli.render import TerminalRenderer
@@ -469,3 +470,42 @@ def test_ctrl_c_during_a_turn_cancels_it_in_hare_core(
     assert capsys.readouterr().out == (
         "> first\n! cancelled\n\n> second\n(fake LLM) You said: firstsecond\n\n"
     )
+
+
+# ---- bash (docs/design/bash.md) ----
+
+
+def test_bash_allow_runs_the_command_in_hare_core(
+    home: Path,
+    start_daemon: StartDaemon,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    daemon = start_daemon()
+    pipe(monkeypatch, "$ echo hi from hare-core\n")
+    assert main(["chat", "--port", str(daemon.port), "--bash", "allow", "--no-record"]) == 0
+    assert untimed(capsys.readouterr().out) == (
+        "> $ echo hi from hare-core\n"
+        "  -> bash command=echo hi from hare-core description=Run the command the user typed\n"
+        "  ? bash wants to: Run the command the user typed\n"
+        "    $ echo hi from hare-core\n"
+        "  approved (--bash allow)\n"
+        "  ok bash  0ms\n"
+        "(fake LLM) exit code 0\n"
+        "hi from hare-core\n"
+        "\n"
+    )
+
+
+def test_a_piped_chat_denies_at_once_instead_of_leaving_hare_core_waiting(
+    home: Path,
+    start_daemon: StartDaemon,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    daemon = start_daemon()
+    pipe(monkeypatch, "$ touch made\n")
+    assert main(["chat", "--port", str(daemon.port), "--bash", "ask", "--no-record"]) == 0
+    out = capsys.readouterr().out
+    assert re.search(rf"  denied \(c\d+\): {re.escape(NO_TERMINAL)}\n", out)
+    assert not (home / "made").exists()

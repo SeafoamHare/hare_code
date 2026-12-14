@@ -42,6 +42,8 @@ from pydantic import JsonValue, ValidationError
 import hare_code
 from hare_code.agent.events import (
     AgentEvent,
+    ApprovalRequested,
+    ApprovalResolved,
     LLMReplied,
     LLMRequested,
     Record,
@@ -463,6 +465,15 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
             }
         case ToolStarted():
             return {"tool_use_id": event.call.id, "name": event.call.name}
+        case ApprovalRequested():
+            return {
+                "call_id": event.call_id,
+                "tool": event.tool,
+                "command_chars": len(event.command),
+                "warnings": list(event.warnings),
+            }
+        case ApprovalResolved():
+            return {"call_id": event.call_id, "decision": event.decision, "by": event.by}
         case ToolFinished():
             return {
                 "tool_use_id": event.result.tool_use_id,

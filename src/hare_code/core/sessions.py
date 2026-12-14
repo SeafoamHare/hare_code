@@ -12,6 +12,11 @@ errors: an unknown or closed session is SESSION_NOT_FOUND, a second turn while o
 is TURN_IN_PROGRESS, nim without its API key is LLM_UNAVAILABLE, an unusable workspace
 is INVALID_PARAMS.
 
+A session with bash in ask mode (session.create's `bash`, else HARE_BASH) waits before
+every command until a client answers tool.approve, or approval_timeout_s passes
+(core.approvals). Its summary is `waiting` meanwhile, so the overview shows who needs an
+answer.
+
 A subscription sends the session's records to the connection that asked, through that
 connection's forwarder (Connection.follow), and the connection keeps it and ends it when
 it closes. turn.start answers once the turn has started: the turn runs in its own task,
@@ -41,7 +46,16 @@ from datetime import datetime
 from pathlib import Path
 
 from hare_code import agent_setup
-from hare_code.agent.events import Record, TurnCancelled, TurnFailed, TurnFinished, TurnStarted
+from hare_code.agent.approval import Approval
+from hare_code.agent.events import (
+    ApprovalRequested,
+    ApprovalResolved,
+    Record,
+    TurnCancelled,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
 from hare_code.agent.llm import LLM, Usage
 from hare_code.agent.loop import DEFAULT_MAX_STEPS
 from hare_code.agent.openai_chat import HttpObserver
@@ -50,6 +64,7 @@ from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgres
 from hare_code.agent.tools import ToolContext, ToolRegistry
 from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config
+from hare_code.core.approvals import PendingApprovals
 from hare_code.core.dispatch import Connection, DispatchTable, RpcError
 from hare_code.core.overview import OverviewBus
 from hare_code.core.trace import Tracer
@@ -65,6 +80,8 @@ from hare_code.protocol.commands import (
     SessionSubscribeCommand,
     SessionUnsubscribeCommand,
     SubscribedResult,
+    ToolApproveCommand,
+    ToolApproveResult,
     TurnCancelCommand,
     TurnCancelResult,
     TurnStartCommand,
@@ -135,10 +152,12 @@ class _Session:
     session_id: str
     runner: AgentRunner
     use: _Use
+    approvals: PendingApprovals
     workspace: str
     llm_name: str
     turns: int = 0
     running: bool = False
+    waiting: bool = False  # for a command's approval
     last_outcome: TurnOutcome | None = None
     usage: Usage | None = None  # turns that reported none are left out
 
@@ -147,7 +166,7 @@ class _Session:
             session_id=self.session_id,
             workspace=self.workspace,
             llm_name=self.llm_name,
-            state="running" if self.running else "idle",
+            state="waiting" if self.waiting else "running" if self.running else "idle",
             turns=self.turns,
             last_outcome=self.last_outcome,
             usage=wire_usage(self.usage),
@@ -158,6 +177,10 @@ class _Session:
         match record.event:
             case TurnStarted(turn=turn):
                 self.turns, self.running = turn, True
+            case ApprovalRequested():
+                self.waiting = True
+            case ApprovalResolved():
+                self.waiting = False
             case TurnFinished(usage=usage):
                 self._ended("finished", usage)
             case TurnFailed(usage=usage):
@@ -169,7 +192,8 @@ class _Session:
         return True
 
     def _ended(self, outcome: TurnOutcome, usage: Usage | None) -> None:
-        self.running, self.last_outcome = False, outcome
+        # Cancelled while waiting: no approval.resolved comes.
+        self.running, self.waiting, self.last_outcome = False, False, outcome
         if usage is not None:
             self.usage = usage if self.usage is None else self.usage + usage
 
@@ -215,6 +239,7 @@ class SessionRegistry:
         table.register(SessionCloseCommand.METHOD, SessionCloseCommand, self.close)
         table.register(TurnStartCommand.METHOD, TurnStartCommand, self.start_turn)
         table.register(TurnCancelCommand.METHOD, TurnCancelCommand, self.cancel_turn)
+        table.register(ToolApproveCommand.METHOD, ToolApproveCommand, self.approve)
 
     # ---- the methods; each takes (params, connection) like any handler ----
 
@@ -237,16 +262,24 @@ class SessionRegistry:
             )
         recorder = self._recorder(session_id) if command.record else None
         tasks = agent_setup.task_store(self._config, f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}")
-        context = replace(context, tasks=tasks)
+        bash = command.bash or self._config.bash
+        approvals = PendingApprovals(self._config.approval_timeout_s)
+        shell = agent_setup.shell(self._config, bash, session_id)
+        context = replace(
+            context,
+            tasks=tasks,
+            shell=shell,
+            approver=agent_setup.approver(bash, approvals.ask),
+        )
         runner = AgentRunner(
             llm=llm,
             tools=ToolRegistry(agent_setup.session_tools(context), context),
-            system=agent_setup.system_prompt(tasks=tasks is not None),
+            system=agent_setup.system_prompt(tasks=tasks is not None, bash=shell is not None),
             max_steps=command.max_steps or DEFAULT_MAX_STEPS,
             recorder=recorder,
         )
         use = _Use(self._clock)
-        session = _Session(session_id, runner, use, str(context.workspace), llm_name)
+        session = _Session(session_id, runner, use, approvals, str(context.workspace), llm_name)
         if trace is not None:
             # Before _observe, which pushes the overview's events at once: in the trace, an
             # event must come before the pushes it causes.
@@ -264,6 +297,7 @@ class SessionRegistry:
                 "llm": llm_name,
                 "workspace": str(context.workspace),
                 "session_file": session_file,
+                "bash": bash,
             },
         )
         return SessionCreatedResult(
@@ -314,6 +348,25 @@ class SessionRegistry:
 
     async def cancel_turn(self, command: TurnCancelCommand, _: Connection) -> TurnCancelResult:
         return TurnCancelResult(cancelled=self._runner(command.session_id).cancel())
+
+    async def approve(
+        self, command: ToolApproveCommand, connection: Connection
+    ) -> ToolApproveResult:
+        session = self._session(command.session_id)
+        reason = command.reason if command.decision == "deny" else None
+        approval = Approval(command.decision, by=connection.name, reason=reason)
+        accepted = session.approvals.answer(command.call_id, approval)
+        log.info(
+            "tool.approve",
+            extra={
+                "session_id": command.session_id,
+                "call_id": command.call_id,
+                "decision": command.decision,
+                "by": connection.name,
+                "accepted": accepted,
+            },
+        )
+        return ToolApproveResult(accepted=accepted)
 
     async def close(self, command: SessionCloseCommand, _: Connection) -> EmptyResult:
         # Forget it first: from here on, every method on this id is SESSION_NOT_FOUND.
@@ -387,7 +440,7 @@ class SessionRegistry:
 
     def _observe(self, session: _Session, record: Record) -> None:
         if session.observe(record):
-            session.use.touch()  # a turn started or ended
+            session.use.touch()  # a turn started, waits for an approval, or ended
             self._overview.emit(session.session_id, SessionUpdatedEvent(summary=session.summary()))
 
     def _session(self, session_id: str) -> _Session:

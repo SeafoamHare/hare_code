@@ -1,0 +1,141 @@
+"""Asking the person at the terminal to approve a command, while a turn runs.
+
+    prompt = TerminalPrompt(sys.stderr)
+    decision, reason = await prompt.ask()               # y / a / n, then a reason for n
+
+The renderer has already shown what is asked (approval.requested: the command, what it is
+for, any warning); this only reads the answer:
+
+      allow? [y] once  [a] this command for the session  [n] no > n
+      why not? (the model reads this; Enter to skip) > use uv instead
+
+`hare chat --local` uses TerminalApprover, an Approver (agent/approval.py) built on it;
+`hare chat` through hare-core sends the answer with tool.approve instead (cli/remote.py).
+
+The line is read in a thread that checks every POLL_S whether it is still wanted, never
+with input(): a turn cancelled (Ctrl+C), or an answer from another client, must be able
+to stop the question without leaving a thread that takes the next line typed.
+"""
+
+import asyncio
+import contextlib
+import os
+import select
+import sys
+import threading
+from typing import TextIO
+
+from hare_code.agent.approval import Approval, ApprovalRequest, Decision, denied
+
+POLL_S = 0.1
+PROMPT = "  allow? [y] once  [a] this command for the session  [n] no > "
+REASON_PROMPT = "  why not? (the model reads this; Enter to skip) > "
+AGAIN = "  answer y, a or n"
+NO_TERMINAL = (
+    "no one can approve commands: hare chat reads from a pipe, not a terminal. Start it "
+    "with --bash allow to run commands without asking"
+)
+ANSWERS: dict[str, Decision] = {
+    "y": "allow",
+    "yes": "allow",
+    "a": "allow_session",
+    "always": "allow_session",
+    "n": "deny",
+    "no": "deny",
+}
+
+
+class _Stopped(Exception):
+    """The question was withdrawn before a line came."""
+
+
+class TerminalPrompt:
+    def __init__(self, out: TextIO, stdin_fd: int | None = None) -> None:
+        """stdin_fd: where answers come from; None: sys.stdin's, looked up when asking."""
+        self._out = out
+        self._fd = stdin_fd
+        self._open = False  # a prompt is on screen, waiting for its line
+
+    async def ask(self) -> tuple[Decision, str | None]:
+        """The person's decision, and for deny what the model is told (None: nothing).
+
+        End of input counts as no. Cancelling it ends the prompt's line first.
+        """
+        while True:
+            try:
+                answer = (await self.read_line(PROMPT)).strip().lower()
+            except EOFError:
+                return "deny", None
+            decision = ANSWERS.get(answer)
+            if decision is None:
+                self._write(f"{AGAIN}\n")
+                continue
+            if decision != "deny":
+                return decision, None
+            try:
+                words = await self.read_line(REASON_PROMPT)
+            except EOFError:
+                words = ""
+            return "deny", denied(words)
+
+    async def read_line(self, prompt: str) -> str:
+        """One line from the terminal, without its newline. EOFError at end of input."""
+        self._write(prompt)
+        self._open = True
+        stop = threading.Event()
+        fd = sys.stdin.fileno() if self._fd is None else self._fd
+        try:
+            return await asyncio.to_thread(_read_line, fd, stop)
+        except asyncio.CancelledError:
+            self.break_line()
+            raise
+        finally:
+            stop.set()
+            self._open = False
+
+    def break_line(self) -> None:
+        """End the prompt's line if one is waiting, so what is printed next starts afresh."""
+        if self._open:
+            self._open = False
+            self._write("\n")
+
+    def _write(self, text: str) -> None:
+        with contextlib.suppress(OSError):  # the terminal may be gone
+            self._out.write(text)
+            self._out.flush()
+
+
+class TerminalApprover:
+    """The Approver of `hare chat --local` in ask mode.
+
+    Without a terminal nobody can answer, so every command is denied, saying how to allow
+    them instead.
+    """
+
+    def __init__(self, prompt: TerminalPrompt, *, interactive: bool) -> None:
+        self._prompt = prompt
+        self._interactive = interactive
+
+    async def __call__(self, _: ApprovalRequest) -> Approval:
+        if not self._interactive:
+            return Approval("deny", by="terminal", reason=NO_TERMINAL)
+        decision, reason = await self._prompt.ask()
+        return Approval(decision, by="terminal", reason=reason)
+
+
+def _read_line(fd: int, stop: threading.Event) -> str:
+    """Read up to a newline, one byte at a time so nothing after it is taken."""
+    data = bytearray()
+    while not stop.is_set():
+        ready, _, _ = select.select([fd], [], [], POLL_S)
+        if not ready:
+            continue
+        byte = os.read(fd, 1)
+        if not byte:
+            if data:
+                return data.decode(errors="replace")
+            raise EOFError
+        if byte == b"\n":
+            return data.decode(errors="replace")
+        data += byte
+    raise _Stopped

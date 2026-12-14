@@ -30,13 +30,26 @@ the tool calls it asked for:
 Every turn ends with its total, even one that failed or was cancelled (only the calls
 that replied are in it). n/a: the provider did not report that number.
 
+A command that needs approval shows whole, with what it is for and any warning, and then
+how it was answered (by whom: a connection, the terminal, a timeout, the session's mode):
+
+      -> bash command=npm run dev & description=Start the dev server
+      ? bash wants to: Start the dev server
+        $ npm run dev &
+        ! this command may leave processes running after it ends
+      denied (c2): the user denied it: not now
+      error bash  0ms  bash was not run: the user denied it: not now
+
 llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
 uses it for a "thinking" indicator instead.
 """
 
 from typing import TextIO
 
+from hare_code.protocol.common import Decision
 from hare_code.protocol.events import (
+    ApprovalRequestedEvent,
+    ApprovalResolvedEvent,
     Event,
     LLMRepliedEvent,
     TokenUsage,
@@ -77,6 +90,15 @@ class TerminalRenderer:
                     self._line(f"  {describe_usage(usage)}")
             case ToolStartedEvent(call=call):
                 self._line(f"  -> {_describe(call)}")
+            case ApprovalRequestedEvent():
+                self._line(f"  ? {event.tool} wants to: {event.description}")
+                for n, line in enumerate(event.command.splitlines() or [""]):
+                    self._line(f"    {'$' if n == 0 else ' '} {line}")
+                self._note_if_cut(event)
+                for warning in event.warnings:
+                    self._line(f"    ! {warning}")
+            case ApprovalResolvedEvent(decision=decision, by=by, reason=reason):
+                self._line(f"  {describe_approval(decision, by, reason)}")
             case ToolFinishedEvent(name=name, is_error=is_error, preview=preview, duration_ms=ms):
                 if is_error:
                     # The first line of the preview is the first line of the whole result.
@@ -100,7 +122,10 @@ class TerminalRenderer:
             self._line(f"  {describe_usage(usage, label='turn total')}")
         self._line("")
 
-    def _note_if_cut(self, event: TurnStartedEvent | LLMRepliedEvent | TurnFailedEvent) -> None:
+    def _note_if_cut(
+        self,
+        event: TurnStartedEvent | LLMRepliedEvent | TurnFailedEvent | ApprovalRequestedEvent,
+    ) -> None:
         if event.truncated:
             self._line("! shown in part: too long to send whole")
 
@@ -118,6 +143,19 @@ def describe_usage(usage: TokenUsage, label: str = "tokens") -> str:
         f"  cache read {_count(usage.cache_read_tokens)}"
         f"  cache write {_count(usage.cache_write_tokens)}"
     )
+
+
+def describe_approval(decision: Decision, by: str, reason: str | None) -> str:
+    """`approved (c2)`, `approved for this session (terminal)`, `denied (timeout): ...`"""
+    if decision == "deny":
+        return f"denied ({by}): {reason}" if reason else f"denied ({by})"
+    if by == "mode":
+        return "approved (--bash allow)"
+    if by == "session":
+        return "approved (allowed earlier in this session)"
+    if decision == "allow_session":
+        return f"approved for this session ({by})"
+    return f"approved ({by})"
 
 
 def _cut_off_note(*, has_calls: bool) -> str:

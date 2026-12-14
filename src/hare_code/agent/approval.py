@@ -1,0 +1,75 @@
+"""Approval: asking a person before a tool that changes things runs (docs/design/bash.md 4).
+
+ToolRegistry asks; whoever builds the session decides who answers, by putting an Approver
+in the ToolContext. agent/ never knows whether that is a terminal prompt (`hare chat
+--local`) or a client of hare-core answering tool.approve:
+
+    async def approver(request: ApprovalRequest) -> Approval:
+        ...                                   # show request.command, wait for a person
+        return Approval("allow", by="terminal")
+
+    context = ToolContext(workspace, approver=approver)
+
+Decisions:
+
+- allow          run it this once
+- allow_session  run it, and the same command again in this session without asking
+- deny           do not run it; `reason` goes to the model (without one: "the user denied it")
+
+`by` says who decided: "terminal", a connection ("c3"), "timeout", "mode" (the session
+allows everything), "session" (allowed earlier with allow_session), "error". It is
+recorded in approval.resolved, so a session file shows how every command was approved.
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Final, Literal, get_args
+
+type Decision = Literal["allow", "allow_session", "deny"]
+DECISIONS: Final[tuple[str, ...]] = get_args(Decision.__value__)
+
+DENIED = "the user denied it"
+
+
+@dataclass(frozen=True, slots=True)
+class Shown:
+    """What a tool asks approval for, in words a person can judge (Tool.describe).
+
+    command: shown in full, never shortened: it is what the person approves.
+    warnings: things to look out for, such as processes that may outlive the command.
+    """
+
+    command: str
+    description: str
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalRequest:
+    turn: int
+    call_id: str
+    tool: str
+    command: str
+    description: str
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Approval:
+    decision: Decision
+    by: str
+    reason: str | None = None  # for deny: what the model is told
+
+
+type Approver = Callable[[ApprovalRequest], Awaitable[Approval]]
+
+
+async def allow_all(_: ApprovalRequest) -> Approval:
+    """The approver of a session whose mode is `allow`: nobody is asked."""
+    return Approval("allow", by="mode")
+
+
+def denied(words: str | None) -> str:
+    """The reason for a person's deny: their words, when they gave any."""
+    words = (words or "").strip()
+    return f"{DENIED}: {words}" if words else DENIED

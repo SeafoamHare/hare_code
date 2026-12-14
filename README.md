@@ -6,6 +6,8 @@
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
 工具有讀檔的 `read_file`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
 AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
+還有執行指令的 `bash`：每個指令先給使用者看過、核准了才執行（`--bash ask`，預設），
+在 workspace 裡用全新的 shell 跑，逾時、取消、甚至 `hare-core` 被 `kill -9`，都不會留下還在跑的行程，見[設計](docs/design/bash.md)。
 
 ## 快速開始
 
@@ -172,4 +174,5 @@ scripts/
 - [Trace](docs/design/trace.md)：把 IPC、事件、廣播與 LLM 排在同一條時間線上
 - [`hare trace`](docs/design/trace-cli.md)：讀 trace，能過濾、能即時追蹤，而且不會默默漏掉任何一筆
 - [任務清單](docs/design/tasks.md)：AI 自己列任務，一邊做一邊更新；依賴規則與測試
+- [`bash` 工具](docs/design/bash.md)：讓模型執行指令，並由使用者核准
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

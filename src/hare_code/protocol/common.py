@@ -28,8 +28,12 @@ class TokenUsage(_Model):
     reasoning_tokens: NonNegativeInt | None = None
 
 
-type SessionState = Literal["idle", "running"]
+type SessionState = Literal["idle", "running", "waiting"]
 type TurnOutcome = Literal["finished", "failed", "cancelled"]
+# A copy of hare_code.agent.approval.Decision; a unit test fails when they drift apart.
+type Decision = Literal["allow", "allow_session", "deny"]
+# Who may run bash in a session, and who decides (docs/design/bash.md 4.1).
+type BashMode = Literal["ask", "allow", "off"]
 
 
 class SessionSummary(_Model):
@@ -43,7 +47,10 @@ class SessionSummary(_Model):
     session_id: SessionId
     workspace: str = Field(description="As in session.create's result")
     llm_name: str = Field(description="As in session.create's result")
-    state: SessionState = Field(description="running: a turn is in progress")
+    state: SessionState = Field(
+        description="running: a turn is in progress; waiting: it is, and waits for someone "
+        "to approve a command (tool.approve)"
+    )
     turns: NonNegativeInt = Field(description="Turns started so far, the running one included")
     last_outcome: TurnOutcome | None = Field(
         description="How the latest ended turn ended; null until one has"
@@ -54,9 +61,10 @@ class SessionSummary(_Model):
 
     @model_validator(mode="after")
     def _state_is_possible(self) -> Self:
-        if self.state == "running" and self.turns == 0:
+        in_turn = self.state != "idle"
+        if in_turn and self.turns == 0:
             raise ValueError("a running session has started a turn")
-        ended = self.turns - (1 if self.state == "running" else 0)
+        ended = self.turns - (1 if in_turn else 0)
         if (self.last_outcome is None) != (ended == 0):
             raise ValueError("last_outcome is null exactly when no turn has ended")
         return self

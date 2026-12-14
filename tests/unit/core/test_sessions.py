@@ -51,6 +51,8 @@ from hare_code.protocol.trace import EventRecord, TraceEntry
 class FakeConnection:
     """Collects what a subscription sends, and the subscriptions it holds."""
 
+    name = "c1"
+
     def __init__(self) -> None:
         self.records: list[Record] = []
         self.overview: list[EventParams] = []
@@ -602,6 +604,7 @@ def test_it_registers_every_session_turn_and_overview_method(registry: SessionRe
         "session.close",
         "turn.start",
         "turn.cancel",
+        "tool.approve",
     }
     assert PLANNED_METHODS == {}
 
@@ -838,7 +841,7 @@ async def test_each_session_gets_its_own_task_list(tmp_path: Path, workspace: Pa
         assistant(ToolUseBlock(id="t1", name="task_create", input={"subject": "Plan"})),
         assistant("done"),
     )
-    config = Config(session_dir=None, log_dir=None, task_dir=tmp_path / "tasks")
+    config = Config(session_dir=None, log_dir=None, task_dir=tmp_path / "tasks", bash="off")
     registry = SessionRegistry(config, make_llm=make_llm)
     try:
         session_id = await run_one_turn(registry, workspace)
@@ -862,7 +865,7 @@ async def test_each_session_gets_its_own_task_list(tmp_path: Path, workspace: Pa
 async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
     llm, make_llm = scripted(assistant("done"))
     registry = SessionRegistry(
-        Config(session_dir=None, log_dir=None, task_dir=None), make_llm=make_llm
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off"), make_llm=make_llm
     )
     try:
         await run_one_turn(registry, workspace)

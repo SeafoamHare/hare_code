@@ -20,6 +20,9 @@ from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["text", "json"]
+# Whether a session may run bash, and who decides each command (docs/design/bash.md 4.1).
+BashMode = Literal["ask", "allow", "off"]
+BASH_MODES: tuple[str, ...] = get_args(BashMode)
 LOG_LEVELS: tuple[str, ...] = get_args(LogLevel)
 LOG_FORMATS: tuple[str, ...] = get_args(LogFormat)
 
@@ -36,6 +39,9 @@ ENV_VARS = {
     "session_idle_hours": "HARE_SESSION_IDLE_HOURS",
     "trace_dir": "HARE_TRACE_DIR",
     "task_dir": "HARE_TASK_DIR",
+    "bash": "HARE_BASH",
+    "bash_env": "HARE_BASH_ENV",
+    "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
     # The provider's own variable name, so a key already exported for other tools works.
     "nim_api_key": "NVIDIA_API_KEY",
     "nim_model": "HARE_NIM_MODEL",
@@ -76,6 +82,13 @@ class Config(BaseModel):
     # Each session's task list (docs/design/tasks.md): a directory per session in here. None
     # (set to empty): no task list, and no task tools.
     task_dir: Path | None = Path("~/.hare/tasks").expanduser()
+    # bash (docs/design/bash.md): ask before every command, allow all, or no bash at all.
+    bash: BashMode = "ask"
+    # Variable names a command gets from hare's environment, on top of the allowlist
+    # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
+    bash_env: tuple[str, ...] = ()
+    # hare-core denies a command nobody approved within this many seconds.
+    approval_timeout_s: float = Field(default=600, gt=0, allow_inf_nan=False)
 
     # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
     nim_api_key: SecretStr | None = None
@@ -86,6 +99,26 @@ class Config(BaseModel):
     @classmethod
     def _upper(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+    @field_validator("bash", mode="before")
+    @classmethod
+    def _lower_mode(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("bash_env", mode="before")
+    @classmethod
+    def _names(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(name.strip() for name in value.split(",") if name.strip())
+        return value
+
+    @field_validator("bash_env")
+    @classmethod
+    def _exact_names(cls, names: tuple[str, ...]) -> tuple[str, ...]:
+        for name in names:
+            if not name.replace("_", "").isalnum() or name[0].isdigit():
+                raise ValueError(f"{name!r} is not a variable name (no wildcards)")
+        return names
 
     @field_validator("log_format", mode="before")
     @classmethod

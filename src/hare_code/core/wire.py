@@ -28,6 +28,8 @@ from pydantic import JsonValue
 
 from hare_code.agent.events import (
     AgentEvent,
+    ApprovalRequested,
+    ApprovalResolved,
     LLMReplied,
     LLMRequested,
     Record,
@@ -74,6 +76,23 @@ def wire_event(event: AgentEvent) -> Event:
             )
         case ToolStarted():
             return wire.ToolStartedEvent(turn=event.turn, call=_call(event.call))
+        case ApprovalRequested():
+            return wire.ApprovalRequestedEvent(
+                turn=event.turn,
+                call_id=event.call_id,
+                tool=event.tool,
+                command=event.command,
+                description=event.description,
+                warnings=event.warnings,
+            )
+        case ApprovalResolved():
+            return wire.ApprovalResolvedEvent(
+                turn=event.turn,
+                call_id=event.call_id,
+                decision=event.decision,
+                by=event.by,
+                reason=event.reason,
+            )
         case ToolFinished():
             content = event.result.content
             preview = content[:PREVIEW_MAX_CHARS]
@@ -157,6 +176,8 @@ def _cut(params: EventParams, limit: int, *, drop_inputs: bool = False) -> Event
             update = {"call": cut_call(call)}
         case wire.TurnFailedEvent(error=error):
             update = {"error": error[:limit]}
+        case wire.ApprovalRequestedEvent(command=command, description=description):
+            update = {"command": command[:limit], "description": description[:limit]}
         case _:
             return params
     cut = event.model_copy(update={**update, "truncated": True})

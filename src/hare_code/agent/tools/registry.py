@@ -5,6 +5,7 @@ sees what went wrong and can try again:
 
 1. look the tool up by name            unknown tool: grep. Available: read_file
 2. validate the input                  invalid input for read_file: offset: Input should be ...
+   ask for approval, if the tool needs it (below)
 3. run it under the tool's timeout     read_file timed out after 30s
 4. ToolError                           its message, verbatim
 5. any other exception                 internal error in read_file: TypeError. NO_RETRY_HINT
@@ -12,18 +13,33 @@ sees what went wrong and can try again:
 6. cap the output at max_result_chars  ...[output truncated: 1234 more characters not shown]
 
 Step 6 is a last line of defence; tools should page their own output (read_file does).
-CancelledError is not caught: cancelling a turn still cancels the tool.
+CancelledError is not caught: cancelling a turn still cancels the tool, or the wait for
+its approval.
+
+A tool with needs_approval runs only once the context's approver allows it
+(agent/approval.py), and the asking shows up in `events` as approval.requested and
+approval.resolved, between the call's tool.started and tool.finished:
+
+    no approver          bash needs approval, and no one can approve it in this session
+    deny                 bash was not run: the user denied it: use uv instead
+    allow_session        runs; the same command of the same tool is then allowed for the
+                         rest of the session (by="session"), without asking again
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+from hare_code.agent.approval import DENIED, Approval, ApprovalRequest, Shown
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
-from hare_code.agent.tools.base import Tool, ToolContext, ToolError, ToolSpec
+from hare_code.agent.tools.base import CURRENT_CALL_ID, Tool, ToolContext, ToolError, ToolSpec
+
+if TYPE_CHECKING:
+    from hare_code.agent.events import EventSink
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +60,8 @@ class ToolRegistry:
         self._tools: dict[str, Tool[Any]] = {}
         self._context = context
         self._max_result_chars = max_result_chars
+        # (tool name, command) allowed for the rest of the session: allow_session
+        self._allowed: set[tuple[str, str]] = set()
         for tool in tools:
             self.register(tool)
 
@@ -60,7 +78,11 @@ class ToolRegistry:
         """In registration order, so the LLM sees the same tool list on every call."""
         return tuple(tool.spec() for tool in self._tools.values())
 
-    async def run(self, call: ToolUseBlock) -> ToolResultBlock:
+    async def run(
+        self, call: ToolUseBlock, *, events: "EventSink | None" = None, turn: int = 1
+    ) -> ToolResultBlock:
+        """events and turn: where approval.requested and approval.resolved go, and the
+        turn they belong to. The loop passes its own; None: nobody watches."""
         tool = self._tools.get(call.name)
         if tool is None:
             available = ", ".join(self._tools) or "none"
@@ -71,7 +93,17 @@ class ToolRegistry:
         except ValidationError as exc:
             return _error(call, f"invalid input for {tool.name}: {_describe(exc)}")
 
+        if tool.needs_approval:
+            # Imported here: events imports llm, which imports this package.
+            from hare_code.agent import events as agent_events
+
+            sink = agent_events.NULL_SINK if events is None else events
+            refused = await self._approve(tool, args, call, sink, turn)
+            if refused is not None:
+                return refused
+
         deadline = asyncio.timeout(tool.timeout_s)
+        token = CURRENT_CALL_ID.set(call.id)
         try:
             async with deadline:
                 output = await tool.func(args, self._context)
@@ -83,7 +115,70 @@ class ToolRegistry:
             return _crashed(call, tool, exc)  # the tool raised TimeoutError itself
         except Exception as exc:
             return _crashed(call, tool, exc)
+        finally:
+            CURRENT_CALL_ID.reset(token)
         return ToolResultBlock(tool_use_id=call.id, content=self._cap(output))
+
+    async def _approve(
+        self, tool: Tool[Any], args: BaseModel, call: ToolUseBlock, events: "EventSink", turn: int
+    ) -> ToolResultBlock | None:
+        """Ask for approval; None when the tool may run, else the result to answer with."""
+        from hare_code.agent import events as agent_events  # see run
+
+        shown = tool.describe(args) if tool.describe is not None else _as_json(call)
+        key = (tool.name, shown.command)
+        approver = self._context.approver
+        if key not in self._allowed and approver is None:
+            return _error(
+                call, f"{tool.name} needs approval, and no one can approve it in this session"
+            )
+        events.emit(
+            agent_events.ApprovalRequested(
+                turn=turn,
+                call_id=call.id,
+                tool=tool.name,
+                command=shown.command,
+                description=shown.description,
+                warnings=shown.warnings,
+            )
+        )
+        if key in self._allowed:
+            approval = Approval("allow", by="session")
+        else:
+            assert approver is not None
+            request = ApprovalRequest(
+                turn, call.id, tool.name, shown.command, shown.description, shown.warnings
+            )
+            try:
+                approval = await approver(request)
+            except Exception as exc:  # a bug in the approver: never run unapproved
+                log.error("approver failed", extra={"tool": tool.name, "id": call.id}, exc_info=exc)
+                approval = Approval(
+                    "deny", by="error", reason=f"asking for approval failed: {type(exc).__name__}"
+                )
+        events.emit(
+            agent_events.ApprovalResolved(
+                turn=turn,
+                call_id=call.id,
+                decision=approval.decision,
+                by=approval.by,
+                reason=approval.reason,
+            )
+        )
+        log.info(
+            "tool approval",
+            extra={
+                "tool": tool.name,
+                "id": call.id,
+                "decision": approval.decision,
+                "by": approval.by,
+            },
+        )
+        if approval.decision == "deny":
+            return _error(call, f"{tool.name} was not run: {approval.reason or DENIED}")
+        if approval.decision == "allow_session":
+            self._allowed.add(key)
+        return None
 
     def _cap(self, output: str) -> str:
         limit = self._max_result_chars
@@ -102,6 +197,11 @@ def _crashed(call: ToolUseBlock, tool: Tool[Any], exc: Exception) -> ToolResultB
     # The hint keeps the model from repeating the same call until the step limit.
     log.error("tool crashed", extra={"tool": tool.name, "id": call.id}, exc_info=exc)
     return _error(call, f"internal error in {tool.name}: {type(exc).__name__}. {NO_RETRY_HINT}")
+
+
+def _as_json(call: ToolUseBlock) -> Shown:
+    """What a tool without describe() shows the person: its input, as sent."""
+    return Shown(json.dumps(call.input, ensure_ascii=False, sort_keys=True), "")
 
 
 def _describe(exc: ValidationError) -> str:
