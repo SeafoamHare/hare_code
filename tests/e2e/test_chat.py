@@ -5,12 +5,15 @@ What a user types and sees.
 Only stdout, stderr, exit codes and the session file's existence are checked.
 """
 
+import json
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
 type RunHare = Callable[..., subprocess.CompletedProcess[str]]
+type StartAgent = Callable[..., subprocess.Popen[str]]
 
 QUESTIONS = "hello\nHow long is README.md and nope.md?\n"
 ANSWERS = (
@@ -84,3 +87,71 @@ def test_replay_with_nothing_recorded(run_hare: RunHare) -> None:
 
     assert result.returncode == 1
     assert "no session to replay" in result.stderr
+
+
+def test_two_chats_at_once_each_see_and_record_only_their_own_session(
+    start_agent: StartAgent, free_port: Callable[[], int], hare_env: dict[str, str], tmp_path: Path
+) -> None:
+    """Two `hare chat` through one hare-core, their turns running at the same time.
+
+    The commands wait on files, not on time: A's command runs until the test sees B
+    exit, and B's command runs only once A's has started. So B's turn runs while A's does,
+    and B must end while A is still running.
+    """
+    port = free_port()
+    start_agent(port=port, env={"HARE_BASH": "allow"})
+    inputs = {
+        "A": "$ touch a-started; until [ -e b-exited ]; do sleep 0.05; done; echo from-A\n"
+        "hello from A\n",
+        "B": "$ until [ -e a-started ]; do sleep 0.05; done; echo from-B\nhello from B\n",
+    }
+    chats = {}
+    for name, text in inputs.items():
+        typed = tmp_path / f"{name}.in"  # piped, like `hare chat < questions.txt`
+        typed.write_text(text)
+        with typed.open() as stdin:
+            chats[name] = subprocess.Popen(
+                [sys.executable, "-m", "hare_code.cli", "chat", "--port", str(port)],
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=tmp_path,
+                env=hare_env,
+            )
+    try:
+        b_out, b_err = chats["B"].communicate(timeout=10)
+        assert chats["A"].poll() is None  # B ended on its own, with A's turn still running
+        (tmp_path / "b-exited").touch()
+        a_out, a_err = chats["A"].communicate(timeout=10)
+    finally:
+        (tmp_path / "b-exited").touch()
+        for chat in chats.values():
+            if chat.poll() is None:
+                chat.kill()
+                chat.communicate()
+
+    outputs = {"A": (a_out, a_err), "B": (b_out, b_err)}
+    files: dict[str, Path] = {}
+    for name, (out, err) in outputs.items():
+        other = "B" if name == "A" else "A"
+        assert chats[name].returncode == 0, err
+        assert f"from-{name}" in out
+        assert f"from-{other}" not in out
+        assert f"from {other}" not in out
+        match = re.fullmatch(r"hare: hare-core is recording to (\S+)\n", err)
+        assert match, err
+        files[name] = Path(match[1])
+    assert files["A"] != files["B"]
+    assert sorted(files.values()) == sorted((tmp_path / "core-sessions").glob("*.jsonl"))
+
+    for name, path in files.items():
+        other = "B" if name == "A" else "A"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        assert [r["seq"] for r in records] == list(range(1, len(records) + 1))
+        turns = [r["event"]["text"] for r in records if r["event"]["type"] == "turn.started"]
+        assert turns == inputs[name].splitlines()
+        ends = [r["event"]["type"] for r in records if r["event"]["type"].startswith("turn.")]
+        assert ends == ["turn.started", "turn.finished"] * 2
+        assert f"from-{other}" not in path.read_text()
+        assert f"from {other}" not in path.read_text()
