@@ -38,7 +38,7 @@ type StartAgent = Callable[..., subprocess.Popen[str]]
 
 APPS = ("chat", "tui")
 READY = {"chat": "> ", "tui": "No session yet"}  # on screen once it takes input
-CTRL_N = "\x0e"
+NEW_SESSION = "/new\r"
 
 # What nohup does about signals, without its nohup.out.
 IGNORE_HUP = (
@@ -289,7 +289,7 @@ def test_another_clients_session_stays(
     terminal = open_terminal(app, agent_process)
     if app == "tui":  # hare chat starts a session of its own by itself
         terminal.wait_for(theirs)
-        terminal.type(CTRL_N)
+        terminal.type(NEW_SESSION)
     until(lambda: len(sessions(agent_process)) == 2, "second session")
 
     terminal.process.terminate()
@@ -350,7 +350,7 @@ def test_a_session_being_created_is_closed_too(open_terminal: OpenTerminal, app:
         terminal = open_terminal(app, listener.getsockname()[1])
         if app == "tui":  # hare chat starts its session by itself
             terminal.wait_for(READY[app])
-            terminal.type(CTRL_N)
+            terminal.type(NEW_SESSION)
         assert created.wait(timeout=10)
 
         terminal.process.terminate()

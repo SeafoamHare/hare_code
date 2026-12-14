@@ -341,3 +341,19 @@ def test_allowed_by_mode_names_the_flag_of_its_tool() -> None:
     )
     resolved = ApprovalResolved(turn=1, call_id="w1", decision="allow", by="mode")
     assert render(asked, resolved).endswith("  approved (--write allow)\n")
+
+
+def test_a_remembered_request_prints_nothing_but_names_the_tool_later() -> None:
+    """A TUI returning to a session takes in again what it showed before (tui-scrollback.md 4)."""
+    asked = ApprovalRequested(
+        turn=1, call_id="w1", tool="write_file", command="write a", description="d"
+    )
+    resolved = ApprovalResolved(turn=1, call_id="w1", decision="allow", by="mode")
+    out = io.StringIO()
+    renderer = TerminalRenderer(out)
+
+    renderer.remember(wire_event(asked))
+    assert out.getvalue() == ""
+
+    renderer(wire_event(resolved))
+    assert out.getvalue() == "  approved (--write allow)\n"

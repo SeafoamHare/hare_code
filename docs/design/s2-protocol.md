@@ -592,7 +592,7 @@ await runner.aclose()
    - `--record FILE` 只能和 `--local` 一起用：協定只有 `record: bool`，檔案位置由 hare-core 決定。
    - `--workspace` 先轉成絕對路徑再送出。
 6. **全域概覽**：daemon 範圍的 bus、`core.subscribe`、`session.updated`。**已完成。** 所有 S2 方法都已提供，`PLANNED_METHODS` 是空的。
-7. **TUI**：**已完成。** `hare tui`（`tui/app.py`，用 Textual）。
+7. **TUI**：**已完成。** `hare tui`（`tui/app.py`，用 Textual）。後來改成滾屏風格、改用 prompt_toolkit，見 [tui-scrollback](tui-scrollback.md)。
    - 一條連線同時訂閱概覽和一個 session，就是圖 D 的流程：表格跟著 `session.*` 事件更新，選中的 session 用 `since_seq=0` 重播再接即時事件。換 session 時先退訂舊的；換的動作用一把鎖排隊，快速切換不會留下沒人看的訂閱。
    - 選 Textual 是因為它跑在 asyncio 上：`RpcClient` 的讀取 task 和畫面在同一個 event loop，事件處理函式可以直接更新元件；它也有 `run_test()`，整合測試可以對真的 hare-core 操作畫面。
    - 過程用和 `hare chat` 同一個 `TerminalRenderer` 寫進 `Log` 元件，三個地方（chat、replay、TUI）的輸出格式一致。

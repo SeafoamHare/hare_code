@@ -146,6 +146,19 @@ class TerminalRenderer:
             case _:
                 pass  # llm.requested, and hare-core's overview events
 
+    def remember(self, event: Event) -> None:
+        """Take in an event without printing it: one already shown, replayed again.
+
+        What a later event needs from it is kept: the tool an approval.requested is for.
+        """
+        match event:
+            case ApprovalRequestedEvent(call_id=call_id, tool=tool):
+                self._asking[call_id] = tool
+            case ApprovalResolvedEvent(call_id=call_id):
+                self._asking.pop(call_id, None)
+            case _:
+                pass
+
     def _output(self, event: ToolFinishedEvent) -> None:
         """The status line (bash's first line), then the output under it."""
         status, *body = event.preview.splitlines() or [""]
