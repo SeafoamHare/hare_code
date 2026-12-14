@@ -14,6 +14,7 @@
 | `HARE_SESSION_DIR` | `~/.hare/sessions` | 每次對話記錄成一個 JSONL 檔放這裡，給 `hare replay` 用；設成空字串就不記錄。透過 `hare-core` 對話時由 `hare-core` 寫，看的是 `hare-core` 的設定；`hare chat --local` 才看 `hare` 這邊的 |
 | `HARE_SESSION_IDLE_HOURS` | `24` | `hare-core` 自動關閉連續這麼多小時沒人用的 session（[規則](#沒人用的-session)）；可以有小數，0 表示不自動關閉 |
 | `HARE_TRACE_DIR` | （空：關閉） | `hare-core` 的 trace：每次啟動在這裡開一個 `<時間>-<pid>/` 目錄，把連線、請求與回應、事件、推送和 LLM 的 HTTP 請求寫在同一條時間線上，見下面的 [trace](#trace)。內容包含對話和 LLM 的完整 body，只在查問題時打開 |
+| `HARE_TASK_DIR` | `~/.hare/tasks` | 每個 session 的任務清單：一個 session 一個 `<時間>-<session_id>/` 目錄（`--local` 是 `<時間>-<pid>/`），一個任務一個 JSON 檔，見下面的[任務清單](#任務清單)。設成空字串就關閉：模型看不到任務工具。和 `HARE_SESSION_DIR` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
@@ -276,6 +277,57 @@ hare trace -f -s s-1a2b3c4d -l push --raw | jq -c '[.record.conn, .record.seq, .
 寫入 trace 失敗時（例如磁碟滿了），`hare-core.log` 記一筆 `cannot write the trace; skipping records until it works again`，
 恢復後再記一筆 `the trace lost n=a-b`。agent 照常運作，`hare trace` 會報出缺的那幾號。
 
+### 任務清單
+
+模型遇到多步驟的工作時，會用 `task_create` 列出任務，並用 `task_update` 標出進度。
+任務檔放在 `HARE_TASK_DIR` 底下，每個 session 一個目錄，目錄在第一個任務建立時才出現：
+
+```bash
+ls -t ~/.hare/tasks | head -3                         # 最近的 session
+jq -c '[.id, .status, .subject, .blocked_by]' ~/.hare/tasks/20261214-100000-s-1a2b3c4d/*.json
+```
+
+```text
+["1","completed","Read README",[]]
+["2","in_progress","Summarise it",["1"]]
+```
+
+依賴規則（[設計](design/tasks.md#3-依賴規則)）：
+
+- `blocked_by` 只能列出存在的任務，不能列自己，也不能形成環。
+- 任務要等 `blocked_by` 全部 `completed`，才能改成 `in_progress` 或 `completed`。
+- 有依賴者已經開始時，不能把它依賴的任務改回未完成。
+
+違反規則的修改不會寫入任何檔案，模型會收到一行一條的錯誤，例如
+`#2 cannot be started: it is blocked by #1 (pending)`，然後自己修正。在 `hare chat` 裡看起來是：
+
+```text
+  -> task_update id=2 status=in_progress
+  error task_update  1ms  #2 cannot be started: it is blocked by #1 (pending)
+```
+
+因為 blocker 還沒完成而被擋下時，錯誤後面還會附上可以先做的事：
+
+```text
+#3 cannot be started: it is blocked by #1 (pending), #2 (in_progress)
+Ready to start: #1 Read README
+In progress: #2 Read RUNBOOK
+```
+
+模型可以用 `remove_blocked_by` 拿掉 blocker，因為計畫本來就可能改變。但每拿掉一個，回覆就會多一行
+`Removed blocker #1 (pending) from #3`，`hare-core.log` 也會記一筆 `task blocker removed`，
+所以事後查得到它是不是用這種方式跳過了順序：
+
+```bash
+grep 'task blocker removed' ~/.hare/logs/hare-core.log
+```
+
+同一個 turn 裡，同一個工具回傳完全相同的錯誤時：第 2 次錯誤後面會加上提示，告訴模型重試沒有用；
+第 3 次就結束這個 turn，不會一直重試到步數上限。這套機制適用於所有工具，不只任務工具，見[故障排查](#turn-failed-repeatedtoolfailureerror-)。
+
+任務檔可以手動修改，下一次工具呼叫就會看到改動。不過讀不懂的檔案、檔名和內容的 `id` 不符、多出來的檔案，
+或者改完之後違反規則（例如形成環），都會讓任務工具報錯，而不是被默默略過，見[故障排查](#模型收到-cannot-read--或-the-task-files--break-the-rules)。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -396,6 +448,26 @@ agent 沒有回應就斷線了。
 
 - 用別的工具（例如 `nc`）送出超過 1 MiB（`MAX_LINE_BYTES`）的一行：agent 已經無法判斷訊息在哪裡結束，只能斷線。`hare` 自己送出前會先檢查。
 - agent 當掉或被結束了：看它的 stderr。
+
+### `turn failed: RepeatedToolFailureError: ...`
+
+例如 `task_update failed 3 times in this turn with the same error: #2 cannot be started: it is blocked by #1 (pending)`。
+模型在同一個 turn 裡，第 3 次碰到同一個工具回傳一模一樣的錯誤，所以 turn 提早結束，不必等到 20 步的上限。
+冒號後面就是那個錯誤，它會說明卡在哪裡。
+
+對話可以直接繼續：下一則訊息會接在同一份 history 後面，計數也會重新開始。
+可以在下一則訊息告訴模型怎麼解決，例如「先完成 #1」。如果是任務清單本身的問題，見下一節。
+
+### 模型收到 `cannot read ...` 或 `the task files ... break the rules`
+
+任務目錄裡的檔案被改壞了，通常是手動編輯造成的。錯誤訊息會寫出是哪個檔案、哪一條規則。修正方式：
+
+- `cannot read <檔>: ...`：修好那個 JSON，或刪掉那個檔。
+- `<檔> holds task #1, not #5`：檔名必須和內容的 `id` 相同。
+- `unexpected file in the task list: <檔>`：任務目錄只能放 `<id>.json`，把其他檔案移走（以 `.` 開頭的檔案會被略過）。
+- `break the rules: ...`：照訊息修正 `blocked_by` 或 `status`。
+
+不想修的話，把整個 session 目錄移走，模型會從空的清單重新開始。
 
 ## `make verify` 失敗
 

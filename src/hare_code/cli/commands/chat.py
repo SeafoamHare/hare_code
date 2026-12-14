@@ -50,8 +50,8 @@ from hare_code.agent.events import Record
 from hare_code.agent.llm import LLM
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner
-from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
-from hare_code.agent_setup import SYSTEM_PROMPT, make_llm
+from hare_code.agent.tools import ToolContext, ToolRegistry
+from hare_code.agent_setup import make_llm, session_tools, system_prompt, task_store
 from hare_code.cli.remote import RemoteSession
 from hare_code.cli.render import TerminalRenderer
 from hare_code.cli.signals import Ended, EndSignals
@@ -218,7 +218,9 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         )
         return 2
     try:
-        context = ToolContext(args.workspace or Path.cwd())
+        # Named like the session file: <time>-<pid>, so two chats never share a task list.
+        tasks = task_store(config, f"{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}")
+        context = ToolContext(args.workspace or Path.cwd(), tasks=tasks)
     except ValueError as exc:
         print(f"hare: --workspace: {exc}", file=sys.stderr)
         return 2
@@ -238,8 +240,8 @@ def _local(args: argparse.Namespace, config: Config) -> int:
     interactive = sys.stdin.isatty()
     runner = AgentRunner(
         llm=llm,
-        tools=ToolRegistry(default_tools(), context),
-        system=SYSTEM_PROMPT,
+        tools=ToolRegistry(session_tools(context), context),
+        system=system_prompt(tasks=tasks is not None),
         max_steps=args.max_steps,
         recorder=recorder,
     )

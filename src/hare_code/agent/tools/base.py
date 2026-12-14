@@ -21,6 +21,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from hare_code.agent.tasks import TaskStore
+
 # The tool-name rule of the Anthropic API.
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 
@@ -49,9 +51,13 @@ class ToolContext:
 
     `workspace` is resolved on construction; every path a tool touches goes through
     `resolve`, which keeps it inside.
+
+    `tasks` is the session's task list (agent/tasks), or None when the session has none;
+    the task tools are only offered when it is set.
     """
 
     workspace: Path
+    tasks: TaskStore | None = None
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()

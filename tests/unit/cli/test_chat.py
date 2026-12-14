@@ -6,6 +6,7 @@ Chatting through hare-core is in tests/integration/test_chat_remote.py.
 import asyncio
 import builtins
 import io
+import os
 import re
 import signal
 from collections.abc import Sequence
@@ -14,8 +15,8 @@ from pathlib import Path
 import pytest
 
 from hare_code.agent.echo_llm import EchoLLM
-from hare_code.agent.llm import LLMReply
-from hare_code.agent.messages import Message
+from hare_code.agent.llm import LLMReply, ScriptedLLM
+from hare_code.agent.messages import Message, ToolUseBlock, assistant
 from hare_code.agent.tools import ToolSpec
 from hare_code.cli.commands import chat
 from hare_code.cli.main import main
@@ -174,3 +175,23 @@ def test_ctrl_c_during_a_turn_only_stops_that_turn(
     assert capsys.readouterr().out == (
         "> first\n! cancelled\n\n> second\n(fake LLM) You said: firstsecond\n\n"
     )
+
+
+def test_local_chat_keeps_a_task_list(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = ScriptedLLM(
+        [
+            assistant(ToolUseBlock(id="t1", name="task_create", input={"subject": "Plan"})),
+            assistant("done"),
+        ]
+    )
+    monkeypatch.setenv("HARE_TASK_DIR", str(home / "tasks"))
+    monkeypatch.setattr(chat, "_make_llm", lambda *_: (llm, "scripted LLM"))
+    pipe(monkeypatch, "plan it\n")
+
+    assert main(["chat", "--local", "--no-record"]) == 0
+    (task_file,) = (home / "tasks").glob("*/1.json")
+    assert re.fullmatch(rf"\d{{8}}-\d{{6}}-{os.getpid()}", task_file.parent.name)
+    assert "task_create" in [t.name for t in llm.calls[0].tools]
+    assert "-> task_create subject=Plan" in capsys.readouterr().out

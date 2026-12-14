@@ -2,8 +2,10 @@
 
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
-目前在 **S2**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
-可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型；工具目前只有讀檔的 `read_file`。
+目前在 **S3**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
+工具有讀檔的 `read_file`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
+AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
 
 ## 快速開始
 
@@ -149,11 +151,12 @@ src/hare_code/
     events.py     agent 主動推送的事件
     transport.py  預設位址
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
+    tasks/        任務清單：模型、依賴規則、一個任務一個 JSON 檔的 TaskStore
   core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
   tui/          hare tui：Textual 寫的終端機介面
   rpc_client.py 所有 client 共用的連線與呼叫
-  agent_setup.py 建 LLM 和 system prompt（--local 和 hare-core 共用）
+  agent_setup.py 建 LLM、任務清單、工具和 system prompt（--local 和 hare-core 共用）
   config.py     環境變數與 .env
   logs.py       log 格式（text／json）與輸出（stderr＋滾動檔案）
 scripts/
@@ -168,4 +171,5 @@ scripts/
 - [S2 協定規劃](docs/design/s2-protocol.md)：新增的 Command 與推送事件
 - [Trace](docs/design/trace.md)：把 IPC、事件、廣播與 LLM 排在同一條時間線上
 - [`hare trace`](docs/design/trace-cli.md)：讀 trace，能過濾、能即時追蹤，而且不會默默漏掉任何一筆
+- [任務清單](docs/design/tasks.md)：AI 自己列任務，一邊做一邊更新；依賴規則與測試
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

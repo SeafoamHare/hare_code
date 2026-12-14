@@ -15,6 +15,11 @@ history is left valid to send, so the next turn can go on from it:
 - A reply that reuses a tool_use id is refused before it joins the history (turn.failed):
   one bad reply must not make every later call fail validation.
 
+The same tool failure (same tool, same error) twice in one turn gets REPEATED_HINT added
+to it; a third time, every call of that reply is still answered and the turn then fails
+with RepeatedToolFailureError, instead of spending the rest of max_steps on retries that
+cannot work. Counts start afresh each turn (docs/design/tasks.md 4.4).
+
 A reply cut off by max_tokens still joins the history. If it has tool calls, none of them
 runs, since their input may be incomplete; each is answered with CUT_OFF and the loop goes
 on, so the model can retry with smaller calls. If it has none, the turn ends with the
@@ -31,6 +36,7 @@ A turn emits, in order:
 
 import asyncio
 import time
+from collections import Counter
 
 from hare_code.agent.events import (
     NULL_SINK,
@@ -66,8 +72,28 @@ CUT_OFF = (
 )
 
 
+# The same failure this many times in one turn: a hint, then the end of the turn.
+REPEAT_HINT_AT = 2
+REPEAT_LIMIT = 3
+REPEATED_HINT = (
+    "[This call failed the same way earlier in this turn; repeating it will not change the "
+    "result. Do something else first, or explain the problem in your answer. One more "
+    "identical failure ends the turn.]"
+)
+REPEATED_STOP = (
+    f"[This failed {REPEAT_LIMIT} times in this turn with the same error, so the turn was stopped.]"
+)
+
+# (tool name, error content) -> how often it came back this turn
+type Failures = Counter[tuple[str, str]]
+
+
 class MaxStepsExceededError(RuntimeError):
     """The LLM kept asking for tools; the turn stopped after max_steps calls."""
+
+
+class RepeatedToolFailureError(RuntimeError):
+    """A tool failed REPEAT_LIMIT times in one turn with the same error."""
 
 
 async def run_turn(
@@ -87,6 +113,7 @@ async def run_turn(
     turn = _turn_number(history)
     events.emit(TurnStarted(turn=turn, text=user_text))
     usages: list[Usage | None] = []  # one per reply, summed on every way out of the turn
+    failures: Failures = Counter()
     try:
         for step in range(1, max_steps + 1):
             events.emit(LLMRequested(turn=turn, step=step))
@@ -111,7 +138,9 @@ async def run_turn(
             if reply.stop_reason == "max_tokens":
                 history.append(user(*(_cut_off(call) for call in calls)))
                 continue
-            await _answer(history, calls, tools, events, turn)
+            stop = await _answer(history, calls, tools, events, turn, failures)
+            if stop is not None:
+                raise RepeatedToolFailureError(stop)
         raise MaxStepsExceededError(f"no final answer after {max_steps} LLM calls")
     except asyncio.CancelledError:
         events.emit(TurnCancelled(turn=turn, usage=total_usage(usages)))
@@ -160,15 +189,24 @@ async def _answer(
     tools: ToolRegistry,
     events: EventSink,
     turn: int,
-) -> None:
-    """Run the calls in order and append one user message with every result."""
+    failures: Failures,
+) -> str | None:
+    """Run the calls in order and append one user message with every result.
+
+    Returns why the turn must stop, when a failure came back REPEAT_LIMIT times; the
+    calls after it still run, so every call of the reply has its own result.
+    """
     results: list[ToolResultBlock] = []
     started = 0.0
+    stop: str | None = None
     try:
         for call in calls:
             events.emit(ToolStarted(turn=turn, call=call))
             started = time.monotonic()
-            result = await tools.run(call)
+            result, count = _count_failure(failures, call, await tools.run(call))
+            if count == REPEAT_LIMIT and stop is None:
+                error = result.content.partition("\n")[0]
+                stop = f"{call.name} failed {count} times in this turn with the same error: {error}"
             results.append(result)
             events.emit(_finished(turn, call, result, started))
     finally:
@@ -185,6 +223,29 @@ async def _answer(
         if unanswered:
             interrupted = results[len(calls) - len(unanswered)]
             events.emit(_finished(turn, unanswered[0], interrupted, started))
+    return stop
+
+
+def _count_failure(
+    failures: Failures, call: ToolUseBlock, result: ToolResultBlock
+) -> tuple[ToolResultBlock, int]:
+    """Count a failed result, and add the hint or the stop notice once it repeats.
+
+    Keyed by the error, not the input: 2 and "#2" are one call, while read_file of another
+    missing file fails differently. The same error means nothing it depends on changed.
+    """
+    if not result.is_error:
+        return result, 0
+    key = (call.name, result.content)
+    failures[key] += 1
+    count = failures[key]
+    if count >= REPEAT_LIMIT:
+        note = REPEATED_STOP
+    elif count >= REPEAT_HINT_AT:
+        note = REPEATED_HINT
+    else:
+        return result, count
+    return result.model_copy(update={"content": f"{result.content}\n{note}"}), count
 
 
 def _finished(

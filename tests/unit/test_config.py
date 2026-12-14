@@ -108,6 +108,12 @@ def test_session_dir_default_empty_and_home() -> None:
     assert load_config({"HARE_SESSION_DIR": "~/s"}).session_dir == Path.home() / "s"
 
 
+def test_task_dir_default_empty_and_home() -> None:
+    assert Config().task_dir == Path.home() / ".hare" / "tasks"
+    assert load_config({"HARE_TASK_DIR": ""}).task_dir is None
+    assert load_config({"HARE_TASK_DIR": "~/t"}).task_dir == Path.home() / "t"
+
+
 def test_log_level_and_format_ignore_case() -> None:
     config = load_config({"HARE_LOG_LEVEL": "debug", "HARE_LOG_FORMAT": "JSON"})
 

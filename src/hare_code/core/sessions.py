@@ -36,7 +36,7 @@ import logging
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -47,8 +47,8 @@ from hare_code.agent.loop import DEFAULT_MAX_STEPS
 from hare_code.agent.openai_chat import HttpObserver
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
-from hare_code.agent.tools import ToolContext, ToolRegistry, default_tools
-from hare_code.agent_setup import SYSTEM_PROMPT, LLMChoice
+from hare_code.agent.tools import ToolContext, ToolRegistry
+from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config
 from hare_code.core.dispatch import Connection, DispatchTable, RpcError
 from hare_code.core.overview import OverviewBus
@@ -236,10 +236,12 @@ class SessionRegistry:
                 f"{command.llm} needs an API key: set NVIDIA_API_KEY where hare-core runs",
             )
         recorder = self._recorder(session_id) if command.record else None
+        tasks = agent_setup.task_store(self._config, f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}")
+        context = replace(context, tasks=tasks)
         runner = AgentRunner(
             llm=llm,
-            tools=ToolRegistry(default_tools(), context),
-            system=SYSTEM_PROMPT,
+            tools=ToolRegistry(agent_setup.session_tools(context), context),
+            system=agent_setup.system_prompt(tasks=tasks is not None),
             max_steps=command.max_steps or DEFAULT_MAX_STEPS,
             recorder=recorder,
         )
