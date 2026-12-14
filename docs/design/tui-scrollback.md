@@ -131,15 +131,15 @@ esc stop turn  /sessions  /watch N  /new  /close  ^d quit
 
 ```python
 class View(Protocol):
-    def show_line(self, text: str) -> None: ...                       # 印進捲動紀錄
+    def show_line(self, text: str) -> None: ...  # 印進捲動紀錄
     def start_transcript(self, summary: SessionSummary) -> None: ...  # 開始看一個 session：分隔線
-    def session_changed(self, summary: SessionSummary) -> None: ...   # 出現了，或狀態變了
+    def session_changed(self, summary: SessionSummary) -> None: ...  # 出現了，或狀態變了
     def session_removed(self, session_id: str) -> None: ...
     def set_status(self, text: str) -> None: ...
-    def set_waiting(self, tool: str | None) -> None: ...              # 等待核准的工具名稱，或 None
+    def set_waiting(self, tool: str | None) -> None: ...  # 等待核准的工具名稱，或 None
     def inform(self, message: str, *, error: bool = False) -> None: ...
-    def fail(self, message: str) -> None: ...                         # 結束碼 1
-    def quit(self) -> None: ...                                       # 結束碼 0（/quit）
+    def fail(self, message: str) -> None: ...  # 結束碼 1
+    def quit(self) -> None: ...  # 結束碼 0（/quit）
 ```
 
 - **`TuiController`**（`tui/controller.py`）：現在 `HareTui` 裡和畫面無關的部分全部搬過來，包括 `_watching`、`_shown`、
