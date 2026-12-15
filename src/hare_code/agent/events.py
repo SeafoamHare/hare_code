@@ -120,7 +120,7 @@ class ToolStarted(_Event):
 
 
 class ApprovalRequested(_Event):
-    """A tool that needs approval (Tool.needs_approval) waits for a person.
+    """A tool that needs approval (Tool.needs_approval, from its effect) waits for a person.
 
     Comes after the call's tool.started; approval.resolved follows, unless the turn is
     cancelled while it waits. `command` is the whole of what is approved, never cut;

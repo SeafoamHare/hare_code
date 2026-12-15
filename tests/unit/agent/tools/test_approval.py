@@ -19,7 +19,7 @@ from hare_code.agent.events import (
 from hare_code.agent.llm import ScriptedLLM
 from hare_code.agent.loop import RepeatedToolFailureError, run_turn
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock, assistant
-from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolError, ToolRegistry
 from hare_code.agent.tools.base import CURRENT_SHOWN
 
 
@@ -52,18 +52,22 @@ async def remember_shown(args: RunInput, _: ToolContext) -> str:
     return "done"
 
 
-RISKY = Tool("risky", "Does something", RunInput, do, needs_approval=True, describe=describe_risky)
+RISKY = Tool("risky", "Does something", RunInput, do, effect=Effect.SYSTEM, describe=describe_risky)
 WATCHED = Tool(
     "watched",
     "Sees what was approved",
     RunInput,
     remember_shown,
-    needs_approval=True,
+    effect=Effect.WORKSPACE,
     describe=describe_risky,
 )
-LOOKS = Tool("looks", "Needs no approval, sees nothing", RunInput, remember_shown)
-PLAIN = Tool("plain", "Does something unapproved", RunInput, do, needs_approval=True)
-SAFE = Tool("safe", "Needs no approval", RunInput, do)
+LOOKS = Tool(
+    "looks", "Needs no approval, sees nothing", RunInput, remember_shown, effect=Effect.READ
+)
+# Declares no effect: taken as Effect.SYSTEM, so it is asked about (tool-safety.md 5).
+PLAIN = Tool("plain", "Does something undeclared", RunInput, do)
+SAFE = Tool("safe", "Needs no approval", RunInput, do, effect=Effect.READ)
+OWN = Tool("own", "Changes only the session", RunInput, do, effect=Effect.SESSION)
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +90,7 @@ class Answers:
 
 def registry(tmp_path: Path, approver: Approver | None) -> ToolRegistry:
     return ToolRegistry(
-        [RISKY, PLAIN, SAFE, WATCHED, LOOKS], ToolContext(tmp_path, approver=approver)
+        [RISKY, PLAIN, SAFE, OWN, WATCHED, LOOKS], ToolContext(tmp_path, approver=approver)
     )
 
 
@@ -129,11 +133,30 @@ async def test_deny_without_words(tmp_path: Path) -> None:
     assert result.content == "risky was not run: the user denied it"
 
 
-async def test_no_tool_without_approval_runs_unasked(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["safe", "own"])
+async def test_read_and_session_effects_run_unasked(tmp_path: Path, name: str) -> None:
     answers = Answers(Approval("allow", by="terminal"))
-    result = await registry(tmp_path, answers).run(call("ls", name="safe"))
+    sink = RecordingSink()
+    result = await registry(tmp_path, answers).run(call("ls", name=name), events=sink)
     assert result.content == "did ls"
     assert answers.asked == []
+    assert sink.events == []
+
+
+@pytest.mark.parametrize("name", ["watched", "risky", "plain"])
+async def test_workspace_system_and_undeclared_effects_are_asked(tmp_path: Path, name: str) -> None:
+    answers = Answers(Approval("deny", by="terminal"))
+    result = await registry(tmp_path, answers).run(call("ls", name=name))
+    assert result.content == f"{name} was not run: the user denied it"
+    assert [request.tool for request in answers.asked] == [name]
+    assert ran == []
+
+
+async def test_an_undeclared_tool_is_refused_when_nobody_can_approve(tmp_path: Path) -> None:
+    result = await registry(tmp_path, None).run(call("ls", name="plain"))
+    assert result.is_error
+    assert result.content == "plain needs approval, and no one can approve it in this session"
+    assert ran == []
 
 
 async def test_no_approver_no_run(tmp_path: Path) -> None:

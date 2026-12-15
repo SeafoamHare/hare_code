@@ -50,7 +50,7 @@ from hare_code.agent.resume import (
     restore,
 )
 from hare_code.agent.runner import AgentRunner
-from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
 
 AT = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
 SETTINGS: dict[str, Any] = dict(
@@ -122,9 +122,9 @@ class Session:
         tools = ToolRegistry(
             [
                 *default_tools(),
-                Tool("quick", "quick", NoInput, self._quick),
-                Tool("hang", "hang", NoInput, self._hang),
-                Tool("guarded", "guarded", NoInput, self._quick, needs_approval=True),
+                Tool("quick", "quick", NoInput, self._quick, effect=Effect.READ),
+                Tool("hang", "hang", NoInput, self._hang, effect=Effect.READ),
+                Tool("guarded", "guarded", NoInput, self._quick),  # undeclared: asked
             ],
             ToolContext(tmp_path, approver=self._approve),
         )

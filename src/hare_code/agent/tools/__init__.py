@@ -15,7 +15,7 @@ write_file (write_file.py) a session whose --write is not off. Both ask for appr
 
 from typing import Any
 
-from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError, ToolSpec
+from hare_code.agent.tools.base import ASK_FROM, Effect, Tool, ToolContext, ToolError, ToolSpec
 from hare_code.agent.tools.bash import BASH
 from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.read_file import READ_FILE
@@ -45,6 +45,7 @@ def write_tools() -> tuple[Tool[Any], ...]:
 
 
 __all__ = [
+    "ASK_FROM",
     "BASH",
     "LIST_DIR",
     "MAX_RESULT_CHARS",

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
-from hare_code.agent.approval import Approval, ApprovalRequest, allow_all
+from hare_code.agent.approval import Approval, ApprovalRequest
 from hare_code.agent.events import SessionSettings
 from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.tools import ToolContext
@@ -80,20 +80,48 @@ def request(tool: str) -> ApprovalRequest:
     return ApprovalRequest(1, "t1", tool, "x", "y")
 
 
-def test_nobody_approves_when_every_tool_is_off() -> None:
-    assert approver({"bash": "off", "write_file": "off"}, person) is None
+@pytest.mark.parametrize(
+    "modes",
+    [
+        {"bash": "off", "write_file": "off"},
+        {"bash": "ask", "write_file": "off"},
+        {"bash": "ask", "write_file": "ask"},
+    ],
+)
+def test_the_person_is_asked_when_no_tool_is_allowed(modes: dict[str, ToolMode]) -> None:
+    assert approver(modes, person) is person
 
 
 @pytest.mark.parametrize(
     "modes",
     [{"bash": "allow", "write_file": "allow"}, {"bash": "allow", "write_file": "off"}],
 )
-def test_nobody_is_asked_when_every_tool_on_is_allowed(modes: dict[str, ToolMode]) -> None:
-    assert approver(modes, person) is allow_all
+async def test_allow_mode_lets_its_own_tool_run_unasked(modes: dict[str, ToolMode]) -> None:
+    approve = approver(modes, person)
+    assert await approve(request("bash")) == Approval("allow", by="mode")
 
 
-def test_ask_mode_alone_asks_the_person() -> None:
-    assert approver({"bash": "ask", "write_file": "off"}, person) is person
+@pytest.mark.parametrize(
+    "modes",
+    [
+        {"bash": "allow", "write_file": "allow"},
+        {"bash": "off", "write_file": "off"},
+        {"bash": "allow", "write_file": "ask"},
+    ],
+)
+async def test_a_tool_with_no_mode_of_its_own_is_asked_about(modes: dict[str, ToolMode]) -> None:
+    # Such as one that does not declare its effect (docs/design/tool-safety.md 6.2).
+    approve = approver(modes, person)
+    assert await approve(request("plugin_x")) == Approval(
+        "deny", by="terminal", reason="asked about plugin_x"
+    )
+
+
+async def test_a_tool_that_is_off_is_not_allowed_by_mode() -> None:
+    approve = approver({"bash": "off", "write_file": "allow"}, person)
+    assert await approve(request("bash")) == Approval(
+        "deny", by="terminal", reason="asked about bash"
+    )
 
 
 async def test_each_tool_is_approved_by_its_own_mode() -> None:

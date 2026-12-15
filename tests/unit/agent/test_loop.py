@@ -25,7 +25,7 @@ from hare_code.agent.messages import (
     user,
     validate_history,
 )
-from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
 
 SYSTEM = "You are hare."
 README = "     1\ta\n     2\tb\n     3\tc"
@@ -150,7 +150,10 @@ async def test_cancel_mid_tool_answers_every_tool_use(tmp_path: Path) -> None:
         return "fast"
 
     tools = ToolRegistry(
-        [Tool("quick", "quick", NoInput, quick), Tool("hang", "hang", NoInput, hang)],
+        [
+            Tool("quick", "quick", NoInput, quick, effect=Effect.READ),
+            Tool("hang", "hang", NoInput, hang, effect=Effect.READ),
+        ],
         ToolContext(tmp_path),
     )
     calls = [

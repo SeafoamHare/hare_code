@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from hare_code.agent.approval import Approval, ApprovalRequest, Approver, allow_all
+from hare_code.agent.approval import Approval, ApprovalRequest, Approver
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import LLMChoice as LLMChoice
 from hare_code.agent.events import SessionSettings
@@ -97,24 +97,22 @@ def _guard(log_file: Path | None) -> BashGuard:
     return BashGuard(log_file)
 
 
-def approver(modes: Mapping[str, ToolMode], ask: Approver) -> Approver | None:
-    """Who approves each tool's calls: `ask` (a person) for a tool in ask mode, nobody for
-    one in allow mode (docs/design/files.md 5.1).
+def approver(modes: Mapping[str, ToolMode], ask: Approver) -> Approver:
+    """Who approves each tool's calls: nobody for a tool in allow mode, `ask` (a person)
+    for every other (docs/design/files.md 5.1, tool-safety.md 6.2).
 
     modes: tool name -> mode, for the tools that need approval ({"bash": ...,
     "write_file": ...}). A tool that is off is not in the session, so it is never asked
-    about; None when every tool is off.
+    about. A tool with no mode of its own, such as one that does not declare its effect,
+    is asked about even when every mode is allow: only what the user allowed by name
+    runs unasked.
     """
-    active = {tool: mode for tool, mode in modes.items() if mode != "off"}
-    if not active:
-        return None
-    if all(mode == "allow" for mode in active.values()):
-        return allow_all
-    if all(mode == "ask" for mode in active.values()):
+    allowed = {tool for tool, mode in modes.items() if mode == "allow"}
+    if not allowed:
         return ask
 
     async def approve(request: ApprovalRequest) -> Approval:
-        if active.get(request.tool) == "allow":
+        if request.tool in allowed:
             return Approval("allow", by="mode")
         return await ask(request)
 

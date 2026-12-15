@@ -48,7 +48,5 @@ def test_tool_has_a_params_model(tool: Tool[Any]) -> None:
     assert tool.params_model.model_config.get("extra") == "forbid"
 
 
-@pytest.mark.parametrize("tool", BUILT_IN, ids=lambda tool: tool.name)
-def test_a_tool_that_changes_files_or_more_asks_first(tool: Tool[Any]) -> None:
-    # Until approval follows from effect (tool-safety.md 6), the two must not disagree.
-    assert tool.needs_approval is (tool.effect >= Effect.WORKSPACE)
+def test_only_write_file_and_bash_ask_first() -> None:
+    assert sorted(tool.name for tool in BUILT_IN if tool.needs_approval) == ["bash", "write_file"]

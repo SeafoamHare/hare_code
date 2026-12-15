@@ -145,6 +145,5 @@ BASH = Tool(
     func=bash,
     effect=Effect.SYSTEM,
     timeout_s=BACKSTOP_TIMEOUT_S,
-    needs_approval=True,
     describe=describe,
 )

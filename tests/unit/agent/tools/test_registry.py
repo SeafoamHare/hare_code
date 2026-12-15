@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hare_code.agent.messages import INVALID_ARGUMENTS_KEY, ToolResultBlock, ToolUseBlock
-from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolError, ToolRegistry
 from hare_code.agent.tools.registry import NO_RETRY_HINT, SHOWN_ARGUMENT_CHARS
 
 
@@ -53,7 +53,7 @@ async def where(_: EchoInput, ctx: ToolContext) -> str:
 def tool(
     name: str, func: Callable[[EchoInput, ToolContext], Awaitable[str]], timeout_s: float = 30.0
 ) -> Tool[EchoInput]:
-    return Tool(name, f"{name} tool", EchoInput, func, timeout_s=timeout_s)
+    return Tool(name, f"{name} tool", EchoInput, func, effect=Effect.READ, timeout_s=timeout_s)
 
 
 @pytest.fixture

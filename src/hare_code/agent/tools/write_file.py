@@ -233,6 +233,5 @@ WRITE_FILE = Tool(
     params_model=WriteFileInput,
     func=write_file,
     effect=Effect.WORKSPACE,
-    needs_approval=True,
     describe=describe,
 )

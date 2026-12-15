@@ -63,6 +63,11 @@ class Effect(IntEnum):
     SYSTEM = 4
 
 
+ASK_FROM = Effect.WORKSPACE
+"""The least effect a person approves first (docs/design/tool-safety.md 6): files the
+user would find changed, or more. READ and SESSION run without asking."""
+
+
 class ToolSpec(BaseModel):
     """What the model is told about a tool. input_schema is a JSON Schema object."""
 
@@ -91,8 +96,8 @@ class ToolContext:
     `tasks` is the session's task list (agent/tasks), or None when the session has none;
     the task tools are only offered when it is set. `shell` is the same for bash.
 
-    `approver` answers for tools with needs_approval (agent/approval.py). None: nobody
-    can, so those tools are refused.
+    `approver` answers for tools with needs_approval, that is with an effect of ASK_FROM
+    or more (agent/approval.py). None: nobody can, so those tools are refused.
     """
 
     workspace: Path
@@ -131,9 +136,11 @@ class Tool[I: BaseModel]:
     idempotent, because mode=append is not. Both default to the most dangerous value, so
     a tool that does not declare them is treated like bash.
 
-    `read_only` follows from `effect`; parallel runs will rely on it.
+    `read_only` and `needs_approval` follow from `effect`. A tool cannot ask for approval,
+    or skip it, any other way: to be asked about, declare a larger effect. With
+    `needs_approval`, ToolRegistry asks the context's approver before every run;
+    parallel runs will rely on `read_only`.
 
-    `needs_approval`: ToolRegistry asks the context's approver before every run.
     `describe` turns the validated input into what the person approving sees; without
     it they see the input as JSON. It may read what the call would change (write_file
     reads the file to show a diff), and may raise ToolError for a call that cannot
@@ -147,7 +154,6 @@ class Tool[I: BaseModel]:
     effect: Effect = Effect.SYSTEM
     idempotent: bool = False
     timeout_s: float = 30.0
-    needs_approval: bool = False
     describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
 
     def __post_init__(self) -> None:
@@ -159,6 +165,10 @@ class Tool[I: BaseModel]:
     @property
     def read_only(self) -> bool:
         return self.effect is Effect.READ
+
+    @property
+    def needs_approval(self) -> bool:
+        return self.effect >= ASK_FROM
 
     def spec(self) -> ToolSpec:
         return ToolSpec(

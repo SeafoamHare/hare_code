@@ -17,7 +17,9 @@ Step 6 is a last line of defence; tools should page their own output (read_file 
 CancelledError is not caught: cancelling a turn still cancels the tool, or the wait for
 its approval.
 
-A tool with needs_approval runs only once the context's approver allows it
+A tool with needs_approval (its effect is ASK_FROM or more: write_file, bash, and any tool
+that does not declare its effect; docs/design/tool-safety.md 6) runs only once the
+context's approver allows it
 (agent/approval.py), and the asking shows up in `events` as approval.requested and
 approval.resolved, between the call's tool.started and tool.finished:
 
