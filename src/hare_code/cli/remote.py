@@ -35,6 +35,7 @@ from hare_code.protocol.commands import (
     SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
+    SessionResumeCommand,
     SessionSubscribeCommand,
     SubscribedResult,
     ToolApproveCommand,
@@ -86,24 +87,23 @@ class RemoteSession:
         cls,
         host: str,
         port: int,
-        command: SessionCreateCommand,
+        command: SessionCreateCommand | SessionResumeCommand,
         *,
         on_event: EventHandler,
         timeout: float = 5.0,
         ask: Ask | None = None,
     ) -> Self:
-        """Connect, create the session, subscribe to its events.
+        """Connect, create (or resume) the session, subscribe to its events.
 
         Raises what RpcClient raises: AgentUnavailable when hare-core is not there,
-        RpcCallError when it refuses the session (LLM_UNAVAILABLE, INVALID_PARAMS).
+        RpcCallError when it refuses the session (LLM_UNAVAILABLE, INVALID_PARAMS, and
+        for a resume SESSION_NOT_FOUND, SESSION_OPEN).
         """
         session = cls(on_event, timeout, ask)
         client = await RpcClient.connect(host, port, timeout, on_event=session._receive)
         session._client = client
         try:
-            session._created = await session._call(
-                SessionCreateCommand.METHOD, command, SessionCreatedResult
-            )
+            session._created = await session._call(command.METHOD, command, SessionCreatedResult)
             subscribe = SessionSubscribeCommand(session_id=session.session_id)
             await session._call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
         except BaseException:

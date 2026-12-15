@@ -67,9 +67,14 @@ from hare_code.cli.signals import Ended, EndSignals
 from hare_code.config import Config
 from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
-from hare_code.protocol.commands import SessionCreateCommand
+from hare_code.protocol.commands import SessionCreateCommand, SessionResumeCommand
 from hare_code.protocol.common import Decision
-from hare_code.protocol.envelope import INVALID_PARAMS, LLM_UNAVAILABLE, SESSION_NOT_FOUND
+from hare_code.protocol.envelope import (
+    INVALID_PARAMS,
+    LLM_UNAVAILABLE,
+    SESSION_NOT_FOUND,
+    SESSION_OPEN,
+)
 from hare_code.protocol.events import ApprovalRequestedEvent, EventParams
 from hare_code.rpc_client import AgentUnavailable, ClientError, RequestTooLarge, RpcCallError
 
@@ -89,8 +94,8 @@ def run(args: argparse.Namespace, config: Config) -> int:
     if args.max_steps is not None and args.max_steps < 1:
         print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
         return 2
-    if not args.local and args.resume is not None:
-        print("hare: --resume needs --local for now", file=sys.stderr)
+    if args.resume is not None and args.workspace is not None:
+        print("hare: --resume keeps the session's workspace: drop --workspace", file=sys.stderr)
         return 2
     if not args.local and args.record is not None:
         print(
@@ -121,7 +126,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
             prompt.break_line()  # an answer from another client ends our question
             renderer(params.event)
 
-    command = session_command(args)
+    command = resume_command(args) if args.resume is not None else session_command(args)
     # One loop for the whole chat: the connection outlives every turn. Between turns the
     # loop is idle while input() waits, and hare-core's events wait in the socket.
     with asyncio.Runner() as loop, ending:
@@ -171,6 +176,11 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                     f"workspace {created.workspace}. Ctrl+D quits, Ctrl+C stops a turn.",
                     file=sys.stderr,
                 )
+            if args.resume is not None:
+                print(
+                    f"hare: resumed {created.session_id} (workspace {created.workspace})",
+                    file=sys.stderr,
+                )
             if created.session_file is not None:
                 print(f"hare: hare-core is recording to {created.session_file}", file=sys.stderr)
             log.info(
@@ -201,6 +211,19 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                 loop.run(session.aclose())
 
 
+def resume_command(args: argparse.Namespace) -> SessionResumeCommand:
+    """The session.resume hare chat --resume asks for: only the flags given change the
+    recorded settings."""
+    return SessionResumeCommand(
+        session_id=args.resume or None,  # --resume alone: the newest not open
+        llm=args.llm,
+        model=args.model,
+        max_steps=args.max_steps,
+        bash=args.bash,
+        write=args.write,
+    )
+
+
 def session_command(args: argparse.Namespace) -> SessionCreateCommand:
     """The session.create a command's session flags ask for (hare chat's, hare tui's)."""
     return SessionCreateCommand(
@@ -227,8 +250,24 @@ def _asker(prompt: TerminalPrompt, interactive: bool) -> Ask:
 
 
 def _refused(exc: RpcCallError) -> int:
-    """hare-core would not create the session: say which flag to change."""
+    """hare-core would not create (or resume) the session: say which flag to change."""
     error = exc.error
+    data = error.data if isinstance(error.data, dict) else {}
+    session_id = data.get("session_id")
+    if error.code == SESSION_OPEN:
+        print(
+            f"hare: session {session_id} is open in hare-core: watch it with hare tui (/watch)",
+            file=sys.stderr,
+        )
+        return 2
+    if error.code == SESSION_NOT_FOUND:
+        what = f"session {session_id}" if session_id else "session"
+        print(f"hare: hare-core has no {what} to resume", file=sys.stderr)
+        return 2
+    if error.code == INVALID_PARAMS and "workspace" not in data and "error" in data:
+        what = f" {session_id}" if session_id else ""
+        print(f"hare: cannot resume{what}: {data['error']}", file=sys.stderr)
+        return 2
     if error.code == LLM_UNAVAILABLE:
         print(f"hare: --llm {error.message}", file=sys.stderr)
         return 2
@@ -261,9 +300,6 @@ def _open_to_resume(
     args: argparse.Namespace, config: Config
 ) -> tuple[JsonlRecorder, Restored] | None:
     """The file --resume names, locked and restored; None, said why, when it cannot be."""
-    if args.workspace is not None:
-        print("hare: --resume keeps the session's workspace: drop --workspace", file=sys.stderr)
-        return None
     path = Path(args.resume) if args.resume else latest_session_file(config.session_dir)
     if path is None:
         print(f"hare: no session to resume in {config.session_dir}", file=sys.stderr)

@@ -50,7 +50,7 @@ cp .env.example .env
 |---|---|---|---|---|---|
 | 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | Ctrl+D 或 `/quit` | 整個檔案都顯示完 |
 | 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`、對話途中和它斷線，或 session 被別的 client 關掉 | 連不到 `hare-core`，或途中和它斷線；原因在底部三行清掉後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
-| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效、命令列參數錯誤，或 log 無法寫入 | 設定無效，或命令列參數錯誤 |
+| 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對），或 `--resume` 接不了（找不到、正開著、記錄檔太舊或損壞） | 設定無效、命令列參數錯誤，或 log 無法寫入 | 設定無效，或命令列參數錯誤 |
 | 129 | — | — | 終端機被關掉（SIGHUP），已關閉自己的 session | 同左 | — |
 | 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — | — |
 | 143 | — | — | 收到 `kill`（SIGTERM），已關閉自己的 session | 同左 | — |
@@ -142,7 +142,8 @@ client 被 `kill -9`、當掉，或結束時 `hare-core` 沒有回應，它的 s
 有人訂閱或開始一輪，就重新計時。電腦睡眠的時間不算。大約每分鐘檢查一次，關閉時 log 會有一筆
 `closing a session nobody uses`，`hare tui` 的 `/sessions` 也不再列出它。
 
-關閉後對話歷史就沒了，不能接著聊；記錄檔還在，可以用 `hare replay` 看。用 `--no-record` 建立的沒有記錄檔，內容會完全消失。
+關閉後可以用 `hare chat --resume` 接著聊（見[接著上次的對話](#接著上次的對話)），記錄檔也還在，可以用 `hare replay` 看。
+用 `--no-record` 建立的沒有記錄檔，內容會完全消失。
 
 #### token 用量
 
@@ -174,6 +175,27 @@ client 被 `kill -9`、當掉，或結束時 `hare-core` 沒有回應，它的 s
 401 是金鑰錯，404 多半是模型名稱錯，這兩種不重試。
 
 `hare replay FILE` 照原樣重播一個記錄檔；不給檔案時，重播 `HARE_SESSION_DIR` 裡最近寫入的那一個。
+
+#### 接著上次的對話
+
+session 關閉之後（`hare chat` 結束、`hare-core` 重啟、閒置太久被關），可以從它的記錄檔接著聊，模型看到的對話和關閉前一樣
+（[設計](design/session-resume.md)）：
+
+```bash
+uv run hare chat --resume              # hare-core 裡最新、而且沒開著的 session
+uv run hare chat --resume s-1a2b3c4d   # 指定 session id（記錄檔名的最後一段）
+uv run hare chat --local --resume      # --local：HARE_SESSION_DIR 裡最新的記錄檔
+uv run hare chat --local --resume ~/.hare/sessions/20261216-101530-4242.jsonl
+```
+
+- 新的紀錄接在同一個記錄檔後面；`hare replay` 在接續的地方印一行 `── resumed ──`。
+- session 沿用自己的 workspace（不能加 `--workspace`）、task 列表，以及當時的 `--llm`、`--model`、`--bash`、`--write`、`--max-steps`，
+  不看 `HARE_BASH` 這些設定的目前值；這次有給的旗標才會改掉。
+- 用 `a`（這個 session 都允許）同意過的指令，接著聊時會再問一次。
+- 經過 `hare-core` 只能接 `hare-core` 的 session（記錄檔名是 `<時間>-s-<id>.jsonl`）；`hare chat --local` 的記錄檔用 `--local --resume` 接。
+- 中途當機（`kill -9`）留下的那一輪，接著聊時先以 `! turn failed: the process ended before this turn did` 收尾；
+  跑到一半的工具結果是 `cancelled while running; it may have partly completed`。
+- 這個功能之前錄的記錄檔不能接（`recorded before sessions could be resumed`），仍然可以 `hare replay`。
 
 記錄檔裡有工具回傳的完整內容，模型 `cat .env` 的結果也在裡面，所以新的記錄檔是 `0600`，需要新建的目錄是 `0700`，和 trace 一樣。
 已經存在的目錄和檔案不改權限（可能是你特意設定的）；在這個規則之前建立的，可以自己收緊：
@@ -492,6 +514,15 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 ### `hare: another client closed this session in hare-core`
 
 別的 client 關掉了這個 session（例如在 `hare tui` 用 `/close`），結束碼 1。重新執行 `hare chat` 會開一個新的。
+
+### `hare: session s-... is open in hare-core: watch it with hare tui (/watch)`
+
+`--resume` 的 session 還開著，可能是另一個 `hare chat`，或 `hare tui` 建立的。開著的 session 不用接，直接用 `hare tui` 的 `/watch` 看、在裡面對話。
+`--local` 時對應的訊息是 `... is in use by another hare process`：另一個 `hare` 行程正在寫這個記錄檔。
+
+### `hare: cannot resume ...: the session file was recorded before sessions could be resumed`
+
+記錄檔沒有 `session.started`（第一筆紀錄），不知道當時的 workspace 和工具，所以不能接著聊。用 `hare replay` 看內容。
 
 ### `hare tui` 的 `/sessions` 裡有沒人在用的 session
 

@@ -121,6 +121,31 @@ class SessionCreateCommand(_Payload):
     )
 
 
+class SessionResumeCommand(_Payload):
+    """Go on with a closed session from its session file, in hare-core's session_dir.
+
+    The session keeps its id, its workspace, its task list and its file, and the history
+    the model saw (docs/design/session-resume.md). Its other settings are the recorded
+    ones: a null field keeps the recorded value, unlike in session.create, where null
+    means hare-core's default. Approvals given with allow_session are asked again.
+    """
+
+    METHOD: ClassVar[str] = "session.resume"
+
+    session_id: SessionId | None = Field(
+        default=None,
+        description="The session to resume; null: the newest one that is not open",
+    )
+    llm: Literal["echo", "nim"] | None = Field(default=None, description="null: as recorded")
+    model: str | None = Field(
+        default=None,
+        description='null: as recorded (with the same llm); "": hare-core\'s configured model',
+    )
+    max_steps: PositiveInt | None = Field(default=None, description="null: as recorded")
+    bash: ToolMode | None = Field(default=None, description="null: as recorded")
+    write: ToolMode | None = Field(default=None, description="null: as recorded")
+
+
 class SessionCreatedResult(_Payload):
     session_id: SessionId
     workspace: str = Field(description="The workspace as hare-core resolved it")
@@ -240,6 +265,7 @@ METHODS: Final[Registry] = {
     CoreSubscribeCommand.METHOD: (CoreSubscribeCommand, CoreSubscribedResult),
     CoreUnsubscribeCommand.METHOD: (CoreUnsubscribeCommand, EmptyResult),
     SessionCreateCommand.METHOD: (SessionCreateCommand, SessionCreatedResult),
+    SessionResumeCommand.METHOD: (SessionResumeCommand, SessionCreatedResult),
     SessionSubscribeCommand.METHOD: (SessionSubscribeCommand, SubscribedResult),
     SessionUnsubscribeCommand.METHOD: (SessionUnsubscribeCommand, EmptyResult),
     SessionCloseCommand.METHOD: (SessionCloseCommand, EmptyResult),

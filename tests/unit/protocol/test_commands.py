@@ -136,6 +136,7 @@ def test_s2_method_names() -> None:
         "core.subscribe",
         "core.unsubscribe",
         "session.create",
+        "session.resume",
         "session.subscribe",
         "session.unsubscribe",
         "session.close",

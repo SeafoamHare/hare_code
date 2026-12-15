@@ -101,6 +101,12 @@ README.md has 135 lines.
 uv run hare replay
 ```
 
+關閉之後也能接著上次的對話聊下去，模型記得之前說過的內容（[RUNBOOK](docs/RUNBOOK.md#接著上次的對話)）：
+
+```bash
+uv run hare chat --resume
+```
+
 ### 終端機介面
 
 `hare tui` 也連到 `hare-core`，可以看 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），

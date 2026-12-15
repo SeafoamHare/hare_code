@@ -109,9 +109,10 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         "--resume",
         nargs="?",
         const="",
-        metavar="FILE",
-        help="go on with a session from its session file, where it was left: with --local, "
-        "FILE (default: the newest in HARE_SESSION_DIR). It keeps its workspace and its "
+        metavar="ID|FILE",
+        help="go on with a session from its session file, where it was left: hare-core's "
+        "session ID (default: its newest that is not open), or with --local, FILE "
+        "(default: the newest in HARE_SESSION_DIR). It keeps its workspace and its "
         "settings; --llm, --model, --bash, --write and --max-steps change them",
     )
 

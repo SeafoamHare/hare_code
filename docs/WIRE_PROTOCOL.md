@@ -339,6 +339,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 | `1001` | `SESSION_NOT_FOUND` | `session_id` 不存在或已經關閉 |
 | `1002` | `TURN_IN_PROGRESS` | 這個 session 已經有 turn 在執行 |
 | `1003` | `LLM_UNAVAILABLE` | 選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY` |
+| `1004` | `SESSION_OPEN` | `session.resume` 的 session 還開著，或另一個 hare 行程正在寫它的 session 檔；`data.session_id` |
 
 ## 方法
 
@@ -820,6 +821,195 @@ There is no API key field on purpose: keys live only in hare-core's environment.
     "workspace"
   ],
   "title": "SessionCreateCommand",
+  "type": "object"
+}
+```
+
+</details>
+
+#### result: `SessionCreatedResult`
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `session_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `workspace` | `string` | 是 |  |  |
+| `llm_name` | `string` | 是 |  |  |
+| `session_file` | `string` \| `null` | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "$ref": "#/$defs/SessionId"
+    },
+    "workspace": {
+      "description": "The workspace as hare-core resolved it",
+      "title": "Workspace",
+      "type": "string"
+    },
+    "llm_name": {
+      "description": "For display, e.g. `NIM z-ai/glm-5.3-flash`",
+      "title": "Llm Name",
+      "type": "string"
+    },
+    "session_file": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null when not recording; feed to `hare replay`",
+      "title": "Session File"
+    }
+  },
+  "required": [
+    "session_id",
+    "workspace",
+    "llm_name",
+    "session_file"
+  ],
+  "title": "SessionCreatedResult",
+  "type": "object"
+}
+```
+
+</details>
+
+### `session.resume`
+
+#### params: `SessionResumeCommand`
+
+Go on with a closed session from its session file, in hare-core's session_dir.
+
+The session keeps its id, its workspace, its task list and its file, and the history
+the model saw (docs/design/session-resume.md). Its other settings are the recorded
+ones: a null field keeps the recorded value, unlike in session.create, where null
+means hare-core's default. Approvals given with allow_session are asked again.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `session_id` | `string` \| `null` | 否 | `null` |  |
+| `llm` | `"echo"` \| `"nim"` \| `null` | 否 | `null` |  |
+| `model` | `string` \| `null` | 否 | `null` |  |
+| `max_steps` | `integer` \| `null` | 否 | `null` | > 0 |
+| `bash` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
+| `write` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "ToolMode": {
+      "enum": [
+        "ask",
+        "allow",
+        "off"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Go on with a closed session from its session file, in hare-core's session_dir.\n\nThe session keeps its id, its workspace, its task list and its file, and the history\nthe model saw (docs/design/session-resume.md). Its other settings are the recorded\nones: a null field keeps the recorded value, unlike in session.create, where null\nmeans hare-core's default. Approvals given with allow_session are asked again.",
+  "properties": {
+    "session_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The session to resume; null: the newest one that is not open"
+    },
+    "llm": {
+      "anyOf": [
+        {
+          "enum": [
+            "echo",
+            "nim"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded",
+      "title": "Llm"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded (with the same llm); \"\": hare-core's configured model",
+      "title": "Model"
+    },
+    "max_steps": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded",
+      "title": "Max Steps"
+    },
+    "bash": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded"
+    },
+    "write": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded"
+    }
+  },
+  "title": "SessionResumeCommand",
   "type": "object"
 }
 ```

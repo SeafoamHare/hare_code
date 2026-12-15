@@ -35,6 +35,7 @@ import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -69,6 +70,13 @@ from hare_code.agent.recorder import JsonlRecorder, RecordFileError, read_record
 
 log = logging.getLogger(__name__)
 
+type Outcome = Literal["finished", "failed", "cancelled"]
+_OUTCOMES: dict[type, Outcome] = {
+    TurnFinished: "finished",
+    TurnFailed: "failed",
+    TurnCancelled: "cancelled",
+}
+
 # turn.failed's error for a turn that a crash left without an end.
 PROCESS_ENDED = "the process ended before this turn did"
 
@@ -95,6 +103,10 @@ class Restored:
     turns: int  # turns started so far
     open_turn: OpenTurn | None
     tail: tuple[Record, ...]  # the last records, for the runner's replay buffer
+    # How the last turn that ended, ended, and what the session's turns cost, as hare-core
+    # sums them up: turns that reported no usage are left out.
+    last_outcome: Outcome | None = None
+    usage: Usage | None = None
 
 
 class _Rebuild:
@@ -168,6 +180,8 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
     turns = 0
     open_turn: int | None = None
     usages: list[Usage | None] = []
+    last_outcome: Outcome | None = None
+    spent: Usage | None = None
     for record in records:
         event = record.event
         rebuild.add(event)
@@ -180,6 +194,9 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
                 usages.append(usage)
             case TurnFinished() | TurnFailed() | TurnCancelled():
                 open_turn = None
+                last_outcome = _OUTCOMES[type(event)]
+                if event.usage is not None:
+                    spent = event.usage if spent is None else spent + event.usage
             case _:
                 pass
     unfinished = rebuild.unfinished()
@@ -196,6 +213,8 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
             else OpenTurn(turn=open_turn, unfinished=unfinished, usage=total_usage(usages))
         ),
         tail=tuple(records[-tail_size:]),
+        last_outcome=last_outcome,
+        usage=spent,
     )
 
 
