@@ -16,6 +16,9 @@ from hare_code.agent.events import (
     LLMRequested,
     Record,
     RecordingSink,
+    SessionResumed,
+    SessionSettings,
+    SessionStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -56,6 +59,26 @@ ONE_OF_EACH: list[AgentEvent] = [
     TurnFinished(turn=1, steps=2),
     TurnFailed(turn=1, error="MaxStepsExceededError: no final answer after 20 LLM calls"),
     TurnCancelled(turn=1),
+    SessionStarted(
+        session_id="s-1",
+        workspace="/work",
+        llm="echo",
+        model=None,
+        bash="ask",
+        write="allow",
+        max_steps=20,
+        task_list=None,
+    ),
+    SessionResumed(
+        session_id="s-1",
+        workspace="/work",
+        llm="nim",
+        model="m",
+        bash="off",
+        write="off",
+        max_steps=5,
+        task_list="20261216-101530-s-1",
+    ),
 ]
 
 
@@ -202,3 +225,19 @@ def test_recording_sink_and_null_sink() -> None:
         sink.emit(event)
         NULL_SINK.emit(event)
     assert sink.events == ONE_OF_EACH
+
+
+def test_settings_drop_the_event_type() -> None:
+    started = ONE_OF_EACH[-2]
+    assert isinstance(started, SessionStarted)
+    settings = started.settings()
+    assert type(settings) is SessionSettings
+    assert SessionResumed(**settings.model_dump()).settings() == settings
+
+
+def test_tool_mode_is_the_config_one() -> None:
+    """agent/ keeps its own copy, as it never reads Config."""
+    from hare_code import config
+    from hare_code.agent import events
+
+    assert get_args(events.ToolMode.__value__) == get_args(config.ToolMode)

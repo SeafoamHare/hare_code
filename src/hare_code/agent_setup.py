@@ -9,10 +9,11 @@ import functools
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from hare_code.agent.approval import Approval, ApprovalRequest, Approver, allow_all
 from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import LLMChoice as LLMChoice
 from hare_code.agent.llm import LLM
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.tasks import TaskStore
@@ -58,8 +59,6 @@ WRITE_PROMPT = (
 
 # Where the guard notes what it killed (agent/tools/bash_guard.py), in config.log_dir.
 GUARD_LOG_NAME = "bash-guard.log"
-
-type LLMChoice = Literal["echo", "nim"]
 
 
 def session_name(label: str) -> str:
@@ -145,6 +144,13 @@ def system_prompt(*, tasks: bool, bash: bool = False, write: bool = False) -> st
     return "\n\n".join(parts)
 
 
+def model_name(choice: LLMChoice, model: str | None, config: Config) -> str | None:
+    """The model `choice` uses: `model`, else config.nim_model for nim; None for echo."""
+    if choice == "echo":
+        return None
+    return model or config.nim_model
+
+
 def make_llm(
     choice: LLMChoice, model: str | None, config: Config, observe: HttpObserver | None = None
 ) -> tuple[LLM | None, str]:
@@ -153,9 +159,9 @@ def make_llm(
     model: for nim, the model to use; None means config.nim_model. echo ignores it.
     observe: hears nim's HTTP attempts (OpenAIChatLLM); echo makes none.
     """
-    if choice == "echo":
+    model = model_name(choice, model, config)
+    if model is None:
         return EchoLLM(), "fake LLM"
-    model = model or config.nim_model
     if config.nim_api_key is None:
         return None, model
     llm = OpenAIChatLLM(

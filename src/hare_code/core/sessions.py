@@ -50,6 +50,7 @@ from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
     Record,
+    SessionStarted,
     TurnCancelled,
     TurnFailed,
     TurnFinished,
@@ -272,21 +273,32 @@ class SessionRegistry:
             approver=agent_setup.approver({"bash": bash, "write_file": write}, approvals.ask),
         )
         writes = write != "off"
+        max_steps = command.max_steps or self._config.max_steps
         runner = AgentRunner(
             llm=llm,
             tools=ToolRegistry(agent_setup.session_tools(context, write=writes), context),
             system=agent_setup.system_prompt(
                 tasks=tasks is not None, bash=shell is not None, write=writes
             ),
-            max_steps=command.max_steps or self._config.max_steps,
+            max_steps=max_steps,
             recorder=recorder,
+            opening=SessionStarted(
+                session_id=session_id,
+                workspace=str(context.workspace),
+                llm=command.llm,
+                model=agent_setup.model_name(command.llm, command.model, self._config),
+                bash=bash,
+                write=write,
+                max_steps=max_steps,
+                task_list=name if tasks is not None else None,
+            ),
         )
         use = _Use(self._clock)
         session = _Session(session_id, runner, use, approvals, str(context.workspace), llm_name)
         if trace is not None:
             # Before _observe, which pushes the overview's events at once: in the trace, an
             # event must come before the pushes it causes.
-            runner.subscribe(trace.on_record)
+            runner.subscribe(trace.on_record, since_seq=0)  # session.started too
         runner.subscribe(lambda record: self._observe(session, record))
         self._sessions[session_id] = session
         # Not the key of a subscription: the creator may also subscribe, and unsubscribe.

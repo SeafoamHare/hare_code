@@ -97,12 +97,13 @@ async def test_a_turn_over_tcp(
         "turn.finished",
     ]
     assert {e.session_id for e in inbox.events} == {session_id}
-    assert [e.seq for e in inbox.events] == list(range(1, 9))
+    assert [e.seq for e in inbox.events] == list(range(2, 10))  # 1: session.started
     assert caught.value.error.code == SESSION_NOT_FOUND
     # The session file has the same turn, and session.close closed it.
     assert created.session_file is not None
     assert Path(created.session_file).parent == session_dir
-    assert [r.event.type for r in read_records(Path(created.session_file))] == inbox.kinds
+    recorded = [r.event.type for r in read_records(Path(created.session_file))]
+    assert recorded == ["session.started", *inbox.kinds]
 
 
 async def test_another_connection_can_watch_and_replay(
@@ -126,8 +127,10 @@ async def test_another_connection_can_watch_and_replay(
         result = await other.call(SessionSubscribeCommand.METHOD, replay, SubscribedResult)
         await watcher.until("turn.finished")
 
-    assert (result.last_seq, result.replay_from, result.turn_running) == (4, 1, False)
-    assert watcher.events == driver.events
+    assert (result.last_seq, result.replay_from, result.turn_running) == (5, 1, False)
+    # The replay starts with session.started, which came before the driver subscribed.
+    assert watcher.events[0].event.type == "session.started"
+    assert watcher.events[1:] == driver.events
 
 
 async def test_a_text_almost_as_long_as_a_line_does_not_make_the_session_unwatchable(
@@ -154,13 +157,13 @@ async def test_a_text_almost_as_long_as_a_line_does_not_make_the_session_unwatch
         await other.call(SessionSubscribeCommand.METHOD, replay, SubscribedResult)
         await watcher.until("turn.finished")
 
-    assert watcher.events == driver.events
+    assert watcher.events[1:] == driver.events  # [0]: session.started
     started = driver.events[0].event
     assert isinstance(started, TurnStartedEvent)
     assert started.truncated and text.startswith(started.text)
     # Only the line is cut: the session file keeps every character.
     assert created.session_file is not None
-    recorded = next(read_records(Path(created.session_file))).event
+    recorded = list(read_records(Path(created.session_file)))[1].event  # [0]: session.started
     assert isinstance(recorded, TurnStarted)
     assert recorded.text == text
 
@@ -197,7 +200,8 @@ async def test_requests_sent_together_do_not_overflow_the_connection(
         writer.close()
 
     assert replies == list(range(subscribes))
-    assert seqs == list(range(1, REPLAY_BUFFER_EVENTS + 1)) * subscribes
+    # session.started and REPLAY_BUFFER_EVENTS turn events: the buffer keeps the last ones.
+    assert seqs == list(range(2, REPLAY_BUFFER_EVENTS + 2)) * subscribes
 
 
 async def test_errors_reach_the_client_and_keep_the_connection(

@@ -97,7 +97,9 @@ def test_piped_chat_prints_like_a_replay(
 def test_record_to_a_chosen_file(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pipe(monkeypatch, "hello\n")
     assert main(["chat", "--local", "--record", "mine/s.jsonl"]) == 0
-    assert (home / "mine" / "s.jsonl").read_text().count("\n") == 4  # one turn, 4 events
+    assert (home / "mine" / "s.jsonl").read_text().count(
+        "\n"
+    ) == 5  # session.started, one turn of 4 events
     assert not (home / "sessions").exists()
 
 

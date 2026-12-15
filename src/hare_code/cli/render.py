@@ -72,6 +72,7 @@ from hare_code.protocol.events import (
     ApprovalResolvedEvent,
     Event,
     LLMRepliedEvent,
+    SessionResumedEvent,
     TokenUsage,
     ToolCall,
     ToolFinishedEvent,
@@ -162,8 +163,10 @@ class TerminalRenderer:
             case TurnCancelledEvent(usage=usage):
                 self._line("! cancelled")
                 self._end_turn(usage)
+            case SessionResumedEvent():
+                self._line("── resumed ──")
             case _:
-                pass  # llm.requested, and hare-core's overview events
+                pass  # session.started, llm.requested, and hare-core's overview events
 
     def remember(self, event: Event) -> None:
         """Take in an event without printing it: one already shown, replayed again.

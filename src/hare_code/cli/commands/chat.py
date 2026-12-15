@@ -53,7 +53,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from hare_code import agent_setup
-from hare_code.agent.events import Record
+from hare_code.agent.events import Record, SessionStarted
 from hare_code.agent.llm import LLM
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner
@@ -250,7 +250,8 @@ def _local(args: argparse.Namespace, config: Config) -> int:
     prompt = TerminalPrompt(sys.stderr)
     bash = args.bash or config.bash
     write = args.write or config.write
-    shell = agent_setup.shell(config, bash, f"local-{os.getpid()}")
+    label = f"local-{os.getpid()}"
+    shell = agent_setup.shell(config, bash, label)
     approver = agent_setup.approver(
         {"bash": bash, "write_file": write}, TerminalApprover(prompt, interactive=interactive)
     )
@@ -277,12 +278,23 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         print(f"hare: cannot record to {session_file}: {exc}", file=sys.stderr)
         return 2
 
+    max_steps = args.max_steps or config.max_steps
     runner = AgentRunner(
         llm=llm,
         tools=ToolRegistry(session_tools(context, write=write != "off"), context),
         system=system_prompt(tasks=tasks is not None, bash=shell is not None, write=write != "off"),
-        max_steps=args.max_steps or config.max_steps,
+        max_steps=max_steps,
         recorder=recorder,
+        opening=SessionStarted(
+            session_id=label,
+            workspace=str(context.workspace),
+            llm=args.llm,
+            model=agent_setup.model_name(args.llm, args.model, config),
+            bash=bash,
+            write=write,
+            max_steps=max_steps,
+            task_list=name if tasks is not None else None,
+        ),
     )
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
 

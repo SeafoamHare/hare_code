@@ -290,7 +290,7 @@ async def test_a_turn_reaches_the_subscribed_connection(
     await connection.until("turn.finished")
 
     assert (subscribed.last_seq, subscribed.turn_running, subscribed.replay_from) == (
-        0,
+        1,  # session.started
         False,
         None,
     )
@@ -360,8 +360,9 @@ async def test_subscribing_late_can_replay_the_turn(
         SessionSubscribeCommand(session_id=session_id, since_seq=0), late
     )
 
-    assert (result.last_seq, result.replay_from) == (4, 1)
-    assert late.records == first.records
+    assert (result.last_seq, result.replay_from) == (5, 1)
+    assert late.kinds[0] == "session.started"
+    assert late.records[1:] == first.records
 
 
 async def test_one_turn_at_a_time(hanging: SessionRegistry, workspace: Path) -> None:
@@ -826,6 +827,7 @@ async def test_with_a_tracer_a_session_traces_its_events_and_hands_its_llm_an_ob
     assert callable(observe)
     events = [e.record for e in writer.entries if isinstance(e.record, EventRecord)]
     assert [(r.session_id, r.type) for r in events] == [
+        (session_id, "session.started"),  # emitted before the trace subscribed: replayed
         (session_id, "turn.started"),
         (session_id, "llm.requested"),
         (session_id, "llm.replied"),

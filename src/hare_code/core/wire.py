@@ -33,6 +33,8 @@ from hare_code.agent.events import (
     LLMReplied,
     LLMRequested,
     Record,
+    SessionResumed,
+    SessionStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -61,6 +63,10 @@ def to_wire(record: Record, session_id: str) -> EventParams:
 
 def wire_event(event: AgentEvent) -> Event:
     match event:
+        case SessionStarted():
+            return wire.SessionStartedEvent.model_validate(_settings(event))
+        case SessionResumed():
+            return wire.SessionResumedEvent.model_validate(_settings(event))
         case TurnStarted():
             return wire.TurnStartedEvent(turn=event.turn, text=event.text)
         case LLMRequested():
@@ -119,6 +125,11 @@ def wire_event(event: AgentEvent) -> Event:
             return wire.TurnCancelledEvent(turn=event.turn, usage=wire_usage(event.usage))
         case _:
             assert_never(event)
+
+
+def _settings(event: SessionStarted | SessionResumed) -> dict[str, JsonValue]:
+    """The settings as the wire carries them: session_id is the notification's own."""
+    return event.settings().model_dump(exclude={"session_id"})
 
 
 def _call(call: ToolUseBlock) -> wire.ToolCall:

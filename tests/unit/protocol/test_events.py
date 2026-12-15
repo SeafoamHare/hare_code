@@ -22,6 +22,8 @@ from hare_code.protocol.events import (
     LLMRequestedEvent,
     SessionClosedEvent,
     SessionCreatedEvent,
+    SessionResumedEvent,
+    SessionStartedEvent,
     SessionUpdatedEvent,
     StopReason,
     TokenUsage,
@@ -85,6 +87,30 @@ EXAMPLES: list[Event] = [
 ]
 
 
+# ---- the two events of a session's stream that belong to no turn ----
+
+SESSION_EXAMPLES: list[Event] = [
+    SessionStartedEvent(
+        workspace="/work",
+        llm="nim",
+        model="z-ai/glm-5.3-flash",
+        bash="ask",
+        write="ask",
+        max_steps=20,
+        task_list="20261216-101530-s-1",
+    ),
+    SessionResumedEvent(
+        workspace="/work",
+        llm="echo",
+        model=None,
+        bash="off",
+        write="allow",
+        max_steps=5,
+        task_list=None,
+    ),
+]
+
+
 # ---- one example of every daemon event (core.subscribe) ----
 
 SUMMARY = SessionSummary(
@@ -107,7 +133,7 @@ DAEMON_EXAMPLES: list[Event] = [
 
 def test_every_event_type_has_an_example() -> None:
     union = typing.get_args(typing.get_args(Event.__value__)[0])
-    assert {type(e) for e in EXAMPLES + DAEMON_EXAMPLES} == set(union)
+    assert {type(e) for e in EXAMPLES + SESSION_EXAMPLES + DAEMON_EXAMPLES} == set(union)
 
 
 def test_daemon_event_types() -> None:
@@ -123,14 +149,18 @@ def test_session_closed_carries_nothing_but_its_type() -> None:
     assert SessionClosedEvent().model_dump(mode="json") == {"type": "session.closed"}
 
 
-@pytest.mark.parametrize("event", EXAMPLES + DAEMON_EXAMPLES, ids=lambda e: e.type)
+@pytest.mark.parametrize(
+    "event", EXAMPLES + SESSION_EXAMPLES + DAEMON_EXAMPLES, ids=lambda e: e.type
+)
 def test_event_round_trip(event: Event) -> None:
     assert parse_event(event.model_dump_json()) == event
 
 
 def test_event_types_match_the_agent_events() -> None:
     # Core translates agent events one to one; a renamed type on either side breaks that.
-    assert {e.type for e in EXAMPLES} == {
+    assert {e.type for e in EXAMPLES + SESSION_EXAMPLES} == {
+        "session.started",
+        "session.resumed",
         "turn.started",
         "llm.requested",
         "llm.replied",

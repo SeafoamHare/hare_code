@@ -27,7 +27,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hare_code.agent.events import EventBus, Handler, Record, TurnStarted
+from hare_code.agent.events import EventBus, Handler, Record, SessionEvent, TurnStarted
 from hare_code.agent.llm import LLM
 from hare_code.agent.loop import DEFAULT_MAX_STEPS, run_turn
 from hare_code.agent.messages import Message
@@ -64,7 +64,11 @@ class AgentRunner:
         max_steps: int = DEFAULT_MAX_STEPS,
         recorder: JsonlRecorder | None = None,
         replay_size: int = REPLAY_BUFFER_EVENTS,
+        opening: SessionEvent | None = None,
     ) -> None:
+        """opening: session.started (or session.resumed), emitted at once, so it is the
+        first record of the session file. A subscriber that comes later and wants it
+        subscribes with since_seq=0."""
         # Checked here: inside the turn task an error would only show up as turn.failed.
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -84,6 +88,8 @@ class AgentRunner:
         self._bus.subscribe(self._observe)
         if recorder is not None:
             self._bus.subscribe(recorder)
+        if opening is not None:
+            self._bus.emit(opening)
 
     @property
     def turns(self) -> int:

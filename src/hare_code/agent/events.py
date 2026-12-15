@@ -16,7 +16,13 @@ rely on the message already being in the history. tool.finished is the exception
 ToolFinished.
 
 These are internal events, free to change. hare_code.protocol.events is the wire format;
-hare_code.core.wire translates one into the other.
+hare_code.core.wire translates one into the other. Session files keep them, though, and a
+session is resumed from its file (docs/design/session-resume.md), so a change must still
+read the files recorded before it.
+
+Two events belong to no turn. session.started is the first record of every session and
+holds what the session was built with; session.resumed is written each time it is resumed
+from its file, with the settings it goes on with.
 """
 
 import logging
@@ -33,9 +39,53 @@ from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock
 log = logging.getLogger(__name__)
 
 
-class _Event(BaseModel):
+type LLMChoice = Literal["echo", "nim"]
+# A copy of hare_code.config.ToolMode: agent/ does not read Config. A test keeps them equal.
+type ToolMode = Literal["ask", "allow", "off"]
+
+
+class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
+
+class SessionSettings(_Model):
+    """What a session is built from, enough to build it again (agent_setup).
+
+    session_id: hare-core's id; `local-<pid>` for `hare chat --local`.
+    model: the model the LLM uses, the configured one already filled in; None for echo.
+    task_list: the name of the session's task directory; None when it has no task list.
+    The system prompt is not kept: it is made again from these, by the code of the day.
+    """
+
+    session_id: str = Field(min_length=1)
+    workspace: str = Field(min_length=1)
+    llm: LLMChoice
+    model: str | None
+    bash: ToolMode
+    write: ToolMode
+    max_steps: PositiveInt
+    task_list: str | None
+
+    def settings(self) -> "SessionSettings":
+        """Only the settings, without the event's type."""
+        return SessionSettings.model_validate(
+            {name: getattr(self, name) for name in SessionSettings.model_fields}
+        )
+
+
+class SessionStarted(SessionSettings):
+    """The first record of a session: what it was built with."""
+
+    type: Literal["session.started"] = "session.started"
+
+
+class SessionResumed(SessionSettings):
+    """The session was resumed from its file; it goes on with these settings."""
+
+    type: Literal["session.resumed"] = "session.resumed"
+
+
+class _Event(_Model):
     turn: PositiveInt  # 1 for the first turn of a session
 
 
@@ -137,8 +187,12 @@ class TurnCancelled(_Event):
     usage: Usage | None = None  # the calls that replied before the cancel
 
 
+type SessionEvent = SessionStarted | SessionResumed
+
 type AgentEvent = Annotated[
-    TurnStarted
+    SessionStarted
+    | SessionResumed
+    | TurnStarted
     | LLMRequested
     | LLMReplied
     | ToolStarted
