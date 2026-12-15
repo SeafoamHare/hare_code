@@ -1,13 +1,14 @@
 # 工具的安全鎖：每個工具先說清楚自己是什麼
 
-狀態：第一步（聲明）已實作（S5，分支 `S5`）。根據這些聲明決定要不要問人、能不能重試，是之後的步驟（[6](#6-不涵蓋的部分)）。
+狀態：已實作（S5，分支 `S5`）：第一步，每個工具聲明三件事（[2](#2-三個聲明)–[5](#5-沒聲明的工具)）；第二步，依 `effect` 決定要不要核准
+（[6](#6-依-effect-決定要不要核准)）。依 `idempotent` 決定能不能重試，是之後的步驟（[7](#7-不涵蓋的部分)）。
 
 前提：工具是凍結 dataclass `Tool` 的實例（`agent/tools/base.py`），由 `ToolRegistry` 統一查找、驗證、核准、限時
 （`agent/tools/registry.py`）。要不要核准，目前由每個工具自己的 `needs_approval` 決定；`read_only` 寫了但還沒人用。
 
-對應程式碼：修改 `agent/tools/base.py`（`Effect`、`Tool.params_model`、`Tool.effect`、`Tool.idempotent`）、
-`agent/tools/registry.py`、`agent/tools/__init__.py`，以及每個工具的定義（`read_file.py`、`list_dir.py`、`tasks.py`、
-`write_file.py`、`bash.py`）。
+對應程式碼：修改 `agent/tools/base.py`（`Effect`、`ASK_FROM`、`Tool.params_model`、`Tool.effect`、`Tool.idempotent`，
+`Tool.needs_approval` 改成由 `effect` 推出）、`agent/tools/registry.py`、`agent/tools/__init__.py`、`agent_setup.py`（`approver`），
+以及每個工具的定義（`read_file.py`、`list_dir.py`、`tasks.py`、`write_file.py`、`bash.py`）。
 
 ## 0. 為什麼需要
 
@@ -27,7 +28,7 @@
 
 - **沒說的，就當最危險。** `effect` 的預設是 `Effect.SYSTEM`，`idempotent` 的預設是 `False`。忘了聲明的工具只會被管得太嚴，不會太鬆。
 - **聲明的是工具最壞的情況，不是某一次呼叫。** `write_file` 的 `mode=overwrite` 重做一次沒事，但 `mode=append` 會多接一段，所以整個工具是 `idempotent=False`。
-- **一件事只寫一個地方。** `read_only` 不再是欄位，而是由 `effect is Effect.READ` 推出來，兩者不可能互相矛盾。
+- **一件事只寫一個地方。** `read_only` 和 `needs_approval` 不再是欄位，而是由 `effect` 推出來，不可能和它互相矛盾。
 - **聲明不是沙箱。** `effect` 是工具作者的承諾，不是執行時的限制；`bash` 宣告 `SYSTEM`，正是因為它什麼都可能做。
 
 ## 2. 三個聲明
@@ -86,7 +87,7 @@ READ_FILE = Tool(
 |---|---|
 | `input_model` | 改名為 `params_model` |
 | `read_only` | 從欄位改成 property：`effect is Effect.READ` |
-| `needs_approval` | 暫時不變。由 `effect` 推出要不要問人，是安全鎖的下一步 |
+| `needs_approval` | 從欄位改成 property：`effect >= ASK_FROM`（第 6 節） |
 | `timeout_s`、`describe` | 不變 |
 
 ## 5. 沒聲明的工具
@@ -96,19 +97,60 @@ Tool("plugin_x", "...", XInput, run)  # 沒寫 effect、idempotent
 # effect     -> Effect.SYSTEM
 # idempotent -> False
 # read_only  -> False
+# needs_approval -> True
 ```
 
-和 `bash` 受到一樣的對待。目前 `needs_approval` 還是各自設定，所以這一步只改變「工具說了什麼」；等安全鎖開始依 `effect`
-決定核准，沒聲明的工具就會和 `bash` 一樣，每次都要問人。
+和 `bash` 受到一樣的對待：每次執行前都要問人，而且不會被任何 `allow` 模式放行（第 6.2 節）。
 
-## 6. 不涵蓋的部分
+## 6. 依 `effect` 決定要不要核准
 
-- **依 `effect` 決定核准。** 例如 `READ`、`SESSION` 不問，`WORKSPACE`、`SYSTEM` 照 session 的模式問；`needs_approval` 屆時可能拿掉。
+### 6.1 門檻
+
+```python
+ASK_FROM = Effect.WORKSPACE
+
+
+class Tool:
+    @property
+    def needs_approval(self) -> bool:
+        return self.effect >= ASK_FROM
+```
+
+| `effect` | 要不要核准 | 工具 |
+|---|---|---|
+| `READ` | 不問 | `read_file`、`list_dir`、`task_get`、`task_list` |
+| `SESSION` | 不問：只改這次對話自己的任務清單，看得到、改得回來 | `task_create`、`task_update` |
+| `WORKSPACE` | 問，照 session 的模式 | `write_file` |
+| `SYSTEM` | 問，照 session 的模式 | `bash`，以及所有沒聲明的工具 |
+
+`ToolRegistry.run` 的步驟不變，仍然是「驗證輸入之後、執行之前，`needs_approval` 的工具先問」，只是答案改由 `effect` 決定。
+工具不能再自己說「我要問」或「我不用問」：想被問，就聲明更高的 `effect`。結果和改之前完全相同：原本 `needs_approval=True`
+的正好是 `write_file` 和 `bash`。
+
+### 6.2 沒有自己模式的工具：一律問人
+
+session 的模式（`--bash`、`--write`，[files 5.1](files.md#51-每個工具各自的模式)）是依工具名稱設定的。`agent_setup.approver` 原本在
+「開著的工具都是 `allow`」時直接回傳 `allow_all`，在「全部 `off`」時回傳 `None`。現在 `effect` 達到門檻的工具不只
+`bash` 和 `write_file`（例如沒聲明的工具），這兩個捷徑就有漏洞：
+
+| 情況 | 改之前 | 改之後 |
+|---|---|---|
+| `--bash allow --write allow`，再加一個沒聲明的工具 | `allow_all` 連它一起放行 | 它沒有自己的模式，所以問人 |
+| `--bash off --write off`，再加一個沒聲明的工具 | 沒有 approver，一律拒絕，有人在也不能核准 | 問人 |
+| 只有 `bash`、`write_file` | 照各自的模式 | 不變 |
+
+規則只有一條：**只有使用者明確設成 `allow` 的工具才不問，其他需要核准的都交給 `ask`。** 所以 `approver` 一定回傳一個
+approver，不再回傳 `None`；`allow_all` 只留給測試。`ToolContext.approver` 是 `None`（例如測試裡沒給）時，
+仍然一律拒絕，這是 registry 原本的行為。
+
+## 7. 不涵蓋的部分
+
+- **依 `effect` 而不是依工具名稱設定模式。** 例如 `--workspace-writes allow` 放行所有 `WORKSPACE` 的工具。目前只有兩個需要核准的工具，依名稱已經夠用。
 - **依 `idempotent` 決定重試。** 例如逾時或恢復 session 時，只自動重送 `idempotent=True` 的呼叫。
 - **依呼叫而不是依工具聲明。** 例如 `write_file` 的 `mode=overwrite` 其實可以重做；需要時再加一個依參數判斷的函式，預設仍用工具的聲明。
 - **把聲明送給 client。** `tool.started` 事件、核准畫面暫時不顯示 `effect`。
 
-## 7. 考慮過但沒採用
+## 8. 考慮過但沒採用
 
 | 做法 | 沒採用的原因 |
 |---|---|
@@ -116,15 +158,20 @@ Tool("plugin_x", "...", XInput, run)  # 沒寫 effect、idempotent
 | `effect` 預設 `None`，用來分辨「沒聲明」和「聲明為 `SYSTEM`」 | 每個用到它的地方都要處理 `None`；「沒聲明」由第 3 節的測試抓，比在執行時分辨更早 |
 | 保留 `read_only` 欄位，和 `effect` 並存 | 兩個欄位可能說法不同，例如 `read_only=True, effect=SYSTEM` |
 | 用字串（`"read"`、`"system"`）當 `effect` | 打錯字不會被發現，也不能比大小 |
+| 保留 `needs_approval` 欄位，讓工具可以覆寫門檻 | 又回到「說怎麼處理」而不是「說會做什麼」；`read_file` 寫上 `needs_approval=False, effect=SYSTEM` 也不會被發現 |
+| `SESSION` 也要問 | 每建一個任務都要按 y，被問煩了就會改成全部 `allow`，核准形同虛設（[files 0](files.md#0-為什麼需要)） |
 
-## 8. 測試
+## 9. 測試
 
 - `test_base.py`：沒聲明時 `effect` 是 `SYSTEM`、`idempotent` 是 `False`、`read_only` 是 `False`；`read_only` 跟著 `effect` 走；`Effect` 的順序。
 - `test_declarations.py`：第 3 節的表，對所有內建工具（`default_tools`、`task_tools`、`write_tools`、`bash_tools`）逐一比對，並確認表裡沒有多出或少掉的工具；每個工具都有 `extra="forbid"` 的 `params_model`；
-  在核准改由 `effect` 決定之前，`needs_approval` 必須正好等於 `effect >= WORKSPACE`，兩者不能說法不同。
+  只有 `write_file` 和 `bash` 需要核准。
+- `test_approval.py`：沒聲明的工具會被問；`READ`、`SESSION` 的工具不問也不發核准事件；`WORKSPACE`、`SYSTEM` 的工具會問。
+- `test_agent_setup.py`：沒有自己模式的工具，在全部 `allow`、全部 `off` 時都交給 `ask`；有模式的工具照舊。
 
-## 9. 實作步驟
+## 10. 實作步驟
 
 1. 這份文件。
 2. `base.py`：`Effect`、`params_model`、`effect`、`idempotent`，`read_only` 改成 property；`registry.py` 跟著改名。
 3. 每個工具寫上聲明；測試。
+4. `needs_approval` 改成由 `effect` 推出；`agent_setup.approver` 只放行設成 `allow` 的工具；測試裡的工具寫上各自的 `effect`。
