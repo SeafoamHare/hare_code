@@ -111,7 +111,7 @@ async def run_turn(
     """Run one turn and return the final assistant message (also the last entry of history)."""
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
-    _add_user_text(history, user_text)
+    add_user_text(history, user_text)
     turn = _turn_number(history)
     events.emit(TurnStarted(turn=turn, text=user_text))
     usages: list[Usage | None] = []  # one per reply, summed on every way out of the turn
@@ -138,7 +138,7 @@ async def run_turn(
                 events.emit(TurnFinished(turn=turn, steps=step, usage=total_usage(usages)))
                 return reply.message
             if reply.stop_reason == "max_tokens":
-                history.append(user(*(_cut_off(call) for call in calls)))
+                history.append(user(*(cut_off(call) for call in calls)))
                 continue
             stop = await _answer(history, calls, tools, events, turn, failures)
             if stop is not None:
@@ -153,7 +153,9 @@ async def run_turn(
         raise
 
 
-def _add_user_text(history: list[Message], text: str) -> None:
+def add_user_text(history: list[Message], text: str) -> None:
+    """The user's text as the next user message, or joined to the last one when the
+    history already ends with a user message. Also how agent.resume rebuilds it."""
     block = TextBlock(text=text)
     if history and history[-1].role == "user":
         history[-1] = Message(role="user", content=(*history[-1].content, block))
@@ -170,7 +172,8 @@ def _refuse_reused_ids(history: list[Message], reply: Message) -> None:
         raise HistoryError(f"the LLM reused tool_use id(s) {reused}; the reply was dropped")
 
 
-def _cut_off(call: ToolUseBlock) -> ToolResultBlock:
+def cut_off(call: ToolUseBlock) -> ToolResultBlock:
+    """The result of a call in a reply cut off by max_tokens: it was not run."""
     return ToolResultBlock(tool_use_id=call.id, content=CUT_OFF, is_error=True)
 
 
