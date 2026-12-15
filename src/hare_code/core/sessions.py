@@ -42,7 +42,6 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 
 from hare_code import agent_setup
@@ -259,8 +258,9 @@ class SessionRegistry:
                 LLM_UNAVAILABLE,
                 f"{command.llm} needs an API key: set NVIDIA_API_KEY where hare-core runs",
             )
-        recorder = self._recorder(session_id) if command.record else None
-        tasks = agent_setup.task_store(self._config, f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}")
+        name = agent_setup.session_name(session_id)
+        recorder = self._recorder(name) if command.record else None
+        tasks = agent_setup.task_store(self._config, name)
         bash = command.bash or self._config.bash
         write = command.write or self._config.write
         approvals = PendingApprovals(self._config.approval_timeout_s)
@@ -466,11 +466,11 @@ class SessionRegistry:
         except ValueError as exc:
             raise _bad_workspace(workspace, str(exc)) from exc
 
-    def _recorder(self, session_id: str) -> JsonlRecorder | None:
+    def _recorder(self, name: str) -> JsonlRecorder | None:
         session_dir = self._config.session_dir
         if session_dir is None:
             return None
-        path = session_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}.jsonl"
+        path = session_dir / f"{name}.jsonl"
         try:
             return JsonlRecorder(path)
         except OSError as exc:

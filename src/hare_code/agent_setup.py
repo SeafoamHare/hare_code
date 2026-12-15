@@ -7,6 +7,7 @@ shell, its tools and the system prompt.
 
 import functools
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -61,12 +62,20 @@ GUARD_LOG_NAME = "bash-guard.log"
 type LLMChoice = Literal["echo", "nim"]
 
 
+def session_name(label: str) -> str:
+    """`<YYYYmmdd-HHMMSS>-<label>`: the name of a new session's file and of its task list.
+
+    label: hare-core's session id, or the pid for `hare chat --local`. Taken once, so the
+    two names never differ by the second that passed between them.
+    """
+    return f"{datetime.now():%Y%m%d-%H%M%S}-{label}"
+
+
 def task_store(config: Config, name: str) -> TaskStore | None:
     """The task list of one session, in config.task_dir/name; None when task_dir is off.
 
-    name: `<YYYYmmdd-HHMMSS>-<session_id>` in hare-core, `<YYYYmmdd-HHMMSS>-<pid>` for
-    `hare chat --local`, as session files are named. The directory is made by the first
-    task, so a session that never plans leaves nothing behind.
+    name: session_name(...), the session file's name without .jsonl. The directory is
+    made by the first task, so a session that never plans leaves nothing behind.
     """
     return None if config.task_dir is None else TaskStore(config.task_dir / name)
 

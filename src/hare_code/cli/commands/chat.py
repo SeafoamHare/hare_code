@@ -50,7 +50,6 @@ import logging
 import os
 import sys
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 
 from hare_code import agent_setup
@@ -255,9 +254,10 @@ def _local(args: argparse.Namespace, config: Config) -> int:
     approver = agent_setup.approver(
         {"bash": bash, "write_file": write}, TerminalApprover(prompt, interactive=interactive)
     )
+    # The pid keeps two chats started in the same second apart.
+    name = agent_setup.session_name(str(os.getpid()))
     try:
-        # Named like the session file: <time>-<pid>, so two chats never share a task list.
-        tasks = task_store(config, f"{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}")
+        tasks = task_store(config, name)
         context = ToolContext(
             args.workspace or Path.cwd(), tasks=tasks, shell=shell, approver=approver
         )
@@ -270,7 +270,7 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         print(f"hare: cannot write logs to {config.log_dir}: {exc}", file=sys.stderr)
         return 2
 
-    session_file = _session_file(args, config)
+    session_file = _session_file(args, config, name)
     try:
         recorder = JsonlRecorder(session_file) if session_file else None
     except OSError as exc:
@@ -331,15 +331,14 @@ async def _turn(runner: AgentRunner, text: str) -> None:
     await runner.wait()
 
 
-def _session_file(args: argparse.Namespace, config: Config) -> Path | None:
+def _session_file(args: argparse.Namespace, config: Config, name: str) -> Path | None:
     if args.no_record:
         return None
     if args.record is not None:
         return Path(args.record)
     if config.session_dir is None:
         return None
-    # The pid keeps two chats started in the same second apart.
-    return config.session_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}.jsonl"
+    return config.session_dir / f"{name}.jsonl"
 
 
 def _make_llm(args: argparse.Namespace, config: Config) -> tuple[LLM | None, str]:
