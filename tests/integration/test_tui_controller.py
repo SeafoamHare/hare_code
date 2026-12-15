@@ -19,6 +19,7 @@ import pytest
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.llm import LLMReply
 from hare_code.agent.messages import Message
+from hare_code.agent.policy import DEFAULT_RULES, Rule, parse_rules
 from hare_code.agent.tools import ToolSpec
 from hare_code.config import Config
 from hare_code.core.app import build_dispatcher
@@ -152,10 +153,13 @@ async def hanging_server() -> AsyncIterator[SocketServer]:
 
 
 @contextlib.asynccontextmanager
-async def core(bash: ToolMode = "off", write: ToolMode = "off") -> AsyncIterator[int]:
-    """A real hare-core with these approval modes; EchoLLM runs `$ ...` and writes `> f: x`."""
+async def core(
+    bash: ToolMode = "off", write: ToolMode = "off", rules: Sequence[Rule] = DEFAULT_RULES
+) -> AsyncIterator[int]:
+    """A real hare-core with these approval modes and rules; EchoLLM runs `$ ...` and writes
+    `> f: x`."""
     config = Config(session_dir=None, log_dir=None, task_dir=None, bash=bash, write=write)
-    sessions = SessionRegistry(config)
+    sessions = SessionRegistry(config, rules=rules)
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()
     try:
@@ -696,6 +700,30 @@ async def test_n_denies_with_a_reason(workspace: Path) -> None:
         assert re.search(
             r"denied \(c\d+\): the user denied it: not in this repo\n", view.transcript()
         )
+        assert not (workspace / "made").exists()
+
+
+async def test_the_users_rules_decide_without_asking_and_say_which(workspace: Path) -> None:
+    # docs/design/tool-policy.md: an allow rule runs it, a deny rule refuses it, and the
+    # TUI is left waiting for neither.
+    rules = parse_rules(deny=["bash(touch *)"], allow=["bash(echo *)"])
+    async with core(bash="ask", rules=rules) as port, running(port, workspace) as (tui, view):
+        await tui.submit("$ echo hi from a rule")
+        await until(lambda: "hi from a rule" in view.transcript())
+        (session_id,) = view.sessions
+        await until(lambda: state(view, session_id) == "idle")
+        assert "\n  approved (rule bash(echo *))\n  ok bash  " in view.transcript()
+        assert view.waiting is None
+
+        await tui.submit("$ touch made")
+        await until(lambda: "denied by rule" in view.transcript())
+        await until(lambda: state(view, session_id) == "idle")
+        assert (
+            "  error bash  0ms  bash was not run: denied by rule bash(touch *). "
+            in view.transcript()
+        )
+        assert view.waiting is None
+        assert "waits for approval" not in view.status
         assert not (workspace / "made").exists()
 
 
