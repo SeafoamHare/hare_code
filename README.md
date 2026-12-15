@@ -103,26 +103,30 @@ uv run hare replay
 
 ### 終端機介面
 
-`hare tui` 也連到 `hare-core`。上方列出 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），
-下方是選中那個 session 的完整過程，最底下是輸入框：
+`hare tui` 也連到 `hare-core`，可以看 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），
+並在任何一個裡面對話。對話直接印進終端機的捲動紀錄，可以往回捲、搜尋、複製，結束後也還在；
+只有最下面三行（輸入列、狀態列、按鍵提示）會重畫：
 
 ```bash
 uv run hare tui
 ```
 
 ```text
- session     state    turns  last      tokens  llm       workspace
- s-c49d9008  idle     1      finished  -       fake LLM  /Users/you/project
- s-5723b8d3  running  2      finished  -       fake LLM  /Users/you/project
-─────────────────────────────────────────────────────────────────────────
+hare tui: hare-core 127.0.0.1:7437. /help lists the commands, Ctrl+D quits.
+── s-c49d9008 · fake LLM · /Users/you/project ──
 > README.md 有幾行？
   -> read_file path=README.md
   ok read_file  1ms
 (fake LLM) README.md: 135 lines
+
+> _
+ s-c49d9008 · fake LLM · /Users/you/project │ 2 sessions: 1 running, 1 idle
+esc stop turn  ^d quit  /sessions  /watch N  /new  /close  /help
 ```
 
-用方向鍵選另一個 session，會從它的第一個事件重播。Enter 在選中的 session 開始一輪（還沒有 session 時會先建立一個），
-Ctrl+N 開新的 session，Esc 停掉正在跑的這一輪，Ctrl+W 關閉 session，Ctrl+Q 離開。
+Enter 在看著的 session 開始一輪（還沒有 session 時會先建立一個），Esc 停掉正在跑的這一輪，Ctrl+D 離開。
+`/sessions` 列出所有 session 和編號，`/watch 2` 換看另一個，`/new` 開新的，`/close` 關掉看著的這個，
+`/help` 列出全部指令。設計見[這裡](docs/design/tui-scrollback.md)。
 
 ## 開發
 
@@ -158,7 +162,7 @@ src/hare_code/
     tasks/        任務清單：模型、依賴規則、一個任務一個 JSON 檔的 TaskStore
   core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
-  tui/          hare tui：Textual 寫的終端機介面
+  tui/          hare tui：controller.py 管做什麼，scrollback.py 用 prompt_toolkit 顯示
   rpc_client.py 所有 client 共用的連線與呼叫
   agent_setup.py 建 LLM、任務清單、工具和 system prompt（--local 和 hare-core 共用）
   config.py     環境變數與 .env
@@ -178,4 +182,5 @@ scripts/
 - [任務清單](docs/design/tasks.md)：AI 自己列任務，一邊做一邊更新；依賴規則與測試
 - [`bash` 工具](docs/design/bash.md)：讓模型執行指令，並由使用者核准
 - [`list_dir` 與 `write_file`](docs/design/files.md)：看目錄、寫檔案，以及被截斷的工具呼叫
+- [`hare tui` 改成滾屏風格](docs/design/tui-scrollback.md)：對話印進終端機的捲動紀錄，只有底部幾行即時重畫
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

@@ -104,7 +104,7 @@ class SessionCreateCommand(_Payload):
         default=None, description="null: hare-core's configured NIM model"
     )
     max_steps: PositiveInt | None = Field(
-        default=None, description="null: the agent loop's default"
+        default=None, description="null: hare-core's HARE_MAX_STEPS"
     )
     record: bool = Field(
         default=True, description="Write a session file to hare-core's session_dir"

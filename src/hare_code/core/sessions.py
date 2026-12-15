@@ -57,7 +57,6 @@ from hare_code.agent.events import (
     TurnStarted,
 )
 from hare_code.agent.llm import LLM, Usage
-from hare_code.agent.loop import DEFAULT_MAX_STEPS
 from hare_code.agent.openai_chat import HttpObserver
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
@@ -279,7 +278,7 @@ class SessionRegistry:
             system=agent_setup.system_prompt(
                 tasks=tasks is not None, bash=shell is not None, write=writes
             ),
-            max_steps=command.max_steps or DEFAULT_MAX_STEPS,
+            max_steps=command.max_steps or self._config.max_steps,
             recorder=recorder,
         )
         use = _Use(self._clock)

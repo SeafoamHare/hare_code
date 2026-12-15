@@ -782,7 +782,7 @@ There is no API key field on purpose: keys live only in hare-core's environment.
         }
       ],
       "default": null,
-      "description": "null: the agent loop's default",
+      "description": "null: hare-core's HARE_MAX_STEPS",
       "title": "Max Steps"
     },
     "record": {

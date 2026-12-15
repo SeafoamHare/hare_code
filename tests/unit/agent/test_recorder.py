@@ -1,6 +1,7 @@
 """JsonlRecorder writes one line per Record at once; read_records reads them back."""
 
 import logging
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -38,6 +39,32 @@ def test_creates_parent_directories(tmp_path: Path) -> None:
     with JsonlRecorder(path) as recorder:
         recorder(RECORDS[0])
     assert path.exists()
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_a_session_file_is_private(tmp_path: Path) -> None:
+    """It holds what tools returned: a `cat .env` too. The same as the trace (0700 / 0600)."""
+    path = tmp_path / "sessions" / "s1.jsonl"
+    with JsonlRecorder(path) as recorder:
+        recorder(RECORDS[0])
+    assert mode(path) == 0o600
+    assert mode(path.parent) == 0o700
+
+
+def test_an_existing_directory_and_file_keep_their_modes(tmp_path: Path) -> None:
+    """A directory the user set up (HARE_SESSION_DIR, --record) is theirs to keep as it is."""
+    directory = tmp_path / "shared"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    path = directory / "s1.jsonl"
+    path.write_text("")
+    path.chmod(0o640)
+    with JsonlRecorder(path) as recorder:
+        recorder(RECORDS[0])
+    assert (mode(directory), mode(path)) == (0o755, 0o640)
 
 
 def test_appends_to_an_existing_file(tmp_path: Path) -> None:

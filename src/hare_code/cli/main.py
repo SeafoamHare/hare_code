@@ -5,7 +5,6 @@ import math
 import sys
 from pathlib import Path
 
-from hare_code.agent.loop import DEFAULT_MAX_STEPS
 from hare_code.cli.commands import chat, ping, replay, trace, version
 from hare_code.config import TOOL_MODES, Config, ConfigError, get_config, with_overrides
 
@@ -62,8 +61,8 @@ def _session_options(config: Config) -> argparse.ArgumentParser:
     options.add_argument(
         "--max-steps",
         type=int,
-        default=DEFAULT_MAX_STEPS,
-        help="LLM calls allowed per turn (default: %(default)s)",
+        help="LLM calls allowed per turn (default: HARE_MAX_STEPS where the session runs, "
+        "hare-core's or this process's with --local; else 20)",
     )
     return options
 
@@ -112,9 +111,10 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         "tui",
         parents=[_connection_options(config), _session_options(config)],
         help="watch every session in hare-core and chat in any of them",
-        description="A terminal UI on hare-core: every session, the chosen one's turns, "
-        "and a prompt. The session flags apply to the sessions it starts. Ctrl+N new "
-        "session, Esc stop the turn, Ctrl+W close the session, Ctrl+Q quit.",
+        description="A terminal UI on hare-core: the watched session's turns go to the "
+        "terminal's scrollback, a prompt and a status line stay below. The session flags "
+        "apply to the sessions it starts. Esc stops the turn, Ctrl+D quits, /help lists "
+        "the commands (/sessions, /watch N, /new, /close).",
     )
     tui_parser.add_argument(
         "--no-record",
@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
             except ConfigError as exc:
                 print(f"hare: invalid config: {exc}", file=sys.stderr)
                 return 2
-            # Imported here: Textual takes longer to import than every other command runs.
+            # Imported here: prompt_toolkit takes longer to import than `hare ping` runs.
             from hare_code.cli.commands import tui
 
             return tui.run(args, config)

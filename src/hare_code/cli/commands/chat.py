@@ -86,7 +86,7 @@ type ReadLine = Callable[[str], str]
 
 def run(args: argparse.Namespace, config: Config) -> int:
     """Without --local, cli.main has already checked --host, --port and --timeout."""
-    if args.max_steps < 1:
+    if args.max_steps is not None and args.max_steps < 1:
         print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
         return 2
     if not args.local and args.record is not None:
@@ -205,7 +205,7 @@ def session_command(args: argparse.Namespace) -> SessionCreateCommand:
         workspace=str((args.workspace or Path.cwd()).absolute()),
         llm=args.llm,
         model=args.model or None,  # --model "": the configured one, as with --local
-        max_steps=args.max_steps,
+        max_steps=args.max_steps,  # None: hare-core's HARE_MAX_STEPS
         record=not args.no_record,
         bash=args.bash,  # None: hare-core's HARE_BASH
         write=args.write,  # None: hare-core's HARE_WRITE
@@ -281,7 +281,7 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         llm=llm,
         tools=ToolRegistry(session_tools(context, write=write != "off"), context),
         system=system_prompt(tasks=tasks is not None, bash=shell is not None, write=write != "off"),
-        max_steps=args.max_steps,
+        max_steps=args.max_steps or config.max_steps,
         recorder=recorder,
     )
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)

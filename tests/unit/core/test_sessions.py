@@ -318,6 +318,34 @@ async def test_max_steps_reaches_the_runner(registry: SessionRegistry, workspace
     await connection.until("turn.failed")
 
 
+async def test_hare_max_steps_is_the_default(sessions_dir: Path, workspace: Path) -> None:
+    registry = SessionRegistry(Config(session_dir=sessions_dir, log_dir=None, max_steps=1))
+    try:
+        session_id = await create(registry, workspace)
+        connection = FakeConnection()
+        await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+        await registry.start_turn(
+            TurnStartCommand(session_id=session_id, text="README.md"), connection
+        )
+        await connection.until("turn.failed")  # Echo needs two calls for a file question
+    finally:
+        await registry.aclose()
+
+
+async def test_max_steps_given_beats_hare_max_steps(sessions_dir: Path, workspace: Path) -> None:
+    registry = SessionRegistry(Config(session_dir=sessions_dir, log_dir=None, max_steps=1))
+    try:
+        session_id = await create(registry, workspace, max_steps=2)
+        connection = FakeConnection()
+        await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+        await registry.start_turn(
+            TurnStartCommand(session_id=session_id, text="README.md"), connection
+        )
+        await connection.until("turn.finished")
+    finally:
+        await registry.aclose()
+
+
 async def test_subscribing_late_can_replay_the_turn(
     registry: SessionRegistry, workspace: Path
 ) -> None:

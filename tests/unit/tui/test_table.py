@@ -1,7 +1,7 @@
 """How the TUI's overview table shows one session."""
 
 from hare_code.protocol.common import SessionSummary, TokenUsage
-from hare_code.tui.table import COLUMNS, row
+from hare_code.tui.table import COLUMNS, lines, row
 
 
 def summary(**fields: object) -> SessionSummary:
@@ -37,3 +37,20 @@ def test_tokens_so_far() -> None:
     cells = row(summary(turns=1, last_outcome="finished", usage=usage))
 
     assert cells[4] == "in 2602 out 104"
+
+
+def test_the_list_lines_up_its_columns_and_marks_the_watched_session() -> None:
+    a = summary(session_id="s-a", workspace="/a")
+    b = summary(
+        session_id="s-bbbbbbbb", state="running", turns=12, last_outcome="failed", workspace="/b"
+    )
+
+    assert lines([(1, a), (3, b)], "s-bbbbbbbb") == [
+        "   #  session     state    turns  last    tokens  llm       workspace",
+        "   1  s-a         idle     0      -       -       fake LLM  /a",
+        "*  3  s-bbbbbbbb  running  12     failed  -       fake LLM  /b",
+    ]
+
+
+def test_no_sessions() -> None:
+    assert lines([], None) == ["(no sessions)"]

@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from hare_code.agent.loop import DEFAULT_MAX_STEPS
 from hare_code.agent.openai_chat import DEFAULT_MAX_TOKENS
 from hare_code.config import (
     Config,
@@ -54,6 +55,7 @@ def test_unrelated_variables_are_ignored() -> None:
         pytest.param({"HARE_BASH_ENV": "JAVA_*"}, "HARE_BASH_ENV", id="bash-env-wildcard"),
         pytest.param({"HARE_BASH_ENV": "A B"}, "HARE_BASH_ENV", id="bash-env-space"),
         pytest.param({"HARE_APPROVAL_TIMEOUT": "0"}, "HARE_APPROVAL_TIMEOUT", id="approval-zero"),
+        pytest.param({"HARE_MAX_STEPS": "0"}, "HARE_MAX_STEPS", id="max-steps-zero"),
     ],
 )
 def test_bad_value_names_the_variable(environ: dict[str, str], variable: str) -> None:
@@ -162,6 +164,17 @@ def test_flag_can_disable_the_log_file() -> None:
 def test_bad_flag_names_the_flag() -> None:
     with pytest.raises(ConfigError, match="--log-level"):
         with_overrides(Config(), log_level="LOUD")
+
+
+# ---- the step limit
+
+
+def test_max_steps_defaults_to_the_loops_own() -> None:
+    assert Config().max_steps == DEFAULT_MAX_STEPS
+
+
+def test_max_steps_is_read() -> None:
+    assert load_config({"HARE_MAX_STEPS": "60"}).max_steps == 60
 
 
 # ---- NVIDIA NIM

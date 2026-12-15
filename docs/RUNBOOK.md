@@ -19,6 +19,7 @@
 | `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
+| `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
@@ -47,8 +48,8 @@ cp .env.example .env
 
 | 結束碼 | `hare ping` | `hare-core` | `hare chat` | `hare tui` | `hare replay` |
 |---|---|---|---|---|---|
-| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | Ctrl+Q | 整個檔案都顯示完 |
-| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`、對話途中和它斷線，或 session 被別的 client 關掉 | 連不到 `hare-core`，或途中和它斷線；原因在畫面還原後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
+| 0 | 收到 pong | 收到 Ctrl+C 或 `kill`（SIGTERM）後正常關閉 | Ctrl+D 或輸入結束 | Ctrl+D 或 `/quit` | 整個檔案都顯示完 |
+| 1 | ping 失敗（見下方各種錯誤） | 無法監聽，包括已經有一個 `hare-core` 在跑 | 連不到 `hare-core`、對話途中和它斷線，或 session 被別的 client 關掉 | 連不到 `hare-core`，或途中和它斷線；原因在底部三行清掉後印到 stderr | 沒有可回放的檔案，或檔案讀不到、已損壞 |
 | 2 | 設定無效，或命令列參數錯誤 | 同左，或 log 目錄無法建立 | 同左，或 log、session 檔無法寫入，或 `hare-core` 不肯建立 session（缺金鑰、workspace 不對） | 設定無效、命令列參數錯誤，或 log 無法寫入 | 設定無效，或命令列參數錯誤 |
 | 129 | — | — | 終端機被關掉（SIGHUP），已關閉自己的 session | 同左 | — |
 | 130 | — | 關閉途中又按了一次 Ctrl+C，沒等進行中的請求就結束 | 在提示字元按 Ctrl+C | — | — |
@@ -71,7 +72,7 @@ cp .env.example .env
 | `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`（透過 `hare-core` 時是它那邊的），沒有就結束碼 2 |
 | `--model NAME` | `--llm nim` 用的模型，取代 `HARE_NIM_MODEL`；可用的模型見 `GET $HARE_NIM_BASE_URL/models` |
 | `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕。送給 `hare-core` 前會先轉成絕對路徑 |
-| `--max-steps N` | 一輪最多呼叫幾次 LLM，預設 20 |
+| `--max-steps N` | 一輪最多呼叫幾次 LLM。沒給時用 session 所在處的 `HARE_MAX_STEPS`（透過 `hare-core` 看它的，`--local` 看自己的），再沒有就是 20 |
 | `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
 | `--bash ask\|allow\|off` | 這個 session 的 `bash` 模式，取代 `HARE_BASH`，見 [bash 與核准](#bash-與核准) |
@@ -85,26 +86,37 @@ cp .env.example .env
 
 ### hare tui
 
-`hare tui` 連到 `hare-core`，畫面由上而下是：所有 session 的概覽（`core.subscribe`）、選中那個 session 的過程、
-狀態列（session、LLM、workspace）、輸入框。它接受和 `hare chat` 一樣的 `--host`、`--port`、`--timeout`，
-以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`、`--bash`，後面這幾個用在它自己建立的 session。
+`hare tui` 連到 `hare-core`（`core.subscribe`），把看著的那個 session 的過程印進終端機的捲動紀錄，
+最下面三行是輸入列、狀態列（看著的 session、LLM、workspace，以及各狀態的 session 數）、按鍵提示（[設計](design/tui-scrollback.md)）。
+它接受和 `hare chat` 一樣的 `--host`、`--port`、`--timeout`，
+以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`、`--bash`、`--write`，後面這幾個用在它自己建立的 session。
 
-| 按鍵 | 作用 |
+| 按鍵或指令 | 作用 |
 |---|---|
-| 方向鍵 | 選另一個 session：退訂原本的，訂閱新的並從頭重播（`since_seq=0`） |
-| Enter（輸入框） | 在選中的 session 開始一輪；沒有選中的 session 時先建立一個。`hare-core` 不接受時，文字留在輸入框裡 |
-| Enter（表格） | 選游標所在的 session，用在關掉 session 之後 |
-| Ctrl+N | 建立新的 session 並選中它 |
-| Esc | 停掉選中的 session 正在跑的這一輪（`turn.cancel`） |
-| Ctrl+W | 關閉選中的 session（`session.close`），不論是誰建立的 |
-| Ctrl+Q | 離開，並關閉這個 TUI 自己建立的 session；別人的 session 不動 |
+| Enter | 在看著的 session 開始一輪；沒有看著的 session 時先建立一個。`hare-core` 不接受時，文字留在輸入列 |
+| Esc | 停掉看著的 session 正在跑的這一輪（`turn.cancel`） |
+| Ctrl+C | 有一輪在跑時同 Esc；沒有時清空輸入列 |
+| Ctrl+D（輸入列是空的） | 離開，並關閉這個 TUI 自己建立的 session；別人的 session 不動 |
+| Tab | 補完指令，以及 `/watch` 後面的 session；有好幾個時列在上面 |
+| `/sessions` | 把所有 session 的表格（編號、狀態、輪數、token……）印出來，`*` 是看著的那個 |
+| `/watch N` | 換看第 N 個 session，`N` 也可以是 session id 的開頭。退訂原本的，訂閱新的 |
+| `/new` | 建立新的 session 並看它 |
+| `/close` | 關閉看著的 session（`session.close`），不論是誰建立的 |
+| `/quit` | 同 Ctrl+D |
+| `/help` | 列出這些指令 |
+| `//文字` | 把以 `/` 開頭的文字送給模型（去掉一個 `/`） |
 
-- session 是共用的：別的終端機的 `hare chat` 開的 session 也會出現在表格裡，也可以在 TUI 裡對它下指令。
-- 選中的 session 在等核准時（表格裡是 `waiting`），輸入框改成回答核准：`y` 執行一次、`a` 這個 session 裡同樣的指令都執行、
-  `n` 拒絕，`n` 後面可以接理由（`n 用 uv 不要用 pip`），模型會讀到。有好幾個在等時，回答最早的那個。
-- 選中的 session 關閉之後，不會自動改選別的 session，免得打到一半的字送進別人的 session；在表格裡選一個，或直接輸入來開新的。
-- 重播只到 `hare-core` 緩衝區保留的最近 1000 個事件；更早的事件只在 session 檔裡，畫面上會註明從第幾個事件開始。
-- log 只寫到 `$HARE_LOG_DIR/hare-tui.log`，不寫 stderr，免得弄亂畫面。
+- 其他按鍵和 readline 一樣：Ctrl+W 刪一個字、Ctrl+A／Ctrl+E 到行首行尾、方向鍵和 Ctrl+P／Ctrl+N 翻之前送過的文字。
+- session 是共用的：別的終端機的 `hare chat` 開的 session 也看得到，也可以在 TUI 裡對它下指令。
+- 編號是 session 在這個 TUI 出現的順序，關掉的 session 不會讓編號重排。
+- 開始看一個 session 時先印一行 `── s-… · LLM · workspace ──`。第一次看它時從頭重播；回到看過的 session 只印之後的新事件，
+  沒有新的就印 `(nothing new)`。重播只到 `hare-core` 緩衝區保留的最近 1000 個事件，更早的會註明「只在 session 檔裡」。
+- 看著的 session 在等核准時，輸入列換成 `allow? [y] once [a] ... [n] no >`：`y` 執行一次、`a` 這個 session 裡同樣的指令
+  （或寫同一個檔）都允許、`n` 拒絕，`n` 後面可以接理由（`n 用 uv 不要用 pip`），模型會讀到。有好幾個在等時，回答最早的那個。
+  等待時 `/` 開頭的指令照常可以用。別的 session 在等核准時，狀態列的 `waiting` 數字會增加，用 `/watch` 過去回答。
+- 看著的 session 關閉之後，不會自動改看別的 session，免得打到一半的字送進別人的 session；用 `/watch` 選一個，或直接輸入來開新的。
+- 印出來的內容裡的控制字元（例如指令輸出裡的 `\x1b[2J`）會原樣以文字顯示，不會控制終端機。`hare chat` 和 `hare replay` 也一樣。
+- 錯誤和提示印成 `hare: ` 開頭的一行。log 只寫到 `$HARE_LOG_DIR/hare-tui.log`，不寫 stderr，免得弄亂畫面。
 
 #### 關掉終端機或 `kill` 時
 
@@ -124,11 +136,11 @@ client 被 `kill -9`、當掉，或結束時 `hare-core` 沒有回應，它的 s
 原本的 client 也可能回來，所以 `hare-core` 不會在斷線時就關閉它，而是等下面三點連續成立 `HARE_SESSION_IDLE_HOURS`（預設 24 小時）：
 
 - 沒有 turn 在跑。
-- 沒有連線訂閱它，也就是沒有 `hare chat` 在用、沒有 `hare tui` 選中它。只出現在 TUI 的表格裡不算。
-- 建立它的那條連線已經斷了。所以 `hare tui` 開著時，它建立的 session 就算沒選中也不會被關。
+- 沒有連線訂閱它，也就是沒有 `hare chat` 在用、沒有 `hare tui` 在看它。只出現在 `/sessions` 裡不算。
+- 建立它的那條連線已經斷了。所以 `hare tui` 開著時，它建立的 session 就算沒在看也不會被關。
 
 有人訂閱或開始一輪，就重新計時。電腦睡眠的時間不算。大約每分鐘檢查一次，關閉時 log 會有一筆
-`closing a session nobody uses`，`hare tui` 的表格也會移除那一列。
+`closing a session nobody uses`，`hare tui` 的 `/sessions` 也不再列出它。
 
 關閉後對話歷史就沒了，不能接著聊；記錄檔還在，可以用 `hare replay` 看。用 `--no-record` 建立的沒有記錄檔，內容會完全消失。
 
@@ -162,6 +174,13 @@ client 被 `kill -9`、當掉，或結束時 `hare-core` 沒有回應，它的 s
 401 是金鑰錯，404 多半是模型名稱錯，這兩種不重試。
 
 `hare replay FILE` 照原樣重播一個記錄檔；不給檔案時，重播 `HARE_SESSION_DIR` 裡最近寫入的那一個。
+
+記錄檔裡有工具回傳的完整內容，模型 `cat .env` 的結果也在裡面，所以新的記錄檔是 `0600`，需要新建的目錄是 `0700`，和 trace 一樣。
+已經存在的目錄和檔案不改權限（可能是你特意設定的）；在這個規則之前建立的，可以自己收緊：
+
+```bash
+chmod 700 ~/.hare/sessions && chmod 600 ~/.hare/sessions/*.jsonl
+```
 
 ### 生命週期
 
@@ -472,12 +491,12 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 
 ### `hare: another client closed this session in hare-core`
 
-別的 client 關掉了這個 session（例如在 `hare tui` 按 Ctrl+W），結束碼 1。重新執行 `hare chat` 會開一個新的。
+別的 client 關掉了這個 session（例如在 `hare tui` 用 `/close`），結束碼 1。重新執行 `hare chat` 會開一個新的。
 
-### `hare tui` 的表格裡有沒人在用的 session
+### `hare tui` 的 `/sessions` 裡有沒人在用的 session
 
 建立它的 client 沒有機會清理就結束了：被 `kill -9`、當掉，或當時 `hare-core` 沒有回應。24 小時沒人用，`hare-core` 就會自動關閉它
-（[規則](#沒人用的-session)）。不想等的話，在 `hare tui` 裡選中它，按 Ctrl+W 關閉；記錄檔不受影響。
+（[規則](#沒人用的-session)）。不想等的話，在 `hare tui` 裡 `/watch` 它，再 `/close`；記錄檔不受影響。
 
 ### session 自己不見了，`hare-core.log` 有 `closing a session nobody uses`
 
@@ -549,10 +568,20 @@ agent 沒有回應就斷線了。
 - 用別的工具（例如 `nc`）送出超過 1 MiB（`MAX_LINE_BYTES`）的一行：agent 已經無法判斷訊息在哪裡結束，只能斷線。`hare` 自己送出前會先檢查。
 - agent 當掉或被結束了：看它的 stderr。
 
+### `turn failed: MaxStepsExceededError: no final answer after N LLM calls`
+
+模型在一輪裡呼叫了 N 次 LLM，還沒給出最後的回答。常見原因是工作本身步驟多：任務清單也要花步數，
+每個 `task_create`、`task_update` 都是一次工具呼叫，模型沒有在同一則回覆裡一次送出好幾個的話，每個就是一步。
+例如 5 個任務，建立 5 步、開始和完成各 5 步，光是規劃就用掉 15 步，20 步的預設很快就用完。
+
+- 對話可以直接繼續：送一則「繼續」，模型會接著做，任務清單也還在。
+- 經常遇到就調高：這次用 `--max-steps 60`；要改預設就設 `HARE_MAX_STEPS`，透過 `hare-core` 時要設在 `hare-core` 那邊，改完重啟它。
+- 同一個錯誤一直重複的話，不會走到這裡：第 3 次就以 `RepeatedToolFailureError` 結束，見下一節。
+
 ### `turn failed: RepeatedToolFailureError: ...`
 
 例如 `task_update failed 3 times in this turn with the same error: #2 cannot be started: it is blocked by #1 (pending)`。
-模型在同一個 turn 裡，第 3 次碰到同一個工具回傳一模一樣的錯誤，所以 turn 提早結束，不必等到 20 步的上限。
+模型在同一個 turn 裡，第 3 次碰到同一個工具回傳一模一樣的錯誤，所以 turn 提早結束，不必等到步數上限（`HARE_MAX_STEPS`，預設 20）。
 冒號後面就是那個錯誤，它會說明卡在哪裡。
 
 對話可以直接繼續：下一則訊息會接在同一份 history 後面，計數也會重新開始。
@@ -596,7 +625,7 @@ agent 沒有回應就斷線了。
 ### `bash was not run: no one approved it within 10m`
 
 透過 `hare-core` 的 session 在等核准，但 `HARE_APPROVAL_TIMEOUT` 秒內沒有任何 client 回答，例如 `hare chat`
-被斷線後沒人在看。`hare tui` 的表格裡，`waiting` 的 session 就是在等核准。
+被斷線後沒人在看。`hare tui` 的狀態列和 `/sessions` 裡，`waiting` 的 session 就是在等核准。
 
 ### `bash needs approval, and no one can approve it in this session`
 

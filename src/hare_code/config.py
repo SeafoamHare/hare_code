@@ -44,6 +44,7 @@ ENV_VARS = {
     "bash_env": "HARE_BASH_ENV",
     "write": "HARE_WRITE",
     "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
+    "max_steps": "HARE_MAX_STEPS",
     # The provider's own variable name, so a key already exported for other tools works.
     "nim_api_key": "NVIDIA_API_KEY",
     "nim_model": "HARE_NIM_MODEL",
@@ -93,6 +94,11 @@ class Config(BaseModel):
     write: ToolMode = "ask"
     # hare-core denies a command nobody approved within this many seconds.
     approval_timeout_s: float = Field(default=600, gt=0, allow_inf_nan=False)
+    # LLM calls a turn may make, where the session runs (hare-core, or --local); --max-steps
+    # and session.create's max_steps beat it. Planning takes calls too: each task_create
+    # and task_update is one unless the model asks for several at once. The default is
+    # agent/loop.py's DEFAULT_MAX_STEPS.
+    max_steps: int = Field(default=20, ge=1)
 
     # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
     nim_api_key: SecretStr | None = None

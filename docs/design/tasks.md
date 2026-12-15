@@ -301,7 +301,8 @@ loop 在每個 turn 記住（工具名稱、錯誤內容）出現的次數：
 - 只計算工具真的執行後回傳的錯誤。取消（`INTERRUPTED`、`NOT_STARTED`）和輸出被截斷（`CUT_OFF`）不算。
 - 計數只在同一個 turn 內有效。下一個 turn 有使用者的新訊息，情況可能已經不同。
 
-原本最多 20 步的上限（`DEFAULT_MAX_STEPS`）仍然保留，擋的是「每次都失敗得不一樣」的情況。
+原本最多 20 步的上限（`DEFAULT_MAX_STEPS`，可以用 `HARE_MAX_STEPS` 或 `--max-steps` 調整）仍然保留，擋的是「每次都失敗得不一樣」的情況。
+規劃本身也會用掉步數（每個 `task_create`、`task_update` 都是一次工具呼叫），多步驟的工作常常需要調高上限；RUNBOOK 的故障排查有說明。
 
 **3. 拿掉 blocker 要看得見。** `task_update` 每移除一個原本存在的 blocker，回覆就多一行，寫出那個 blocker 當時的狀態：
 

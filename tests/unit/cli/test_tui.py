@@ -1,6 +1,6 @@
 """`hare tui` as a command: its flags, and what it does with the app's outcome.
 
-The app itself is tested against a real hare-core in tests/integration/test_tui.py.
+The app itself is tested against a real hare-core in tests/integration/test_tui_*.py.
 """
 
 from pathlib import Path
@@ -13,7 +13,7 @@ from hare_code.protocol.commands import SessionCreateCommand
 
 
 class FakeApp:
-    """Stands in for HareTui: remembers how it was made, ends as told."""
+    """Stands in for ScrollbackTui: remembers how it was made, ends as told."""
 
     made: list["FakeApp"]
     ending: tuple[int, str | None] = (0, None)
@@ -33,7 +33,7 @@ class FakeApp:
 @pytest.fixture
 def app(home: Path, monkeypatch: pytest.MonkeyPatch) -> type[FakeApp]:
     FakeApp.made, FakeApp.ending = [], (0, None)
-    monkeypatch.setattr(tui, "HareTui", FakeApp)
+    monkeypatch.setattr(tui, "ScrollbackTui", FakeApp)
     return FakeApp
 
 
