@@ -3,8 +3,10 @@
     tools = ToolRegistry(default_tools(), ToolContext(workspace=Path.cwd()))
     result = await tools.run(tool_use_block)
 
-Adding a tool: write its input model and function in a module here (see read_file.py),
-wrap them in a Tool, and add it to default_tools.
+Adding a tool: write its params model and function in a module here (see read_file.py),
+wrap them in a Tool that declares its effect and whether it is idempotent (a tool that
+does not is taken as the most dangerous kind, docs/design/tool-safety.md), add it to
+default_tools, and to the table in tests/unit/agent/tools/test_declarations.py.
 
 The task tools (tasks.py) are kept apart: a session offers them only when it has a task
 list, that is when its ToolContext has `tasks`. bash (bash.py) likewise needs `shell`, and
@@ -13,7 +15,7 @@ write_file (write_file.py) a session whose --write is not off. Both ask for appr
 
 from typing import Any
 
-from hare_code.agent.tools.base import Tool, ToolContext, ToolError, ToolSpec
+from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError, ToolSpec
 from hare_code.agent.tools.bash import BASH
 from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.read_file import READ_FILE
@@ -48,6 +50,7 @@ __all__ = [
     "MAX_RESULT_CHARS",
     "READ_FILE",
     "WRITE_FILE",
+    "Effect",
     "Tool",
     "ToolContext",
     "ToolError",

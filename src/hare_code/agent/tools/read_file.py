@@ -15,7 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hare_code.agent.tools.base import Tool, ToolContext, ToolError
+from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
 
 MAX_LINES = 2000
 MAX_LINE_CHARS = 2000
@@ -93,7 +93,8 @@ READ_FILE = Tool(
         "Read a text file in the workspace. Returns its lines prefixed with line numbers. "
         f"Reads at most {MAX_LINES} lines per call; use offset to read further."
     ),
-    input_model=ReadFileInput,
+    params_model=ReadFileInput,
     func=read_file,
-    read_only=True,
+    effect=Effect.READ,
+    idempotent=True,
 )

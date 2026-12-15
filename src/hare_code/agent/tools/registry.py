@@ -100,7 +100,7 @@ class ToolRegistry:
         if set(call.input) == {INVALID_ARGUMENTS_KEY}:
             return _error(call, _not_json(tool.name, call.input[INVALID_ARGUMENTS_KEY]))
         try:
-            args = tool.input_model.model_validate(call.input)
+            args = tool.params_model.model_validate(call.input)
         except ValidationError as exc:
             return _error(call, f"invalid input for {tool.name}: {_describe(exc)}")
 

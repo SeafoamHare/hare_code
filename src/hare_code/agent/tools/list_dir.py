@@ -21,7 +21,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hare_code.agent.tools.base import Tool, ToolContext, ToolError
+from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
 
 MAX_DEPTH = 5
 MAX_ENTRIES = 500
@@ -129,7 +129,8 @@ LIST_DIR = Tool(
         f"At most {MAX_ENTRIES} entries. Large generated directories (.git, node_modules, "
         "__pycache__, ...) are named but not listed; give one as path to list it."
     ),
-    input_model=ListDirInput,
+    params_model=ListDirInput,
     func=list_dir,
-    read_only=True,
+    effect=Effect.READ,
+    idempotent=True,
 )

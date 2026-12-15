@@ -27,7 +27,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from hare_code.agent.approval import Shown
-from hare_code.agent.tools.base import CURRENT_CALL_ID, CURRENT_SHOWN, Tool, ToolContext, ToolError
+from hare_code.agent.tools.base import (
+    CURRENT_CALL_ID,
+    CURRENT_SHOWN,
+    Effect,
+    Tool,
+    ToolContext,
+    ToolError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -223,8 +230,9 @@ WRITE_FILE = Tool(
         "The user may have to approve each write and sees it as a diff, so give a short "
         "description of the change."
     ),
-    input_model=WriteFileInput,
+    params_model=WriteFileInput,
     func=write_file,
+    effect=Effect.WORKSPACE,
     needs_approval=True,
     describe=describe,
 )

@@ -1,8 +1,13 @@
-"""What a tool is: its input model, the function that runs it, and the context it runs in.
+"""What a tool is: its params model, the function that runs it, and the context it runs in.
 
 A tool only writes its own logic. ToolRegistry does the shared work around it: looks it
-up, validates the input against `input_model`, applies the timeout, turns failures into
+up, validates the input against `params_model`, applies the timeout, turns failures into
 error results and caps the output.
+
+Every tool also says what it is (docs/design/tool-safety.md): what its parameters look
+like (`params_model`), what it can change (`effect`) and whether running it twice is safe
+(`idempotent`). A tool that does not say is taken as the most dangerous kind:
+Effect.SYSTEM, not idempotent.
 
     class ReadFileInput(BaseModel):
         path: str = Field(description="File path, relative to the workspace root")
@@ -11,13 +16,17 @@ error results and caps the output.
         path = ctx.resolve(args.path)   # ToolError if it leaves the workspace
         ...
 
-    READ_FILE = Tool("read_file", "Read a text file", ReadFileInput, read_file, read_only=True)
+    READ_FILE = Tool(
+        "read_file", "Read a text file", ReadFileInput, read_file,
+        effect=Effect.READ, idempotent=True,
+    )
 """
 
 import re
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -36,6 +45,22 @@ HARE_BASH_RUN)."""
 CURRENT_SHOWN: ContextVar[Shown | None] = ContextVar("current_shown", default=None)
 """What the person approved for the call running in this task (None: it needed no
 approval), set by ToolRegistry.run; write_file checks its `base` before writing."""
+
+
+class Effect(IntEnum):
+    """What a tool can change, from least to most dangerous; compare them with < and >=.
+
+    READ       changes nothing
+    SESSION    only this session's own state (its task list)
+    WORKSPACE  files in the workspace
+    SYSTEM     anything at all: files outside the workspace, processes, the network.
+               Also what a tool that does not declare its effect is taken to do.
+    """
+
+    READ = 1
+    SESSION = 2
+    WORKSPACE = 3
+    SYSTEM = 4
 
 
 class ToolSpec(BaseModel):
@@ -96,11 +121,17 @@ class ToolContext:
 class Tool[I: BaseModel]:
     """A tool the model can call.
 
-    `input_model` is both the schema the model sees and the validator for what it sends.
+    `params_model` is both the schema the model sees and the validator for what it sends.
     Leave it non-strict: models sometimes send "10" for 10, and accepting that saves a
     wasted round. Set extra="forbid" so the schema says additionalProperties: false.
 
-    `read_only` is not used yet; parallel runs will rely on it.
+    `effect`: the most the tool can change, over every input it accepts (Effect).
+    `idempotent`: running the same call twice leaves the same state as running it once;
+    what it answers may differ. Like `effect`, it holds for every input: write_file is not
+    idempotent, because mode=append is not. Both default to the most dangerous value, so
+    a tool that does not declare them is treated like bash.
+
+    `read_only` follows from `effect`; parallel runs will rely on it.
 
     `needs_approval`: ToolRegistry asks the context's approver before every run.
     `describe` turns the validated input into what the person approving sees; without
@@ -111,9 +142,10 @@ class Tool[I: BaseModel]:
 
     name: str
     description: str
-    input_model: type[I]
+    params_model: type[I]
     func: Callable[[I, ToolContext], Awaitable[str]]
-    read_only: bool = False
+    effect: Effect = Effect.SYSTEM
+    idempotent: bool = False
     timeout_s: float = 30.0
     needs_approval: bool = False
     describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
@@ -124,9 +156,13 @@ class Tool[I: BaseModel]:
         if self.timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
 
+    @property
+    def read_only(self) -> bool:
+        return self.effect is Effect.READ
+
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name=self.name,
             description=self.description,
-            input_schema=self.input_model.model_json_schema(),
+            input_schema=self.params_model.model_json_schema(),
         )
