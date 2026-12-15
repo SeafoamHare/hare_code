@@ -52,6 +52,10 @@ ERROR_CODES = [
     ("SESSION_NOT_FOUND", "`session_id` 不存在或已經關閉"),
     ("TURN_IN_PROGRESS", "這個 session 已經有 turn 在執行"),
     ("LLM_UNAVAILABLE", "選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY`"),
+    (
+        "SESSION_OPEN",
+        "`session.resume` 的 session 還開著，或另一個 hare 行程正在寫它的 session 檔；`data.session_id`",
+    ),
 ]
 
 

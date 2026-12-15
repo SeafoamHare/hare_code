@@ -14,6 +14,8 @@ from hare_code.agent.events import (
     LLMReplied,
     LLMRequested,
     Record,
+    SessionResumed,
+    SessionStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -60,9 +62,32 @@ ONE_OF_EACH: list[AgentEvent] = [
 ]
 
 
+SETTINGS = dict[str, typing.Any](
+    session_id="s-1a2b3c4d",
+    workspace="/work",
+    llm="nim",
+    model="z-ai/glm-5.3-flash",
+    bash="ask",
+    write="off",
+    max_steps=20,
+    task_list="20261216-101530-s-1a2b3c4d",
+)
+SESSION_EVENTS: list[AgentEvent] = [SessionStarted(**SETTINGS), SessionResumed(**SETTINGS)]
+
+
 def test_every_agent_event_type_is_covered() -> None:
     union = typing.get_args(typing.get_args(AgentEvent.__value__)[0])
-    assert {type(e) for e in ONE_OF_EACH} == set(union)
+    assert {type(e) for e in ONE_OF_EACH + SESSION_EVENTS} == set(union)
+
+
+@pytest.mark.parametrize("event", SESSION_EVENTS, ids=lambda e: e.type)
+def test_session_events_carry_the_settings_but_not_the_id(event: AgentEvent) -> None:
+    """The id is the notification's own session_id."""
+    got = wire_event(event)
+    assert got.type == event.type
+    assert got.model_dump(exclude={"type"}) == {
+        key: value for key, value in SETTINGS.items() if key != "session_id"
+    }
 
 
 @pytest.mark.parametrize("event", ONE_OF_EACH, ids=lambda e: e.type)

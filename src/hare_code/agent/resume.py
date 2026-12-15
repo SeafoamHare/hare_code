@@ -1,0 +1,304 @@
+"""Resuming a session: its history and state, rebuilt from the records of its session file.
+
+    records = list(read_records(path))
+    restored = restore(records, tail_size=1000)  # ResumeError when it cannot be resumed
+    restored.history                             # what the model saw before the session closed
+
+The session file is the only record kept (docs/design/session-resume.md 2). The history is
+what its events add up to, by the loop's own rules (agent/loop.py):
+
+    turn.started    the text joins the last user message, or starts a new one
+    llm.replied     the reply; cut off by max_tokens with tool calls: CUT_OFF for each
+    tool.started    the call began
+    tool.finished   the call's result, as it went into the history
+    approval.*      nothing: they come between a call's tool.started and tool.finished
+    other events, and the end of the records, first settle the calls still unanswered
+
+Settling answers every call of the last reply in one user message, in order: its
+tool.finished result if it has one, INTERRUPTED if it started, NOT_STARTED if not. That
+is what a cancel leaves (a turn is cancelled only while a tool runs, after its
+tool.started), and a crash leaves the same: a tool cut off midway may have done part of
+its work. A test holds the rules to the loop: the history an AgentRunner built and the one
+rebuilt from its records are equal.
+
+open_to_resume does the whole of it for a file: it locks the file first (JsonlRecorder),
+so nobody else appends to it while it is read, and the recorder it returns goes on
+writing to it.
+
+A crash may also leave a turn without an end. closing_events gives what a cancel would
+have emitted, ending with turn.failed, so every turn.started in the file still has one end.
+They change nothing in the rebuilt history.
+"""
+
+import logging
+import os
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydantic import ValidationError
+
+from hare_code.agent.events import (
+    AgentEvent,
+    ApprovalRequested,
+    ApprovalResolved,
+    LLMReplied,
+    Record,
+    SessionEvent,
+    SessionResumed,
+    SessionSettings,
+    SessionStarted,
+    ToolFinished,
+    ToolStarted,
+    TurnCancelled,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
+from hare_code.agent.llm import Usage, total_usage
+from hare_code.agent.loop import INTERRUPTED, NOT_STARTED, add_user_text, cut_off
+from hare_code.agent.messages import (
+    HistoryError,
+    Message,
+    ToolResultBlock,
+    ToolUseBlock,
+    user,
+    validate_history,
+)
+from hare_code.agent.recorder import JsonlRecorder, RecordFileError, read_records
+
+log = logging.getLogger(__name__)
+
+type Outcome = Literal["finished", "failed", "cancelled"]
+_OUTCOMES: dict[type, Outcome] = {
+    TurnFinished: "finished",
+    TurnFailed: "failed",
+    TurnCancelled: "cancelled",
+}
+
+# turn.failed's error for a turn that a crash left without an end.
+PROCESS_ENDED = "the process ended before this turn did"
+
+
+class ResumeError(ValueError):
+    """The records cannot be resumed: a file from before resuming existed, or a history
+    that would not be valid to send."""
+
+
+@dataclass(frozen=True)
+class OpenTurn:
+    """A turn the file has no end for: the process stopped while it ran."""
+
+    turn: int
+    unfinished: tuple[ToolUseBlock, ...]  # calls that started and never finished
+    usage: Usage | None  # what its replies cost, as turn.failed carries it
+
+
+@dataclass(frozen=True)
+class Restored:
+    history: tuple[Message, ...]
+    settings: SessionSettings  # of the last session.started or session.resumed
+    last_seq: int
+    turns: int  # turns started so far
+    open_turn: OpenTurn | None
+    tail: tuple[Record, ...]  # the last records, for the runner's replay buffer
+    # How the last turn that ended, ended, and what the session's turns cost, as hare-core
+    # sums them up: turns that reported no usage are left out.
+    last_outcome: Outcome | None = None
+    usage: Usage | None = None
+
+
+class _Rebuild:
+    def __init__(self) -> None:
+        self.history: list[Message] = []
+        self._calls: tuple[ToolUseBlock, ...] = ()  # the last reply's, still unanswered
+        self._started: set[str] = set()
+        self._results: dict[str, ToolResultBlock] = {}
+
+    def add(self, event: AgentEvent) -> None:
+        match event:
+            case ToolStarted(call=call):
+                self._started.add(call.id)
+            case ToolFinished(result=result):
+                self._results[result.tool_use_id] = result
+            case ApprovalRequested() | ApprovalResolved():
+                pass  # between a call's tool.started and its tool.finished
+            case TurnStarted(text=text):
+                self.settle()
+                add_user_text(self.history, text)
+            case LLMReplied(message=message, stop_reason=stop_reason):
+                self.settle()
+                self.history.append(message)
+                calls = message.tool_uses
+                if calls and stop_reason == "max_tokens":
+                    self.history.append(user(*(cut_off(call) for call in calls)))
+                else:
+                    self._calls = calls
+            case _:
+                self.settle()
+
+    def settle(self) -> None:
+        """Answer the last reply's calls, if they are still unanswered."""
+        if not self._calls:
+            return
+        self.history.append(user(*(self._result(call) for call in self._calls)))
+        self._calls, self._started, self._results = (), set(), {}
+
+    def unfinished(self) -> tuple[ToolUseBlock, ...]:
+        """The calls that started and have no result yet."""
+        started, results = self._started, self._results
+        return tuple(c for c in self._calls if c.id in started and c.id not in results)
+
+    def _result(self, call: ToolUseBlock) -> ToolResultBlock:
+        if call.id in self._results:
+            return self._results[call.id]
+        content = INTERRUPTED if call.id in self._started else NOT_STARTED
+        return ToolResultBlock(tool_use_id=call.id, content=content, is_error=True)
+
+
+def rebuild_history(records: Iterable[Record]) -> list[Message]:
+    """The history these records add up to, as the loop built it."""
+    rebuild = _Rebuild()
+    for record in records:
+        rebuild.add(record.event)
+    rebuild.settle()
+    return rebuild.history
+
+
+def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
+    """Everything needed to go on with the session these records are of.
+
+    The first record must be session.started: an older file does not say what the session
+    was built with. Raises ResumeError otherwise, or when the rebuilt history is not one
+    the LLM would accept.
+    """
+    if not records or not isinstance(records[0].event, SessionStarted):
+        raise ResumeError("the session file was recorded before sessions could be resumed")
+    rebuild = _Rebuild()
+    settings: SessionEvent = records[0].event
+    turns = 0
+    open_turn: int | None = None
+    usages: list[Usage | None] = []
+    last_outcome: Outcome | None = None
+    spent: Usage | None = None
+    for record in records:
+        event = record.event
+        rebuild.add(event)
+        match event:
+            case SessionStarted() | SessionResumed():
+                settings = event
+            case TurnStarted(turn=turn):
+                turns, open_turn, usages = turn, turn, []
+            case LLMReplied(usage=usage):
+                usages.append(usage)
+            case TurnFinished() | TurnFailed() | TurnCancelled():
+                open_turn = None
+                last_outcome = _OUTCOMES[type(event)]
+                if event.usage is not None:
+                    spent = event.usage if spent is None else spent + event.usage
+            case _:
+                pass
+    unfinished = rebuild.unfinished()
+    rebuild.settle()
+    _check(rebuild.history)
+    return Restored(
+        history=tuple(rebuild.history),
+        settings=settings.settings(),
+        last_seq=records[-1].seq,
+        turns=turns,
+        open_turn=(
+            None
+            if open_turn is None
+            else OpenTurn(turn=open_turn, unfinished=unfinished, usage=total_usage(usages))
+        ),
+        tail=tuple(records[-tail_size:]),
+        last_outcome=last_outcome,
+        usage=spent,
+    )
+
+
+def closing_events(open_turn: OpenTurn) -> list[AgentEvent]:
+    """What a cancel would have emitted for this turn, ending it with turn.failed."""
+    events: list[AgentEvent] = [
+        ToolFinished(
+            turn=open_turn.turn,
+            name=call.name,
+            result=ToolResultBlock(tool_use_id=call.id, content=INTERRUPTED, is_error=True),
+            duration_ms=0,
+        )
+        for call in open_turn.unfinished
+    ]
+    events.append(TurnFailed(turn=open_turn.turn, error=PROCESS_ENDED, usage=open_turn.usage))
+    return events
+
+
+def _check(history: Sequence[Message]) -> None:
+    """Raise ResumeError unless the next turn's text makes `history` valid to send."""
+    if not history:
+        return
+    after_next_text = list(history)
+    add_user_text(after_next_text, "next")
+    try:
+        validate_history(after_next_text)
+    except HistoryError as exc:
+        raise ResumeError(f"the history rebuilt from the session file is not valid: {exc}") from exc
+
+
+def open_to_resume(path: Path, *, tail_size: int) -> tuple[JsonlRecorder, Restored]:
+    """Lock the session file at `path`, read it, and restore the session.
+
+    The recorder returned holds the lock and appends to the same file; the caller closes
+    it (the runner does, in aclose). Raises FileNotFoundError when there is no such file,
+    FileInUseError (an OSError) when another hare process records to it, and ResumeError
+    when it cannot be resumed.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"no such session file: {path}")
+    recorder = JsonlRecorder(path)  # the lock, before anything is read
+    try:
+        _end_last_line(path)
+        restored = restore(list(read_records(path)), tail_size=tail_size)
+    except (RecordFileError, UnicodeDecodeError) as exc:
+        recorder.close()
+        raise ResumeError(f"damaged session file: {exc}") from exc
+    except BaseException:
+        recorder.close()
+        raise
+    return recorder, restored
+
+
+def _end_last_line(path: Path) -> None:
+    """Make the file end with a whole line, so the next record starts a line of its own.
+
+    A crash mid-write leaves a last line without its newline. read_records skips it, but
+    a record appended to it would make one bad line in the middle of the file, and the
+    file could never be read again. Such a line is cut off, since it was never readable;
+    one that is a whole record without its newline only gets the newline.
+    """
+    with path.open("r+b") as file:
+        size = file.seek(0, os.SEEK_END)
+        if size == 0:
+            return
+        file.seek(size - 1)
+        if file.read(1) == b"\n":
+            return
+        start = size
+        while start > 0:
+            step = min(64 * 1024, start)
+            start -= step
+            file.seek(start)
+            newline = file.read(step).rfind(b"\n")
+            if newline >= 0:
+                start += newline + 1
+                break
+        file.seek(start)
+        last = file.read()
+        try:
+            Record.model_validate_json(last)
+        except ValidationError:
+            log.warning("cutting off a last line a crash left", extra={"path": str(path)})
+            file.truncate(start)
+        else:
+            file.seek(size)
+            file.write(b"\n")

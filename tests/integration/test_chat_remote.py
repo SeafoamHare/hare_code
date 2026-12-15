@@ -510,3 +510,57 @@ def test_a_piped_chat_denies_at_once_instead_of_leaving_hare_core_waiting(
     out = capsys.readouterr().out
     assert re.search(rf"  denied \(c\d+\): {re.escape(NO_TERMINAL)}\n", out)
     assert not (home / "made").exists()
+
+
+# ---- --resume
+
+
+def test_resume_goes_on_with_a_closed_session_in_hare_core(
+    home: Path,
+    start_daemon: StartDaemon,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    daemon = start_daemon()
+    port = ["--port", str(daemon.port)]
+    pipe(monkeypatch, "hello\n")
+    assert main(["chat", *port]) == 0
+    (session_file,) = daemon.session_dir.glob("*.jsonl")
+    session_id = session_id_of(session_file)
+    capsys.readouterr()
+
+    pipe(monkeypatch, "again\n")
+    assert main(["chat", *port, "--resume"]) == 0  # the newest that is not open
+
+    out, err = capsys.readouterr()
+    assert out == "> again\n(fake LLM) You said: again\n\n"
+    assert err == (
+        f"hare: resumed {session_id} (workspace {home})\n"
+        f"hare: hare-core is recording to {session_file}\n"
+    )
+    assert list(daemon.session_dir.glob("*.jsonl")) == [session_file]
+    assert main(["replay", str(session_file)]) == 0
+    assert capsys.readouterr().out == (
+        "> hello\n(fake LLM) You said: hello\n\n── resumed ──\n> again\n"
+        "(fake LLM) You said: again\n\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--resume", "s-nothere"], "hare-core has no session s-nothere to resume"),
+        (["--resume"], "hare-core has no session to resume"),
+        (["--resume", "s-1", "--workspace", "."], "drop --workspace"),
+    ],
+)
+def test_what_hare_core_cannot_resume(
+    home: Path,
+    start_daemon: StartDaemon,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    message: str,
+) -> None:
+    daemon = start_daemon()
+    assert main(["chat", "--port", str(daemon.port), *flags]) == 2
+    assert message in capsys.readouterr().err

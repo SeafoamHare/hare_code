@@ -6,6 +6,7 @@ import pytest
 from pydantic import SecretStr
 
 from hare_code.agent.approval import Approval, ApprovalRequest, allow_all
+from hare_code.agent.events import SessionSettings
 from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.tools import ToolContext
 from hare_code.agent_setup import (
@@ -14,6 +15,7 @@ from hare_code.agent_setup import (
     WRITE_PROMPT,
     approver,
     make_llm,
+    resumed_settings,
     session_tools,
     system_prompt,
     task_store,
@@ -101,3 +103,37 @@ async def test_each_tool_is_approved_by_its_own_mode() -> None:
     assert await approve(request("write_file")) == Approval(
         "deny", by="terminal", reason="asked about write_file"
     )
+
+
+# ---- the settings a resumed session goes on with ----
+
+RECORDED = SessionSettings(
+    session_id="s-1",
+    workspace="/work",
+    llm="nim",
+    model="recorded-model",
+    bash="allow",
+    write="off",
+    max_steps=7,
+    task_list="20261216-101530-s-1",
+)
+CONFIG = Config(nim_model="configured-model", bash="ask", write="ask", max_steps=20)
+
+
+def test_resuming_keeps_the_recorded_settings_not_the_configured_ones() -> None:
+    assert resumed_settings(RECORDED, CONFIG) == RECORDED
+
+
+def test_what_is_asked_for_changes_them() -> None:
+    got = resumed_settings(RECORDED, CONFIG, bash="ask", write="allow", max_steps=3, model="m")
+    assert got == RECORDED.model_copy(
+        update={"bash": "ask", "write": "allow", "max_steps": 3, "model": "m"}
+    )
+
+
+def test_a_model_is_kept_only_with_its_llm() -> None:
+    assert resumed_settings(RECORDED, CONFIG, llm="nim").model == "recorded-model"
+    assert resumed_settings(RECORDED, CONFIG, llm="echo").model is None
+    echo = RECORDED.model_copy(update={"llm": "echo", "model": None})
+    assert resumed_settings(echo, CONFIG, llm="nim").model == "configured-model"
+    assert resumed_settings(RECORDED, CONFIG, model="").model == "configured-model"

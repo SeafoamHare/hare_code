@@ -31,9 +31,8 @@ def _session_options(config: Config) -> argparse.ArgumentParser:
     options.add_argument(
         "--llm",
         choices=("echo", "nim"),
-        default="echo",
         help="echo: a fake LLM, no network; nim: a real model on NVIDIA NIM, needs "
-        "NVIDIA_API_KEY (default: %(default)s)",
+        "NVIDIA_API_KEY (default: echo; with --resume, the session's)",
     )
     options.add_argument(
         "--model",
@@ -106,6 +105,16 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         "HARE_SESSION_DIR; through hare-core, hare-core's HARE_SESSION_DIR)",
     )
     recording.add_argument("--no-record", action="store_true", help="do not record the session")
+    recording.add_argument(
+        "--resume",
+        nargs="?",
+        const="",
+        metavar="ID|FILE",
+        help="go on with a session from its session file, where it was left: hare-core's "
+        "session ID (default: its newest that is not open), or with --local, FILE "
+        "(default: the newest in HARE_SESSION_DIR). It keeps its workspace and its "
+        "settings; --llm, --model, --bash, --write and --max-steps change them",
+    )
 
     tui_parser = commands.add_parser(
         "tui",
@@ -114,7 +123,7 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         description="A terminal UI on hare-core: the watched session's turns go to the "
         "terminal's scrollback, a prompt and a status line stay below. The session flags "
         "apply to the sessions it starts. Esc stops the turn, Ctrl+D quits, /help lists "
-        "the commands (/sessions, /watch N, /new, /close).",
+        "the commands (/sessions, /watch N, /new, /resume, /close).",
     )
     tui_parser.add_argument(
         "--no-record",

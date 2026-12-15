@@ -9,14 +9,17 @@ import io
 import os
 import re
 import signal
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import SessionResumed, SessionStarted, TurnStarted
 from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.messages import Message, ToolUseBlock, assistant
+from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.tools import ToolSpec
 from hare_code.cli.approval_prompt import NO_TERMINAL
 from hare_code.cli.commands import chat
@@ -77,6 +80,125 @@ def test_record_and_no_record_cannot_be_combined(home: Path) -> None:
     assert exit_info.value.code == 2
 
 
+# ---- resuming (--local) ----
+
+
+def chat_once(monkeypatch: pytest.MonkeyPatch, text: str, *argv: str) -> int:
+    pipe(monkeypatch, text)
+    return main(["chat", "--local", *argv])
+
+
+def test_resume_goes_on_with_the_newest_session(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert chat_once(monkeypatch, "hello\n", "--bash", "allow") == 0
+    (session,) = (home / "sessions").glob("*.jsonl")
+    capsys.readouterr()
+
+    llm = ScriptedLLM([assistant("I remember")])
+    monkeypatch.setattr(chat, "_make_llm", lambda *_: (llm, "scripted LLM"))
+    assert chat_once(monkeypatch, "again\n", "--resume") == 0
+
+    out, err = capsys.readouterr()
+    assert out == "> again\nI remember\n\n"  # the old turns are not printed again
+    assert err == (
+        f"hare: resumed local-{os.getpid()} (1 turns, workspace {home})\n"
+        f"hare: recording to {session}\n"
+    )
+    assert [m.text for m in llm.calls[0].messages] == [
+        "hello",
+        "(fake LLM) You said: hello",
+        "again",
+    ]
+    assert list((home / "sessions").glob("*.jsonl")) == [session]  # the same file
+    events = [r.event for r in read_records(session)]
+    resumed = events[5]
+    assert isinstance(resumed, SessionResumed)
+    # The recorded settings, not HARE_BASH (off): bash stays allowed.
+    assert (resumed.bash, resumed.write, resumed.llm) == ("allow", "off", "echo")
+
+
+def test_resume_a_chosen_file_with_new_settings(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert chat_once(monkeypatch, "hello\n", "--record", "mine.jsonl") == 0
+    assert chat_once(monkeypatch, "again\n", "--resume", "mine.jsonl", "--max-steps", "3") == 0
+
+    events = [r.event for r in read_records(home / "mine.jsonl")]
+    assert [e.type for e in events if isinstance(e, SessionStarted | SessionResumed)] == [
+        "session.started",
+        "session.resumed",
+    ]
+    assert isinstance(events[5], SessionResumed) and events[5].max_steps == 3
+    assert events[6] == TurnStarted(turn=2, text="again")
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--resume", "none.jsonl"], "no such session file: none.jsonl"),
+        (["--resume", "old.jsonl"], "recorded before sessions could be resumed"),
+        (["--resume", "mine.jsonl", "--workspace", "."], "drop --workspace"),
+    ],
+)
+def test_what_cannot_be_resumed(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    message: str,
+) -> None:
+    (home / "old.jsonl").write_text(
+        '{"seq":1,"at":"2026-12-07T16:00:00+00:00","event":'
+        '{"type":"turn.started","turn":1,"text":"hi"}}\n'
+    )
+    assert chat_once(monkeypatch, "hello\n", *argv) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_resume_skips_a_session_another_hare_process_has_open(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    older, newer = home / "sessions" / "older.jsonl", home / "sessions" / "newer.jsonl"
+    assert chat_once(monkeypatch, "hello\n", "--record", str(older)) == 0
+    assert chat_once(monkeypatch, "hi\n", "--record", str(newer)) == 0
+    os.utime(newer, (time.time() + 5, time.time() + 5))  # newest, whatever the clock
+    capsys.readouterr()
+
+    with JsonlRecorder(newer):  # another hare process records to it
+        assert chat_once(monkeypatch, "again\n", "--resume") == 0
+        assert chat_once(monkeypatch, "more\n", "--resume") == 0  # older is closed again
+    assert "in use" not in capsys.readouterr().err
+    texts = [r.event.text for r in read_records(older) if isinstance(r.event, TurnStarted)]
+    assert texts == ["hello", "again", "more"]
+
+
+def test_nothing_to_resume_when_every_session_is_in_use(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    only = home / "sessions" / "only.jsonl"
+    assert chat_once(monkeypatch, "hello\n", "--record", str(only)) == 0
+    capsys.readouterr()
+
+    with JsonlRecorder(only):
+        assert chat_once(monkeypatch, "again\n", "--resume") == 2
+    assert "every session in" in capsys.readouterr().err
+
+
+def test_nothing_to_resume(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert chat_once(monkeypatch, "hello\n", "--resume") == 2
+    assert "no session to resume in" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("other", [["--no-record"], ["--record", "x.jsonl"]])
+def test_resume_cannot_be_combined_with_recording_flags(home: Path, other: list[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["chat", "--local", "--resume", "s.jsonl", *other])
+    assert exit_info.value.code == 2
+
+
 # ---- piped input
 
 
@@ -97,7 +219,9 @@ def test_piped_chat_prints_like_a_replay(
 def test_record_to_a_chosen_file(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pipe(monkeypatch, "hello\n")
     assert main(["chat", "--local", "--record", "mine/s.jsonl"]) == 0
-    assert (home / "mine" / "s.jsonl").read_text().count("\n") == 4  # one turn, 4 events
+    assert (home / "mine" / "s.jsonl").read_text().count(
+        "\n"
+    ) == 5  # session.started, one turn of 4 events
     assert not (home / "sessions").exists()
 
 

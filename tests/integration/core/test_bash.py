@@ -17,8 +17,11 @@ from hare_code.core.app import build_dispatcher
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
 from hare_code.protocol.commands import (
+    EmptyResult,
+    SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
+    SessionResumeCommand,
     SessionSubscribeCommand,
     SubscribedResult,
     ToolApproveCommand,
@@ -256,3 +259,33 @@ async def test_remote_session_stops_asking_when_someone_else_answers(
 
     assert withdrawn.is_set()
     assert (workspace / "made").exists()
+
+
+async def test_a_resumed_session_asks_again_what_was_allowed_for_it(
+    server: SocketServer, workspace: Path
+) -> None:
+    # An allow_session holds while the session runs; resuming starts a new run of it
+    # (docs/design/session-resume.md 5.6).
+    client = await connect(server)
+    try:
+        session_id = (await new_session(client, workspace)).session_id
+        await start_turn(client, session_id, "$ echo again >> log")
+        (request,) = await client.until(ApprovalRequestedEvent)
+        assert await client.approve(session_id, request.call_id, "allow_session")
+        await client.until(TurnFinishedEvent)
+        assert client.rpc is not None
+        close = SessionCloseCommand(session_id=session_id)
+        await client.rpc.call(SessionCloseCommand.METHOD, close, EmptyResult)
+
+        resume = SessionResumeCommand(session_id=session_id)
+        await client.rpc.call(SessionResumeCommand.METHOD, resume, SessionCreatedResult)
+        await subscribe(client, session_id)  # replays the file's last events
+        client.events.clear()
+        await start_turn(client, session_id, "$ echo again >> log")
+        (request,) = await client.until(ApprovalRequestedEvent)
+        assert await client.approve(session_id, request.call_id, "allow")
+        await client.until(TurnFinishedEvent)
+    finally:
+        await client.close()
+
+    assert (workspace / "log").read_text() == "again\nagain\n"

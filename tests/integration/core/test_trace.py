@@ -165,15 +165,18 @@ async def test_one_turn_on_one_timeline(tmp_path: Path) -> None:
     assert reply > start
     assert records[reply] == RpcResponse(conn="c1", id=request.id, result={"turn": 1})
 
-    # Every session event went to c1 only, after it happened.
+    # Every session event went to c1 only, after it happened. session.started came before
+    # anyone could subscribe, so it went to nobody.
     events = [r for r in records if isinstance(r, EventRecord)]
+    assert events[0].type == "session.started"
     assert [r.type for r in events] == [
+        "session.started",
         "turn.started",
         "llm.requested",
         "llm.replied",
         "turn.finished",
     ]
-    for event in events:
+    for event in events[1:]:
         pushes = [
             i
             for i, r in enumerate(records)
@@ -204,7 +207,7 @@ async def test_one_turn_on_one_timeline(tmp_path: Path) -> None:
         ("LLMHttpResponse", 2, 200),
     ]
     assert all((r.session_id, r.turn, r.step) == (session_id, 1, 1) for _, r in http)
-    requested, replied = records.index(events[1]), records.index(events[2])
+    requested, replied = records.index(events[2]), records.index(events[3])
     assert all(requested < i < replied for i, _ in http)
     # What the trace says was sent is what the API got.
     assert [r.body for _, r in http if isinstance(r, LLMHttpRequest)] == sent_to_api

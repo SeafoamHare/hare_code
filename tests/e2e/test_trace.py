@@ -50,6 +50,7 @@ def test_a_chat_through_hare_core_is_traced(
     methods = [r["method"] for r in records if r["kind"] == "rpc.request"]
     assert methods[:3] == ["session.create", "session.subscribe", "turn.start"]
     assert [r["type"] for r in records if r["kind"] == "event"] == [
+        "session.started",
         "turn.started",
         "llm.requested",
         "llm.replied",

@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from hare_code.agent.events import Record, TurnCancelled, TurnFinished, TurnStarted
-from hare_code.agent.recorder import JsonlRecorder, RecordFileError, read_records
+from hare_code.agent.recorder import (
+    FileInUseError,
+    JsonlRecorder,
+    RecordFileError,
+    read_records,
+)
 
 AT = datetime(2026, 12, 7, 16, 0, tzinfo=UTC)
 RECORDS = [
@@ -74,6 +79,20 @@ def test_appends_to_an_existing_file(tmp_path: Path) -> None:
     with JsonlRecorder(path) as recorder:
         recorder(RECORDS[1])
     assert list(read_records(path)) == RECORDS[:2]
+
+
+def test_a_file_in_use_cannot_be_recorded_to_again(tmp_path: Path) -> None:
+    """Two writers would interleave their lines and their seq numbers."""
+    path = tmp_path / "session.jsonl"
+    with JsonlRecorder(path) as recorder:
+        recorder(RECORDS[0])
+        with pytest.raises(FileInUseError, match="in use by another hare process"):
+            JsonlRecorder(path)
+        assert issubclass(FileInUseError, OSError)  # callers that catch OSError still do
+        recorder(RECORDS[1])
+    with JsonlRecorder(path) as recorder:  # close() released it
+        recorder(RECORDS[2])
+    assert list(read_records(path)) == RECORDS
 
 
 def test_blank_lines_are_skipped(tmp_path: Path) -> None:

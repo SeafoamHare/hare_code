@@ -6,7 +6,8 @@ Every event goes out as a JSON-RPC notification (no `id`, so nothing answers it)
 
 `Event` is discriminated by `type`, and comes from one of two streams:
 
-- A session's stream (session.subscribe): the turn events. Their types and order mirror
+- A session's stream (session.subscribe): session.started, session.resumed, and the turn
+  events. Their types and order mirror
   the agent's own events (hare_code.agent.events) one to one; core translates each into
   its wire form here. The wire form leaves out what a display does not need and could
   not carry: a reply is flattened to text and tool calls, and a tool result is cut to a
@@ -40,7 +41,7 @@ from pydantic import (
     model_validator,
 )
 
-from hare_code.protocol.common import Decision, SessionId, SessionSummary
+from hare_code.protocol.common import Decision, SessionId, SessionSummary, ToolMode
 from hare_code.protocol.common import TokenUsage as TokenUsage
 from hare_code.protocol.envelope import JsonRpcError, JsonRpcSuccess
 
@@ -63,6 +64,32 @@ class ToolCall(_Model):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     input: dict[str, JsonValue]
+
+
+class _SessionSettings(_Model):
+    workspace: str = Field(min_length=1)
+    llm: Literal["echo", "nim"]
+    model: str | None = Field(description="The model the LLM uses; null for echo")
+    bash: ToolMode
+    write: ToolMode
+    max_steps: PositiveInt
+    task_list: str | None = Field(
+        description="The session's task directory, under hare-core's task_dir; null for none"
+    )
+
+
+class SessionStartedEvent(_SessionSettings):
+    """The first event of every session: what it was built with."""
+
+    type: Literal["session.started"] = "session.started"
+
+
+class SessionResumedEvent(_SessionSettings):
+    """The session was resumed from its session file and goes on with these settings.
+
+    Every event before it happened before the session was last closed."""
+
+    type: Literal["session.resumed"] = "session.resumed"
 
 
 class _TurnEvent(_Model):
@@ -217,7 +244,9 @@ class SessionClosedEvent(_Model):
 
 
 type Event = Annotated[
-    TurnStartedEvent
+    SessionStartedEvent
+    | SessionResumedEvent
+    | TurnStartedEvent
     | LLMRequestedEvent
     | LLMRepliedEvent
     | ToolStartedEvent

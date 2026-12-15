@@ -27,11 +27,12 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hare_code.agent.events import EventBus, Handler, Record, TurnStarted
+from hare_code.agent.events import EventBus, Handler, Record, SessionEvent, TurnStarted
 from hare_code.agent.llm import LLM
 from hare_code.agent.loop import DEFAULT_MAX_STEPS, run_turn
 from hare_code.agent.messages import Message
 from hare_code.agent.recorder import JsonlRecorder
+from hare_code.agent.resume import Restored, closing_events
 from hare_code.agent.tools import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -64,7 +65,18 @@ class AgentRunner:
         max_steps: int = DEFAULT_MAX_STEPS,
         recorder: JsonlRecorder | None = None,
         replay_size: int = REPLAY_BUFFER_EVENTS,
+        opening: SessionEvent | None = None,
+        restored: Restored | None = None,
     ) -> None:
+        """opening: session.started, or session.resumed with `restored`, emitted at once,
+        so it comes before any turn. A subscriber that comes later and wants it subscribes
+        with since_seq=0.
+
+        restored: a session resumed from its file (agent.resume). The history, the turn
+        count and the seq go on from it, and its last records are in the replay buffer.
+        A turn the file left open is first ended as a cancel would have, with turn.failed
+        (docs/design/session-resume.md 5.3).
+        """
         # Checked here: inside the turn task an error would only show up as turn.failed.
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -75,15 +87,20 @@ class AgentRunner:
         self._system = system
         self._max_steps = max_steps
         self._recorder = recorder
-        self._history: list[Message] = []
-        self._turns = 0
+        self._history: list[Message] = list(restored.history) if restored else []
+        self._turns = restored.turns if restored else 0
         self._task: asyncio.Task[None] | None = None
         self._closed = False
-        self._bus = EventBus()
-        self._buffer: deque[Record] = deque(maxlen=replay_size)
+        self._bus = EventBus(last_seq=restored.last_seq if restored else 0)
+        self._buffer: deque[Record] = deque(restored.tail if restored else (), maxlen=replay_size)
         self._bus.subscribe(self._observe)
         if recorder is not None:
             self._bus.subscribe(recorder)
+        if restored is not None and restored.open_turn is not None:
+            for event in closing_events(restored.open_turn):
+                self._bus.emit(event)
+        if opening is not None:
+            self._bus.emit(opening)
 
     @property
     def turns(self) -> int:

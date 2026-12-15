@@ -47,6 +47,7 @@ from hare_code.protocol.commands import (
     SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
+    SessionResumeCommand,
     SessionSubscribeCommand,
     SessionUnsubscribeCommand,
     SubscribedResult,
@@ -75,11 +76,12 @@ from hare_code.tui import table
 OVERVIEW_EVENTS = (SessionCreatedEvent, SessionUpdatedEvent, SessionClosedEvent)
 TURN_ENDS = (TurnFinishedEvent, TurnFailedEvent, TurnCancelledEvent)
 ANSWERS: dict[str, Decision] = {"y": "allow", "a": "allow_session", "n": "deny"}
-COMMANDS = ("/sessions", "/watch", "/new", "/close", "/quit", "/help")
+COMMANDS = ("/sessions", "/watch", "/new", "/resume", "/close", "/quit", "/help")
 HELP = (
     "/sessions      list every session, numbered",
     "/watch N       watch session N (or the session whose id starts with N)",
     "/new           start a new session and watch it",
+    "/resume [ID]   go on with closed session ID (default: the newest) and watch it",
     "/close         close the session being watched",
     "/quit          quit; the sessions started here are closed",
     "//text         send text that starts with /",
@@ -275,6 +277,8 @@ class TuiController:
                 await self.watch(session_id)
             case "/new":
                 await self.new_session()
+            case "/resume":
+                return await self._resume(argument)
             case "/close":
                 if self._watching is None:
                     self._view.inform("No session is being watched.", error=True)
@@ -448,16 +452,31 @@ class TuiController:
 
     # ---- helpers ----
 
-    async def _create(self) -> str | None:
-        """Ask hare-core for a new session and watch it; None if it refused."""
+    async def _resume(self, session_id: str) -> bool:
+        """Go on with a closed session from its file (session-resume.md 7), and watch it."""
+        if session_id in self._summaries:  # open: nothing to resume
+            self._view.inform(f"{session_id} is open: watching it")
+            await self.watch(session_id)
+            return True
+        command = SessionResumeCommand(session_id=session_id or None)
+        return await self._create(command, refused="cannot resume: ") is not None
+
+    async def _create(
+        self,
+        command: SessionCreateCommand | SessionResumeCommand | None = None,
+        *,
+        refused: str = "hare-core refused the session: ",
+    ) -> str | None:
+        """Ask hare-core for a new (or resumed) session and watch it; None if it refused.
+
+        Either way it is this TUI's, closed when it quits, like one /new started.
+        """
+        command = command or self._new_session
         self._creating += 1
         self._created.clear()
         try:
             created = await self._ask(
-                SessionCreateCommand.METHOD,
-                self._new_session,
-                SessionCreatedResult,
-                refused="hare-core refused the session: ",
+                command.METHOD, command, SessionCreatedResult, refused=refused
             )
             if created is not None:
                 self._mine.add(created.session_id)
@@ -497,7 +516,7 @@ class TuiController:
         except AgentUnavailable:
             pass
         except RpcCallError as exc:
-            self._view.inform(f"{refused}{exc.error.message}", error=True)
+            self._view.inform(f"{refused}{_reason(exc)}", error=True)
         except ClientError as exc:  # a timeout, or a message too long to send
             self._view.inform(str(exc), error=True)
         return None
@@ -523,3 +542,11 @@ class TuiController:
     def _show_status(self, session_id: str) -> None:
         summary = self._summaries[session_id]
         self._view.set_status(f"{session_id} · {summary.llm_name} · {summary.workspace}")
+
+
+def _reason(exc: RpcCallError) -> str:
+    """hare-core's reason for an error: its message, and the detail in data if any."""
+    error = exc.error
+    if isinstance(error.data, dict) and isinstance(detail := error.data.get("error"), str):
+        return f"{error.message}: {detail}"
+    return error.message

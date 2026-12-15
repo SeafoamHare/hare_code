@@ -339,6 +339,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 | `1001` | `SESSION_NOT_FOUND` | `session_id` 不存在或已經關閉 |
 | `1002` | `TURN_IN_PROGRESS` | 這個 session 已經有 turn 在執行 |
 | `1003` | `LLM_UNAVAILABLE` | 選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY` |
+| `1004` | `SESSION_OPEN` | `session.resume` 的 session 還開著，或另一個 hare 行程正在寫它的 session 檔；`data.session_id` |
 
 ## 方法
 
@@ -886,6 +887,195 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 
 </details>
 
+### `session.resume`
+
+#### params: `SessionResumeCommand`
+
+Go on with a closed session from its session file, in hare-core's session_dir.
+
+The session keeps its id, its workspace, its task list and its file, and the history
+the model saw (docs/design/session-resume.md). Its other settings are the recorded
+ones: a null field keeps the recorded value, unlike in session.create, where null
+means hare-core's default. Approvals given with allow_session are asked again.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `session_id` | `string` \| `null` | 否 | `null` |  |
+| `llm` | `"echo"` \| `"nim"` \| `null` | 否 | `null` |  |
+| `model` | `string` \| `null` | 否 | `null` |  |
+| `max_steps` | `integer` \| `null` | 否 | `null` | > 0 |
+| `bash` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
+| `write` | `"ask"` \| `"allow"` \| `"off"` \| `null` | 否 | `null` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "ToolMode": {
+      "enum": [
+        "ask",
+        "allow",
+        "off"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Go on with a closed session from its session file, in hare-core's session_dir.\n\nThe session keeps its id, its workspace, its task list and its file, and the history\nthe model saw (docs/design/session-resume.md). Its other settings are the recorded\nones: a null field keeps the recorded value, unlike in session.create, where null\nmeans hare-core's default. Approvals given with allow_session are asked again.",
+  "properties": {
+    "session_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The session to resume; null: the newest one that is not open"
+    },
+    "llm": {
+      "anyOf": [
+        {
+          "enum": [
+            "echo",
+            "nim"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded",
+      "title": "Llm"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded (with the same llm); \"\": hare-core's configured model",
+      "title": "Model"
+    },
+    "max_steps": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded",
+      "title": "Max Steps"
+    },
+    "bash": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded"
+    },
+    "write": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: as recorded"
+    }
+  },
+  "title": "SessionResumeCommand",
+  "type": "object"
+}
+```
+
+</details>
+
+#### result: `SessionCreatedResult`
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `session_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `workspace` | `string` | 是 |  |  |
+| `llm_name` | `string` | 是 |  |  |
+| `session_file` | `string` \| `null` | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "$ref": "#/$defs/SessionId"
+    },
+    "workspace": {
+      "description": "The workspace as hare-core resolved it",
+      "title": "Workspace",
+      "type": "string"
+    },
+    "llm_name": {
+      "description": "For display, e.g. `NIM z-ai/glm-5.3-flash`",
+      "title": "Llm Name",
+      "type": "string"
+    },
+    "session_file": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null when not recording; feed to `hare replay`",
+      "title": "Session File"
+    }
+  },
+  "required": [
+    "session_id",
+    "workspace",
+    "llm_name",
+    "session_file"
+  ],
+  "title": "SessionCreatedResult",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `session.subscribe`
 
 #### params: `SessionSubscribeCommand`
@@ -1322,6 +1512,218 @@ One event on the wire: a JSON-RPC notification from hare-core to a client.
 
 - session 的事件流（`session.subscribe`）：`turn.*`、`llm.*`、`tool.*`，一對一對應 agent 內部的事件。
 - daemon 的概覽事件流（`core.subscribe`）：`session.created`、`session.updated`、`session.closed`，只有 session 狀態的摘要，沒有 turn 的內容。
+
+### `session.started`
+
+#### event: `SessionStartedEvent`
+
+The first event of every session: what it was built with.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `workspace` | `string` | 是 |  | 長度 ≥ 1 |
+| `llm` | `"echo"` \| `"nim"` | 是 |  |  |
+| `model` | `string` \| `null` | 是 |  |  |
+| `bash` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
+| `write` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
+| `max_steps` | `integer` | 是 |  | > 0 |
+| `task_list` | `string` \| `null` | 是 |  |  |
+| `type` | `"session.started"` | 是 | `"session.started"` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "ToolMode": {
+      "enum": [
+        "ask",
+        "allow",
+        "off"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The first event of every session: what it was built with.",
+  "properties": {
+    "workspace": {
+      "minLength": 1,
+      "title": "Workspace",
+      "type": "string"
+    },
+    "llm": {
+      "enum": [
+        "echo",
+        "nim"
+      ],
+      "title": "Llm",
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The model the LLM uses; null for echo",
+      "title": "Model"
+    },
+    "bash": {
+      "$ref": "#/$defs/ToolMode"
+    },
+    "write": {
+      "$ref": "#/$defs/ToolMode"
+    },
+    "max_steps": {
+      "exclusiveMinimum": 0,
+      "title": "Max Steps",
+      "type": "integer"
+    },
+    "task_list": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session's task directory, under hare-core's task_dir; null for none",
+      "title": "Task List"
+    },
+    "type": {
+      "const": "session.started",
+      "default": "session.started",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace",
+    "llm",
+    "model",
+    "bash",
+    "write",
+    "max_steps",
+    "task_list"
+  ],
+  "title": "SessionStartedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `session.resumed`
+
+#### event: `SessionResumedEvent`
+
+The session was resumed from its session file and goes on with these settings.
+
+Every event before it happened before the session was last closed.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `workspace` | `string` | 是 |  | 長度 ≥ 1 |
+| `llm` | `"echo"` \| `"nim"` | 是 |  |  |
+| `model` | `string` \| `null` | 是 |  |  |
+| `bash` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
+| `write` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
+| `max_steps` | `integer` | 是 |  | > 0 |
+| `task_list` | `string` \| `null` | 是 |  |  |
+| `type` | `"session.resumed"` | 是 | `"session.resumed"` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "ToolMode": {
+      "enum": [
+        "ask",
+        "allow",
+        "off"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The session was resumed from its session file and goes on with these settings.\n\nEvery event before it happened before the session was last closed.",
+  "properties": {
+    "workspace": {
+      "minLength": 1,
+      "title": "Workspace",
+      "type": "string"
+    },
+    "llm": {
+      "enum": [
+        "echo",
+        "nim"
+      ],
+      "title": "Llm",
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The model the LLM uses; null for echo",
+      "title": "Model"
+    },
+    "bash": {
+      "$ref": "#/$defs/ToolMode"
+    },
+    "write": {
+      "$ref": "#/$defs/ToolMode"
+    },
+    "max_steps": {
+      "exclusiveMinimum": 0,
+      "title": "Max Steps",
+      "type": "integer"
+    },
+    "task_list": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session's task directory, under hare-core's task_dir; null for none",
+      "title": "Task List"
+    },
+    "type": {
+      "const": "session.resumed",
+      "default": "session.resumed",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace",
+    "llm",
+    "model",
+    "bash",
+    "write",
+    "max_steps",
+    "task_list"
+  ],
+  "title": "SessionResumedEvent",
+  "type": "object"
+}
+```
+
+</details>
 
 ### `turn.started`
 
@@ -3008,6 +3410,148 @@ session.close, or hare-core shutting down, ended the session.
       "minLength": 1,
       "type": "string"
     },
+    "SessionResumedEvent": {
+      "additionalProperties": false,
+      "description": "The session was resumed from its session file and goes on with these settings.\n\nEvery event before it happened before the session was last closed.",
+      "properties": {
+        "workspace": {
+          "minLength": 1,
+          "title": "Workspace",
+          "type": "string"
+        },
+        "llm": {
+          "enum": [
+            "echo",
+            "nim"
+          ],
+          "title": "Llm",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The model the LLM uses; null for echo",
+          "title": "Model"
+        },
+        "bash": {
+          "$ref": "#/$defs/ToolMode"
+        },
+        "write": {
+          "$ref": "#/$defs/ToolMode"
+        },
+        "max_steps": {
+          "exclusiveMinimum": 0,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "task_list": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's task directory, under hare-core's task_dir; null for none",
+          "title": "Task List"
+        },
+        "type": {
+          "const": "session.resumed",
+          "default": "session.resumed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "llm",
+        "model",
+        "bash",
+        "write",
+        "max_steps",
+        "task_list"
+      ],
+      "title": "SessionResumedEvent",
+      "type": "object"
+    },
+    "SessionStartedEvent": {
+      "additionalProperties": false,
+      "description": "The first event of every session: what it was built with.",
+      "properties": {
+        "workspace": {
+          "minLength": 1,
+          "title": "Workspace",
+          "type": "string"
+        },
+        "llm": {
+          "enum": [
+            "echo",
+            "nim"
+          ],
+          "title": "Llm",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The model the LLM uses; null for echo",
+          "title": "Model"
+        },
+        "bash": {
+          "$ref": "#/$defs/ToolMode"
+        },
+        "write": {
+          "$ref": "#/$defs/ToolMode"
+        },
+        "max_steps": {
+          "exclusiveMinimum": 0,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "task_list": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's task directory, under hare-core's task_dir; null for none",
+          "title": "Task List"
+        },
+        "type": {
+          "const": "session.started",
+          "default": "session.started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace",
+        "llm",
+        "model",
+        "bash",
+        "write",
+        "max_steps",
+        "task_list"
+      ],
+      "title": "SessionStartedEvent",
+      "type": "object"
+    },
     "SessionState": {
       "enum": [
         "idle",
@@ -3260,6 +3804,14 @@ session.close, or hare-core shutting down, ended the session.
       "title": "ToolFinishedEvent",
       "type": "object"
     },
+    "ToolMode": {
+      "enum": [
+        "ask",
+        "allow",
+        "off"
+      ],
+      "type": "string"
+    },
     "ToolStartedEvent": {
       "additionalProperties": false,
       "properties": {
@@ -3461,6 +4013,8 @@ session.close, or hare-core shutting down, ended the session.
       "llm.requested": "#/$defs/LLMRequestedEvent",
       "session.closed": "#/$defs/SessionClosedEvent",
       "session.created": "#/$defs/SessionCreatedEvent",
+      "session.resumed": "#/$defs/SessionResumedEvent",
+      "session.started": "#/$defs/SessionStartedEvent",
       "session.updated": "#/$defs/SessionUpdatedEvent",
       "tool.finished": "#/$defs/ToolFinishedEvent",
       "tool.started": "#/$defs/ToolStartedEvent",
@@ -3472,6 +4026,12 @@ session.close, or hare-core shutting down, ended the session.
     "propertyName": "type"
   },
   "oneOf": [
+    {
+      "$ref": "#/$defs/SessionStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/SessionResumedEvent"
+    },
     {
       "$ref": "#/$defs/TurnStartedEvent"
     },

@@ -47,6 +47,9 @@ from hare_code.agent.events import (
     LLMReplied,
     LLMRequested,
     Record,
+    SessionResumed,
+    SessionSettings,
+    SessionStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -405,7 +408,7 @@ class SessionTrace:
                     session_id=self.session_id,
                     seq=record.seq,
                     type=event.type,
-                    turn=event.turn,
+                    turn=None if isinstance(event, SessionSettings) else event.turn,
                     step=self._step,
                     detail=_detail(event),
                 )
@@ -452,6 +455,8 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
     """What a reader of the timeline needs of an event; its full content is in the session
     file."""
     match event:
+        case SessionStarted() | SessionResumed():
+            return event.settings().model_dump(exclude={"session_id"})
         case TurnStarted():
             return {"text_chars": len(event.text)}
         case LLMRequested():

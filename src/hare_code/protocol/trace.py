@@ -114,7 +114,7 @@ class EventRecord(_Record):
     session_id: str
     seq: int
     type: str
-    turn: int
+    turn: int | None  # None for session.started and session.resumed
     step: int | None  # the LLM call it happened in; None for turn.started
     detail: dict[str, JsonValue]
 

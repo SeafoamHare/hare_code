@@ -81,9 +81,9 @@ async def test_each_session_plans_in_its_own_task_list(tmp_path: Path) -> None:
     def make_llm(choice: str, model: str | None, observe: Any) -> tuple[ScriptedLLM, str]:
         return ScriptedLLM(plan()), "scripted LLM"
 
-    task_dir = tmp_path / "tasks"
+    task_dir, session_dir = tmp_path / "tasks", tmp_path / "sessions"
     sessions = SessionRegistry(
-        Config(session_dir=None, log_dir=None, task_dir=task_dir), make_llm=make_llm
+        Config(session_dir=session_dir, log_dir=None, task_dir=task_dir), make_llm=make_llm
     )
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()
@@ -94,6 +94,10 @@ async def test_each_session_plans_in_its_own_task_list(tmp_path: Path) -> None:
         await sessions.aclose()
 
     assert len(list(task_dir.iterdir())) == 2
+    # One name for both, taken once: a session's task list is found from its file.
+    assert {path.name for path in task_dir.iterdir()} == {
+        path.stem for path in session_dir.glob("*.jsonl")
+    }
     for session_id, tools in runs:
         (directory,) = task_dir.glob(f"*-{session_id}")
         statuses = {

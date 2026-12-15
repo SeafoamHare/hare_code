@@ -3,16 +3,19 @@
 import asyncio
 import gc
 import json
+import os
 import re
+import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
 
-from hare_code.agent.events import Record
+from hare_code.agent.events import Record, SessionResumed, TurnStarted
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
 from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
 from hare_code.agent.recorder import read_records
@@ -28,6 +31,7 @@ from hare_code.protocol.commands import (
     CoreUnsubscribeCommand,
     SessionCloseCommand,
     SessionCreateCommand,
+    SessionResumeCommand,
     SessionSubscribeCommand,
     SessionUnsubscribeCommand,
     TurnCancelCommand,
@@ -39,6 +43,7 @@ from hare_code.protocol.envelope import (
     INVALID_PARAMS,
     LLM_UNAVAILABLE,
     SESSION_NOT_FOUND,
+    SESSION_OPEN,
     TURN_IN_PROGRESS,
 )
 from hare_code.protocol.events import (
@@ -46,6 +51,8 @@ from hare_code.protocol.events import (
     SessionClosedEvent,
 )
 from hare_code.protocol.trace import EventRecord, TraceEntry
+
+AT = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
 
 
 class FakeConnection:
@@ -290,7 +297,7 @@ async def test_a_turn_reaches_the_subscribed_connection(
     await connection.until("turn.finished")
 
     assert (subscribed.last_seq, subscribed.turn_running, subscribed.replay_from) == (
-        0,
+        1,  # session.started
         False,
         None,
     )
@@ -360,8 +367,9 @@ async def test_subscribing_late_can_replay_the_turn(
         SessionSubscribeCommand(session_id=session_id, since_seq=0), late
     )
 
-    assert (result.last_seq, result.replay_from) == (4, 1)
-    assert late.records == first.records
+    assert (result.last_seq, result.replay_from) == (5, 1)
+    assert late.kinds[0] == "session.started"
+    assert late.records[1:] == first.records
 
 
 async def test_one_turn_at_a_time(hanging: SessionRegistry, workspace: Path) -> None:
@@ -627,6 +635,7 @@ def test_it_registers_every_session_turn_and_overview_method(registry: SessionRe
         "core.subscribe",
         "core.unsubscribe",
         "session.create",
+        "session.resume",
         "session.subscribe",
         "session.unsubscribe",
         "session.close",
@@ -826,6 +835,7 @@ async def test_with_a_tracer_a_session_traces_its_events_and_hands_its_llm_an_ob
     assert callable(observe)
     events = [e.record for e in writer.entries if isinstance(e.record, EventRecord)]
     assert [(r.session_id, r.type) for r in events] == [
+        (session_id, "session.started"),  # emitted before the trace subscribed: replayed
         (session_id, "turn.started"),
         (session_id, "llm.requested"),
         (session_id, "llm.replied"),
@@ -905,3 +915,191 @@ async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
         await registry.aclose()
     assert [t.name for t in llm.calls[0].tools] == ["read_file", "list_dir"]
     assert llm.calls[0].system == system_prompt(tasks=False)
+
+
+# ---- session.resume ----
+
+
+class Remembering:
+    """An LLM factory whose sessions reply from one script and keep every call."""
+
+    def __init__(self, *replies: Message) -> None:
+        self.llm = ScriptedLLM(replies, usage=Usage(input_tokens=5, output_tokens=1))
+        self.asked: list[tuple[str, str | None]] = []
+
+    def __call__(self, choice: str, model: str | None, observe: object) -> tuple[LLM, str]:
+        self.asked.append((choice, model))
+        return self.llm, "scripted LLM"
+
+
+def resuming(sessions_dir: Path, llm: Remembering, **config: Any) -> SessionRegistry:
+    return SessionRegistry(
+        Config(session_dir=sessions_dir, log_dir=None, task_dir=None, **config), make_llm=llm
+    )
+
+
+async def one_turn(registry: SessionRegistry, session_id: str, text: str) -> FakeConnection:
+    connection = FakeConnection()
+    await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+    await registry.start_turn(TurnStartCommand(session_id=session_id, text=text), connection)
+    await connection.until("turn.finished")
+    return connection
+
+
+async def resume(registry: SessionRegistry, **fields: object) -> str:
+    command = SessionResumeCommand.model_validate(fields)
+    return (await registry.resume(command, CONNECTION)).session_id
+
+
+async def test_a_closed_session_goes_on_from_its_file(sessions_dir: Path, workspace: Path) -> None:
+    llm = Remembering(assistant("first answer"), assistant("second answer"))
+    first = resuming(sessions_dir, llm)
+    session_id = await create(first, workspace, bash="allow")
+    await one_turn(first, session_id, "first")
+    await first.aclose()  # hare-core stops: the session is gone from memory
+
+    second = resuming(sessions_dir, llm)
+    watcher = FakeConnection()
+    await second.subscribe_overview(CoreSubscribeCommand(), watcher)
+    assert await resume(second, session_id=session_id) == session_id
+    connection = await one_turn(second, session_id, "second")
+    await second.aclose()
+
+    assert [m.text for m in llm.llm.calls[1].messages] == ["first", "first answer", "second"]
+    assert connection.kinds[0] == "turn.started"
+    assert connection.records[0].event.turn == 2  # type: ignore[union-attr]
+    (path,) = sessions_dir.glob("*.jsonl")  # the same file, appended to
+    events = [r.event for r in read_records(path)]
+    resumed = events[5]
+    assert isinstance(resumed, SessionResumed)
+    assert (resumed.session_id, resumed.bash) == (session_id, "allow")  # as recorded
+    (_, _, summary) = watcher.summaries[0]
+    assert summary is not None
+    assert (summary.turns, summary.last_outcome, summary.state) == (1, "finished", "idle")
+    assert summary.usage == TokenUsage(input_tokens=5, output_tokens=1)
+
+
+async def test_without_an_id_the_newest_session_not_open_is_resumed(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering()
+    registry = resuming(sessions_dir, llm)
+    older = await create(registry, workspace)
+    newer = await create(registry, workspace)
+    await registry.close(SessionCloseCommand(session_id=older), CONNECTION)
+
+    # The newer one is open, so the older one is the newest that can be resumed.
+    assert await resume(registry) == older
+    assert await error_code(resume(registry)) == SESSION_NOT_FOUND  # both open now
+    await registry.close(SessionCloseCommand(session_id=newer), CONNECTION)
+    assert await resume(registry) == newer
+    await registry.aclose()
+
+
+async def test_without_an_id_a_session_another_hare_core_has_open_is_skipped(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    # Two hare-cores (two ports) share one session_dir.
+    llm = Remembering()
+    first, second = resuming(sessions_dir, llm), resuming(sessions_dir, llm)
+    older = await create(first, workspace)
+    await first.close(SessionCloseCommand(session_id=older), CONNECTION)
+    newer = await create(first, workspace)
+    (newer_file,) = sessions_dir.glob(f"*-{newer}.jsonl")
+    os.utime(newer_file, (time.time() + 5, time.time() + 5))  # newest, whatever the clock
+
+    # The newest is open in the first hare-core: the second goes on with the older one.
+    assert await resume(second) == older
+    # Now both are open somewhere: nothing is left to resume.
+    assert await error_code(resume(second)) == SESSION_NOT_FOUND
+    # Asked for by id, it still says the session is open.
+    assert await error_code(resume(second, session_id=newer)) == SESSION_OPEN
+    await first.aclose()
+    await second.aclose()
+
+
+async def test_the_settings_asked_for_change_the_recorded_ones(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering()
+    registry = resuming(sessions_dir, llm, nim_api_key=SecretStr("k"), nim_model="configured")
+    session_id = await create(registry, workspace, max_steps=7, write="allow")
+    await registry.close(SessionCloseCommand(session_id=session_id), CONNECTION)
+
+    await resume(registry, session_id=session_id, llm="nim", bash="off")
+    await registry.aclose()
+
+    assert llm.asked[-1] == ("nim", "configured")
+    (path,) = sessions_dir.glob("*.jsonl")
+    resumed = [r.event for r in read_records(path)][-1]
+    assert isinstance(resumed, SessionResumed)
+    assert (resumed.llm, resumed.model, resumed.bash, resumed.write, resumed.max_steps) == (
+        "nim",
+        "configured",
+        "off",
+        "allow",
+        7,
+    )
+
+
+async def test_an_open_session_is_not_resumed_again(sessions_dir: Path, workspace: Path) -> None:
+    registry = resuming(sessions_dir, Remembering())
+    session_id = await create(registry, workspace)
+    with pytest.raises(RpcError) as caught:
+        await resume(registry, session_id=session_id)
+    assert (caught.value.code, caught.value.data) == (SESSION_OPEN, {"session_id": session_id})
+    await registry.aclose()
+
+
+@pytest.mark.parametrize("session_id", ["s-nothere", "../s-1", "s-*", "local-123"])
+async def test_only_a_session_file_of_session_dir_is_resumed(
+    sessions_dir: Path, workspace: Path, session_id: str
+) -> None:
+    registry = resuming(sessions_dir, Remembering())
+    await create(registry, workspace)  # a file, of another session
+    assert await error_code(resume(registry, session_id=session_id)) == SESSION_NOT_FOUND
+    await registry.aclose()
+
+
+async def test_a_file_from_before_resuming_is_refused(sessions_dir: Path) -> None:
+    sessions_dir.mkdir()
+    (sessions_dir / "20261207-160000-s-old.jsonl").write_text(
+        '{"seq":1,"at":"2026-12-07T16:00:00+00:00","event":'
+        '{"type":"turn.started","turn":1,"text":"hi"}}\n'
+    )
+    registry = resuming(sessions_dir, Remembering())
+    with pytest.raises(RpcError) as caught:
+        await resume(registry, session_id="s-old")
+    assert caught.value.code == INVALID_PARAMS
+    assert "recorded before sessions could be resumed" in str(caught.value.data)
+    await registry.aclose()
+
+
+async def test_without_session_files_nothing_is_resumed(workspace: Path) -> None:
+    registry = SessionRegistry(Config(session_dir=None, log_dir=None), make_llm=Remembering())
+    assert await error_code(resume(registry, session_id="s-1")) == INVALID_PARAMS
+    await registry.aclose()
+
+
+async def test_a_turn_a_crash_left_open_counts_as_failed(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    registry = resuming(sessions_dir, Remembering())
+    session_id = await create(registry, workspace)
+    await registry.close(SessionCloseCommand(session_id=session_id), CONNECTION)
+    (path,) = sessions_dir.glob("*.jsonl")
+    with path.open("a") as file:  # as if hare-core died during the next turn
+        file.write(
+            Record(seq=2, at=AT, event=TurnStarted(turn=1, text="go")).model_dump_json() + "\n"
+        )
+
+    watcher = FakeConnection()
+    await registry.subscribe_overview(CoreSubscribeCommand(), watcher)
+    await resume(registry, session_id=session_id)
+    await registry.aclose()
+
+    (kind, _, summary) = watcher.summaries[0]
+    assert kind == "session.created"
+    assert summary is not None
+    assert (summary.turns, summary.last_outcome, summary.state) == (1, "failed", "idle")
+    assert [r.event.type for r in read_records(path)][2:] == ["turn.failed", "session.resumed"]

@@ -194,6 +194,7 @@ TUI 可能同時顯示「所有 session 的概覽」和「單一 run 的詳細�
 | `SESSION_NOT_FOUND` | 1001 | `session_id` 不存在或已經關閉 |
 | `TURN_IN_PROGRESS` | 1002 | 這個 session 已經有 turn 在執行 |
 | `LLM_UNAVAILABLE` | 1003 | 選了 `nim`，但 daemon 沒有 `NVIDIA_API_KEY`。這是 daemon 端的設定問題，不是 params 寫錯 |
+| `SESSION_OPEN` | 1004 | `session.resume` 的 session 還開著，或另一個 hare 行程正在寫它的 session 檔（[session-resume](session-resume.md)） |
 
 `workspace` 不存在或不是資料夾時，回應既有的 `INVALID_PARAMS`，並在 `data` 說明原因。
 

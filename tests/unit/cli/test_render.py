@@ -18,6 +18,8 @@ from hare_code.agent.events import (
     LLMReplied,
     LLMRequested,
     Record,
+    SessionResumed,
+    SessionStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -96,6 +98,22 @@ def test_a_tool_round() -> None:
         "README has 3 lines.\n"
         "\n"
     )
+
+
+def test_session_started_prints_nothing_and_a_resume_prints_a_divider() -> None:
+    """A replayed file shows where the session was closed and taken up again."""
+    settings = dict(
+        session_id="s-1",
+        workspace="/work",
+        llm="echo",
+        model=None,
+        bash="ask",
+        write="ask",
+        max_steps=20,
+        task_list=None,
+    )
+    assert render(SessionStarted(**settings)) == ""  # type: ignore[arg-type]
+    assert render(SessionResumed(**settings)) == "── resumed ──\n"  # type: ignore[arg-type]
 
 
 def test_user_text_can_be_hidden_for_an_interactive_prompt() -> None:

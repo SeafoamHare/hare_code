@@ -7,11 +7,14 @@ shell, its tools and the system prompt.
 
 import functools
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from hare_code.agent.approval import Approval, ApprovalRequest, Approver, allow_all
 from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import LLMChoice as LLMChoice
+from hare_code.agent.events import SessionSettings
 from hare_code.agent.llm import LLM
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.tasks import TaskStore
@@ -58,15 +61,21 @@ WRITE_PROMPT = (
 # Where the guard notes what it killed (agent/tools/bash_guard.py), in config.log_dir.
 GUARD_LOG_NAME = "bash-guard.log"
 
-type LLMChoice = Literal["echo", "nim"]
+
+def session_name(label: str) -> str:
+    """`<YYYYmmdd-HHMMSS>-<label>`: the name of a new session's file and of its task list.
+
+    label: hare-core's session id, or the pid for `hare chat --local`. Taken once, so the
+    two names never differ by the second that passed between them.
+    """
+    return f"{datetime.now():%Y%m%d-%H%M%S}-{label}"
 
 
 def task_store(config: Config, name: str) -> TaskStore | None:
     """The task list of one session, in config.task_dir/name; None when task_dir is off.
 
-    name: `<YYYYmmdd-HHMMSS>-<session_id>` in hare-core, `<YYYYmmdd-HHMMSS>-<pid>` for
-    `hare chat --local`, as session files are named. The directory is made by the first
-    task, so a session that never plans leaves nothing behind.
+    name: session_name(...), the session file's name without .jsonl. The directory is
+    made by the first task, so a session that never plans leaves nothing behind.
     """
     return None if config.task_dir is None else TaskStore(config.task_dir / name)
 
@@ -136,6 +145,48 @@ def system_prompt(*, tasks: bool, bash: bool = False, write: bool = False) -> st
     return "\n\n".join(parts)
 
 
+def model_name(choice: LLMChoice, model: str | None, config: Config) -> str | None:
+    """The model `choice` uses: `model`, else config.nim_model for nim; None for echo."""
+    if choice == "echo":
+        return None
+    return model or config.nim_model
+
+
+def resumed_settings(
+    recorded: SessionSettings,
+    config: Config,
+    *,
+    llm: LLMChoice | None = None,
+    model: str | None = None,
+    bash: ToolMode | None = None,
+    write: ToolMode | None = None,
+    max_steps: int | None = None,
+) -> SessionSettings:
+    """The settings a resumed session goes on with: the recorded ones, but for what the
+    person asked for this time (docs/design/session-resume.md 5.5). None: not asked.
+
+    The workspace, the id and the task list are the session's own and never change. A
+    model is only kept with its LLM: --llm nim alone on an echo session takes the
+    configured model. model "" asks for the configured one.
+    """
+    choice = llm or recorded.llm
+    if model is not None:
+        resolved = model_name(choice, model or None, config)
+    elif choice == recorded.llm:
+        resolved = recorded.model
+    else:
+        resolved = model_name(choice, None, config)
+    return recorded.model_copy(
+        update={
+            "llm": choice,
+            "model": resolved,
+            "bash": bash or recorded.bash,
+            "write": write or recorded.write,
+            "max_steps": max_steps or recorded.max_steps,
+        }
+    )
+
+
 def make_llm(
     choice: LLMChoice, model: str | None, config: Config, observe: HttpObserver | None = None
 ) -> tuple[LLM | None, str]:
@@ -144,9 +195,9 @@ def make_llm(
     model: for nim, the model to use; None means config.nim_model. echo ignores it.
     observe: hears nim's HTTP attempts (OpenAIChatLLM); echo makes none.
     """
-    if choice == "echo":
+    model = model_name(choice, model, config)
+    if model is None:
         return EchoLLM(), "fake LLM"
-    model = model or config.nim_model
     if config.nim_api_key is None:
         return None, model
     llm = OpenAIChatLLM(

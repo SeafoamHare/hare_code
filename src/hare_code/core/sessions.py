@@ -38,11 +38,11 @@ using a session. The clock is monotonic: the time a laptop sleeps does not count
 
 import asyncio
 import logging
+import re
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 
 from hare_code import agent_setup
@@ -51,6 +51,9 @@ from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
     Record,
+    SessionResumed,
+    SessionSettings,
+    SessionStarted,
     TurnCancelled,
     TurnFailed,
     TurnFinished,
@@ -58,8 +61,14 @@ from hare_code.agent.events import (
 )
 from hare_code.agent.llm import LLM, Usage
 from hare_code.agent.openai_chat import HttpObserver
-from hare_code.agent.recorder import JsonlRecorder
-from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
+from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
+from hare_code.agent.resume import Restored, ResumeError, open_to_resume
+from hare_code.agent.runner import (
+    REPLAY_BUFFER_EVENTS,
+    AgentRunner,
+    RunnerClosedError,
+    TurnInProgressError,
+)
 from hare_code.agent.tools import ToolContext, ToolRegistry
 from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config
@@ -76,6 +85,7 @@ from hare_code.protocol.commands import (
     SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
+    SessionResumeCommand,
     SessionSubscribeCommand,
     SessionUnsubscribeCommand,
     SubscribedResult,
@@ -92,6 +102,7 @@ from hare_code.protocol.envelope import (
     INVALID_PARAMS,
     LLM_UNAVAILABLE,
     SESSION_NOT_FOUND,
+    SESSION_OPEN,
     TURN_IN_PROGRESS,
 )
 from hare_code.protocol.events import SessionClosedEvent, SessionCreatedEvent, SessionUpdatedEvent
@@ -171,6 +182,9 @@ class _Session:
             usage=wire_usage(self.usage),
         )
 
+    def observe_quietly(self, record: Record) -> None:
+        self.observe(record)
+
     def observe(self, record: Record) -> bool:
         """Update the summary from one of the session's events; True when it changed."""
         match record.event:
@@ -231,6 +245,7 @@ class SessionRegistry:
             CoreUnsubscribeCommand.METHOD, CoreUnsubscribeCommand, self.unsubscribe_overview
         )
         table.register(SessionCreateCommand.METHOD, SessionCreateCommand, self.create)
+        table.register(SessionResumeCommand.METHOD, SessionResumeCommand, self.resume)
         table.register(SessionSubscribeCommand.METHOD, SessionSubscribeCommand, self.subscribe)
         table.register(
             SessionUnsubscribeCommand.METHOD, SessionUnsubscribeCommand, self.unsubscribe
@@ -248,45 +263,132 @@ class SessionRegistry:
         if self._closed:
             raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
         context = self._workspace(command.workspace)
-        # The id comes first: the session's trace, and so its LLM, need it.
         session_id = self._new_id()
+        name = agent_setup.session_name(session_id)
+        settings = SessionSettings(
+            session_id=session_id,
+            workspace=str(context.workspace),
+            llm=command.llm,
+            model=agent_setup.model_name(command.llm, command.model, self._config),
+            bash=command.bash or self._config.bash,
+            write=command.write or self._config.write,
+            max_steps=command.max_steps or self._config.max_steps,
+            task_list=name,
+        )
+
+        def open_recorder() -> JsonlRecorder | None:
+            return self._recorder(name) if command.record else None
+
+        return self._start(settings, context, connection, open_recorder)
+
+    async def resume(
+        self, command: SessionResumeCommand, connection: Connection
+    ) -> SessionCreatedResult:
+        """Go on with a closed session from its file (docs/design/session-resume.md 5)."""
+        if self._closed:
+            raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
+        session_dir = self._config.session_dir
+        if session_dir is None:
+            raise RpcError(
+                INVALID_PARAMS,
+                "Invalid params",
+                {"error": "hare-core keeps no session files (its HARE_SESSION_DIR is empty)"},
+            )
+        recorder, restored, session_id = await self._open_to_resume(session_dir, command.session_id)
+        try:
+            recorded = restored.settings
+            if recorded.session_id != session_id:
+                raise _cannot_resume(session_id, f"the file is of session {recorded.session_id}")
+            if self._closed or session_id in self._sessions:  # while the file was read
+                raise _open(session_id)
+            context = self._workspace(recorded.workspace)
+            settings = agent_setup.resumed_settings(
+                recorded,
+                self._config,
+                llm=command.llm,
+                model=command.model,
+                bash=command.bash,
+                write=command.write,
+                max_steps=command.max_steps,
+            )
+            return self._start(settings, context, connection, lambda: recorder, restored)
+        except BaseException:
+            recorder.close()  # _start closed it already if it got that far: harmless
+            raise
+
+    def _start(
+        self,
+        settings: SessionSettings,
+        context: ToolContext,
+        connection: Connection,
+        open_recorder: Callable[[], JsonlRecorder | None],
+        restored: Restored | None = None,
+    ) -> SessionCreatedResult:
+        """Build the session from its settings, new or resumed, and announce it.
+
+        open_recorder is called once the LLM is there, so a session refused for a missing
+        API key leaves no file behind.
+        """
+        session_id = settings.session_id
+        # The session's trace, and so its LLM, need the id.
         trace = self._tracer.session(session_id) if self._tracer is not None else None
         llm, llm_name = self._make_llm(
-            command.llm, command.model, trace.on_llm_http if trace is not None else None
+            settings.llm, settings.model, trace.on_llm_http if trace is not None else None
         )
         if llm is None:
             raise RpcError(
                 LLM_UNAVAILABLE,
-                f"{command.llm} needs an API key: set NVIDIA_API_KEY where hare-core runs",
+                f"{settings.llm} needs an API key: set NVIDIA_API_KEY where hare-core runs",
             )
-        recorder = self._recorder(session_id) if command.record else None
-        tasks = agent_setup.task_store(self._config, f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}")
-        bash = command.bash or self._config.bash
-        write = command.write or self._config.write
-        approvals = PendingApprovals(self._config.approval_timeout_s)
-        shell = agent_setup.shell(self._config, bash, session_id)
-        context = replace(
-            context,
-            tasks=tasks,
-            shell=shell,
-            approver=agent_setup.approver({"bash": bash, "write_file": write}, approvals.ask),
-        )
-        writes = write != "off"
-        runner = AgentRunner(
-            llm=llm,
-            tools=ToolRegistry(agent_setup.session_tools(context, write=writes), context),
-            system=agent_setup.system_prompt(
-                tasks=tasks is not None, bash=shell is not None, write=writes
-            ),
-            max_steps=command.max_steps or self._config.max_steps,
-            recorder=recorder,
-        )
+        recorder = open_recorder()
+        try:
+            name = settings.task_list
+            tasks = agent_setup.task_store(self._config, name) if name is not None else None
+            bash, write = settings.bash, settings.write
+            approvals = PendingApprovals(self._config.approval_timeout_s)
+            shell = agent_setup.shell(self._config, bash, session_id)
+            context = replace(
+                context,
+                tasks=tasks,
+                shell=shell,
+                approver=agent_setup.approver({"bash": bash, "write_file": write}, approvals.ask),
+            )
+            settings = settings.model_copy(update={"task_list": name if tasks else None})
+            opening = (
+                SessionStarted(**settings.model_dump())
+                if restored is None
+                else SessionResumed(**settings.model_dump())
+            )
+            writes = write != "off"
+            runner = AgentRunner(
+                llm=llm,
+                tools=ToolRegistry(agent_setup.session_tools(context, write=writes), context),
+                system=agent_setup.system_prompt(
+                    tasks=tasks is not None, bash=shell is not None, write=writes
+                ),
+                max_steps=settings.max_steps,
+                recorder=recorder,
+                opening=opening,
+                restored=restored,
+            )
+        except BaseException:
+            if recorder is not None:
+                recorder.close()
+            raise
         use = _Use(self._clock)
         session = _Session(session_id, runner, use, approvals, str(context.workspace), llm_name)
+        # From the opening on: what came before it is the file's, not this run's.
+        since = 0 if restored is None else restored.last_seq
+        if restored is not None:
+            session.turns = restored.turns
+            session.last_outcome = restored.last_outcome
+            session.usage = restored.usage
+            # A turn the file left open was just ended: count it, before anyone is told.
+            runner.subscribe(session.observe_quietly, since_seq=since).unsubscribe()
         if trace is not None:
             # Before _observe, which pushes the overview's events at once: in the trace, an
-            # event must come before the pushes it causes.
-            runner.subscribe(trace.on_record)
+            # event must come before the pushes it causes. since: the opening too.
+            runner.subscribe(trace.on_record, since_seq=since)
         runner.subscribe(lambda record: self._observe(session, record))
         self._sessions[session_id] = session
         # Not the key of a subscription: the creator may also subscribe, and unsubscribe.
@@ -294,7 +396,7 @@ class SessionRegistry:
         self._overview.emit(session_id, SessionCreatedEvent(summary=session.summary()))
         session_file = str(recorder.path) if recorder else None
         log.info(
-            "session created",
+            "session resumed" if restored else "session created",
             extra={
                 "session_id": session_id,
                 "llm": llm_name,
@@ -310,6 +412,64 @@ class SessionRegistry:
             llm_name=llm_name,
             session_file=session_file,
         )
+
+    async def _open_to_resume(
+        self, session_dir: Path, session_id: str | None
+    ) -> tuple[JsonlRecorder, Restored, str]:
+        """The session file to resume, locked and restored, and its session's id.
+
+        Without an id, the newest file nobody records to: one that another hare process
+        holds (a second hare-core on the same session_dir) is passed over, as this
+        hare-core's own open sessions are. Asked for by id, it is SESSION_OPEN.
+        """
+        for path, found in self._files_to_resume(session_dir, session_id):
+            try:
+                # In a thread: a long session's file takes a while to read.
+                recorder, restored = await asyncio.to_thread(
+                    open_to_resume, path, tail_size=REPLAY_BUFFER_EVENTS
+                )
+            except FileInUseError as exc:
+                if session_id is None:
+                    continue
+                raise _open(found) from exc
+            except FileNotFoundError as exc:  # gone since it was found
+                if session_id is None:
+                    continue
+                raise _not_found(found) from exc
+            except ResumeError as exc:
+                raise _cannot_resume(found, str(exc)) from exc
+            except OSError as exc:
+                log.error("cannot resume from %s: %s", path, exc)
+                raise RpcError(
+                    INTERNAL_ERROR, f"hare-core cannot read the session file: {exc.strerror}"
+                ) from exc
+            return recorder, restored, found
+        raise RpcError(SESSION_NOT_FOUND, "No session to resume", {"session_dir": str(session_dir)})
+
+    def _files_to_resume(self, session_dir: Path, session_id: str | None) -> list[tuple[Path, str]]:
+        """The session files that may be resumed, newest first, each with its session's id.
+
+        Only by id, within session_dir: a client never names a path, or hare-core would
+        read any file it is pointed at (docs/design/session-resume.md 6). Without an id,
+        every hare-core session that is not open here. `hare chat --local` files share the
+        directory but are not hare-core's sessions: they are resumed with --local.
+        """
+        if session_id is not None:
+            if not _SESSION_ID.fullmatch(session_id):
+                raise _not_found(session_id)
+            if session_id in self._sessions:
+                raise _open(session_id)
+        candidates: list[tuple[Path, str]] = []
+        for path in session_files(session_dir):
+            found = _id_in_name(path)
+            if session_id is None:
+                if found is not None and found not in self._sessions:
+                    candidates.append((path, found))
+            elif found == session_id:
+                return [(path, found)]
+        if session_id is not None:
+            raise _not_found(session_id)
+        return candidates
 
     async def subscribe(
         self, command: SessionSubscribeCommand, connection: Connection
@@ -466,11 +626,11 @@ class SessionRegistry:
         except ValueError as exc:
             raise _bad_workspace(workspace, str(exc)) from exc
 
-    def _recorder(self, session_id: str) -> JsonlRecorder | None:
+    def _recorder(self, name: str) -> JsonlRecorder | None:
         session_dir = self._config.session_dir
         if session_dir is None:
             return None
-        path = session_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{session_id}.jsonl"
+        path = session_dir / f"{name}.jsonl"
         try:
             return JsonlRecorder(path)
         except OSError as exc:
@@ -478,6 +638,27 @@ class SessionRegistry:
             raise RpcError(
                 INTERNAL_ERROR, f"hare-core cannot write its session file: {exc.strerror}"
             ) from exc
+
+
+# What a session id in a file name looks like: `s-` and hex from new_session_id, or a
+# test's own ids. Nothing a glob or a path could make more of.
+_SESSION_ID = re.compile(r"s-[0-9A-Za-z_]+")
+
+
+def _id_in_name(path: Path) -> str | None:
+    """The hare-core session id in a session file's name, `<date>-<time>-<id>.jsonl`."""
+    parts = path.stem.split("-", 2)
+    if len(parts) == 3 and _SESSION_ID.fullmatch(parts[2]):
+        return parts[2]
+    return None
+
+
+def _open(session_id: str) -> RpcError:
+    return RpcError(SESSION_OPEN, "Session is open", {"session_id": session_id})
+
+
+def _cannot_resume(session_id: str, error: str) -> RpcError:
+    return RpcError(INVALID_PARAMS, "Invalid params", {"session_id": session_id, "error": error})
 
 
 def _not_found(session_id: str) -> RpcError:
