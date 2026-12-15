@@ -15,11 +15,13 @@ what its events add up to, by the loop's own rules (agent/loop.py):
     other events, and the end of the records, first settle the calls still unanswered
 
 Settling answers every call of the last reply in one user message, in order: its
-tool.finished result if it has one, INTERRUPTED if it started, NOT_STARTED if not. That
-is what a cancel leaves (a turn is cancelled only while a tool runs, after its
+tool.finished result if it has one, interrupted(...) if it started, NOT_STARTED if not.
+That is what a cancel leaves (a turn is cancelled only while a tool runs, after its
 tool.started), and a crash leaves the same: a tool cut off midway may have done part of
-its work. A test holds the rules to the loop: the history an AgentRunner built and the one
-rebuilt from its records are equal.
+its work. Whether it is safe to run again comes from the built-in tools' own declarations
+(tools.is_idempotent): a session file only holds calls to them. A test holds the rules
+to the loop: the history an AgentRunner built and the one rebuilt from its records are
+equal.
 
 open_to_resume does the whole of it for a file: it locks the file first (JsonlRecorder),
 so nobody else appends to it while it is read, and the recorder it returns goes on
@@ -57,7 +59,7 @@ from hare_code.agent.events import (
     TurnStarted,
 )
 from hare_code.agent.llm import Usage, total_usage
-from hare_code.agent.loop import INTERRUPTED, NOT_STARTED, add_user_text, cut_off
+from hare_code.agent.loop import NOT_STARTED, add_user_text, cut_off, interrupted
 from hare_code.agent.messages import (
     HistoryError,
     Message,
@@ -67,6 +69,7 @@ from hare_code.agent.messages import (
     validate_history,
 )
 from hare_code.agent.recorder import JsonlRecorder, RecordFileError, read_records
+from hare_code.agent.tools import is_idempotent
 
 log = logging.getLogger(__name__)
 
@@ -153,7 +156,10 @@ class _Rebuild:
     def _result(self, call: ToolUseBlock) -> ToolResultBlock:
         if call.id in self._results:
             return self._results[call.id]
-        content = INTERRUPTED if call.id in self._started else NOT_STARTED
+        if call.id not in self._started:
+            content = NOT_STARTED
+        else:
+            content = interrupted(is_idempotent(call.name))
         return ToolResultBlock(tool_use_id=call.id, content=content, is_error=True)
 
 
@@ -224,7 +230,9 @@ def closing_events(open_turn: OpenTurn) -> list[AgentEvent]:
         ToolFinished(
             turn=open_turn.turn,
             name=call.name,
-            result=ToolResultBlock(tool_use_id=call.id, content=INTERRUPTED, is_error=True),
+            result=ToolResultBlock(
+                tool_use_id=call.id, content=interrupted(is_idempotent(call.name)), is_error=True
+            ),
             duration_ms=0,
         )
         for call in open_turn.unfinished

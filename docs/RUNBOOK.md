@@ -195,7 +195,7 @@ uv run hare chat --local --resume ~/.hare/sessions/20261216-101530-4242.jsonl
 - 用 `a`（這個 session 都允許）同意過的指令，接著聊時會再問一次。
 - 經過 `hare-core` 只能接 `hare-core` 的 session（記錄檔名是 `<時間>-s-<id>.jsonl`）；`hare chat --local` 的記錄檔用 `--local --resume` 接。
 - 中途當機（`kill -9`）留下的那一輪，接著聊時先以 `! turn failed: the process ended before this turn did` 收尾；
-  跑到一半的工具結果是 `cancelled while running; it may have partly completed`。
+  跑到一半的工具結果是 `cancelled while running.`，後面依工具是否 idempotent 接一句能不能放心重做（[tool-safety 7](design/tool-safety.md#7-依-idempotent-告訴模型能不能重做)）。
 - 這個功能之前錄的記錄檔不能接（`recorded before sessions could be resumed`），仍然可以 `hare replay`。
 
 記錄檔裡有工具回傳的完整內容，模型 `cat .env` 的結果也在裡面，所以新的記錄檔是 `0600`，需要新建的目錄是 `0700`，和 trace 一樣。

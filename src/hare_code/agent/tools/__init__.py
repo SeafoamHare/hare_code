@@ -19,7 +19,7 @@ from hare_code.agent.tools.base import ASK_FROM, Effect, Tool, ToolContext, Tool
 from hare_code.agent.tools.bash import BASH
 from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.read_file import READ_FILE
-from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry
+from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry, rerun_note
 from hare_code.agent.tools.tasks import TASK_CREATE, TASK_GET, TASK_LIST, TASK_UPDATE
 from hare_code.agent.tools.write_file import WRITE_FILE
 
@@ -44,6 +44,20 @@ def write_tools() -> tuple[Tool[Any], ...]:
     return (WRITE_FILE,)
 
 
+def built_in_tools() -> tuple[Tool[Any], ...]:
+    """Every tool a session can be given: all a session file can hold calls to."""
+    return (*default_tools(), *task_tools(), *write_tools(), *bash_tools())
+
+
+def is_idempotent(name: str) -> bool:
+    """Whether the built-in tool `name` is idempotent; False for a name it does not know.
+
+    For where no ToolRegistry is at hand: resuming a session settles the calls a crash
+    cut off by it (docs/design/tool-safety.md 7.3).
+    """
+    return any(tool.name == name and tool.idempotent for tool in built_in_tools())
+
+
 __all__ = [
     "ASK_FROM",
     "BASH",
@@ -58,7 +72,10 @@ __all__ = [
     "ToolRegistry",
     "ToolSpec",
     "bash_tools",
+    "built_in_tools",
     "default_tools",
+    "is_idempotent",
+    "rerun_note",
     "task_tools",
     "write_tools",
 ]

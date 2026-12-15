@@ -7,7 +7,8 @@ sees what went wrong and can try again:
 2. validate the input                  invalid input for read_file: offset: Input should be ...
                                        the arguments of read_file are not a JSON object ...
    ask for approval, if the tool needs it (below)
-3. run it under the tool's timeout     read_file timed out after 30s
+3. run it under the tool's timeout     read_file timed out after 30s. RERUN_SAFE
+                                       (RERUN_CHECK for a tool that is not idempotent)
 4. ToolError                           its message, verbatim
 5. any other exception                 internal error in read_file: TypeError. NO_RETRY_HINT
                                        (the traceback goes to the log, not to the model)
@@ -57,6 +58,15 @@ MAX_RESULT_CHARS = 50_000
 SHOWN_ARGUMENT_CHARS = 200  # of arguments that were not JSON, in the error back
 NO_RETRY_HINT = "This is a bug in the tool, not in your input; retrying will not help."
 
+# After a call that stopped midway, whether running it again is safe: the tool's
+# `idempotent` (docs/design/tool-safety.md 7).
+RERUN_SAFE = "It is idempotent: running it again is safe."
+RERUN_CHECK = "It may have partly completed: check what it did before you run it again."
+
+
+def rerun_note(idempotent: bool) -> str:
+    return RERUN_SAFE if idempotent else RERUN_CHECK
+
 
 class ToolRegistry:
     """The tools of one session, bound to that session's ToolContext."""
@@ -84,6 +94,11 @@ class ToolRegistry:
         if tool.name in self._tools:
             raise ValueError(f"tool {tool.name!r} is already registered")
         self._tools[tool.name] = tool
+
+    def idempotent(self, name: str) -> bool:
+        """Whether running the tool `name` twice is safe; False for a tool it does not have."""
+        tool = self._tools.get(name)
+        return tool is not None and tool.idempotent
 
     def specs(self) -> tuple[ToolSpec, ...]:
         """In registration order, so the LLM sees the same tool list on every call."""
@@ -132,7 +147,8 @@ class ToolRegistry:
             return _error(call, str(exc))
         except TimeoutError as exc:
             if deadline.expired():
-                return _error(call, f"{tool.name} timed out after {tool.timeout_s:g}s")
+                timed_out = f"{tool.name} timed out after {tool.timeout_s:g}s."
+                return _error(call, f"{timed_out} {rerun_note(tool.idempotent)}")
             return _crashed(call, tool, exc)  # the tool raised TimeoutError itself
         except Exception as exc:
             return _crashed(call, tool, exc)

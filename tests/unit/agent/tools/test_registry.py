@@ -10,7 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hare_code.agent.messages import INVALID_ARGUMENTS_KEY, ToolResultBlock, ToolUseBlock
 from hare_code.agent.tools import Effect, Tool, ToolContext, ToolError, ToolRegistry
-from hare_code.agent.tools.registry import NO_RETRY_HINT, SHOWN_ARGUMENT_CHARS
+from hare_code.agent.tools.registry import (
+    NO_RETRY_HINT,
+    RERUN_CHECK,
+    RERUN_SAFE,
+    SHOWN_ARGUMENT_CHARS,
+)
 
 
 class EchoInput(BaseModel):
@@ -150,8 +155,24 @@ async def test_tool_cannot_change_the_call_input(registry: ToolRegistry) -> None
 # ---- step 3: timeout
 
 
-async def test_timeout(registry: ToolRegistry) -> None:
-    assert await registry.run(call("slow")) == error("slow timed out after 0.01s")
+async def test_timeout_of_a_tool_that_is_not_idempotent_says_to_check(
+    registry: ToolRegistry,
+) -> None:
+    assert await registry.run(call("slow")) == error(f"slow timed out after 0.01s. {RERUN_CHECK}")
+
+
+async def test_timeout_of_an_idempotent_tool_says_it_is_safe_to_run_again(tmp_path: Path) -> None:
+    again = Tool("again", "d", EchoInput, slow, effect=Effect.READ, idempotent=True, timeout_s=0.01)
+    result = await ToolRegistry([again], ToolContext(tmp_path)).run(call("again"))
+    assert result == error(f"again timed out after 0.01s. {RERUN_SAFE}")
+
+
+def test_idempotent_comes_from_the_tool(tmp_path: Path) -> None:
+    once = Tool("once", "d", EchoInput, echo, idempotent=True)
+    tools = ToolRegistry([once, tool("echo", echo)], ToolContext(tmp_path))
+    assert tools.idempotent("once")
+    assert not tools.idempotent("echo")
+    assert not tools.idempotent("unknown")
 
 
 async def test_a_tool_raising_timeout_itself_is_a_crash(registry: ToolRegistry) -> None:

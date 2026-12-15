@@ -9,14 +9,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from hare_code.agent.tools import (
-    Effect,
-    Tool,
-    bash_tools,
-    default_tools,
-    task_tools,
-    write_tools,
-)
+from hare_code.agent.tools import Effect, Tool, built_in_tools, is_idempotent
 
 # name: (effect, idempotent)
 DECLARED: dict[str, tuple[Effect, bool]] = {
@@ -30,7 +23,7 @@ DECLARED: dict[str, tuple[Effect, bool]] = {
     "bash": (Effect.SYSTEM, False),
 }
 
-BUILT_IN: tuple[Tool[Any], ...] = (*default_tools(), *task_tools(), *write_tools(), *bash_tools())
+BUILT_IN: tuple[Tool[Any], ...] = built_in_tools()
 
 
 def test_every_built_in_tool_is_in_the_table() -> None:
@@ -50,3 +43,12 @@ def test_tool_has_a_params_model(tool: Tool[Any]) -> None:
 
 def test_only_write_file_and_bash_ask_first() -> None:
     assert sorted(tool.name for tool in BUILT_IN if tool.needs_approval) == ["bash", "write_file"]
+
+
+@pytest.mark.parametrize("name", sorted(DECLARED))
+def test_is_idempotent_reads_the_tools_own_declaration(name: str) -> None:
+    assert is_idempotent(name) is DECLARED[name][1]
+
+
+def test_a_name_that_is_no_built_in_tool_is_not_idempotent() -> None:
+    assert not is_idempotent("plugin_x")
