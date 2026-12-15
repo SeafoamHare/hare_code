@@ -16,14 +16,14 @@ import argparse
 import sys
 from pathlib import Path
 
-from hare_code.agent.recorder import RecordFileError, read_records
+from hare_code.agent.recorder import RecordFileError, latest_session_file, read_records
 from hare_code.cli.render import TerminalRenderer
 from hare_code.config import Config
 from hare_code.core.wire import wire_event
 
 
 def run(args: argparse.Namespace, config: Config) -> int:
-    path: Path | None = args.file or _latest(config.session_dir)
+    path: Path | None = args.file or latest_session_file(config.session_dir)
     if path is None:
         print(
             "hare: no session to replay: pass a file, or record one with `hare chat --local`",
@@ -45,10 +45,3 @@ def run(args: argparse.Namespace, config: Config) -> int:
         print(f"hare: {path}: damaged session file: {exc}", file=sys.stderr)
         return 1
     return 0
-
-
-def _latest(session_dir: Path | None) -> Path | None:
-    if session_dir is None or not session_dir.is_dir():
-        return None
-    sessions = list(session_dir.glob("*.jsonl"))
-    return max(sessions, key=lambda path: path.stat().st_mtime) if sessions else None

@@ -53,12 +53,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from hare_code import agent_setup
-from hare_code.agent.events import Record, SessionStarted
+from hare_code.agent.events import Record, SessionResumed, SessionSettings, SessionStarted
 from hare_code.agent.llm import LLM
-from hare_code.agent.recorder import JsonlRecorder
-from hare_code.agent.runner import AgentRunner
+from hare_code.agent.recorder import FileInUseError, JsonlRecorder, latest_session_file
+from hare_code.agent.resume import Restored, ResumeError, open_to_resume
+from hare_code.agent.runner import REPLAY_BUFFER_EVENTS, AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry
-from hare_code.agent_setup import make_llm, session_tools, system_prompt, task_store
+from hare_code.agent_setup import LLMChoice, make_llm, session_tools, system_prompt, task_store
 from hare_code.cli.approval_prompt import TerminalApprover, TerminalPrompt, no_terminal
 from hare_code.cli.remote import Ask, RemoteSession
 from hare_code.cli.render import TerminalRenderer
@@ -87,6 +88,9 @@ def run(args: argparse.Namespace, config: Config) -> int:
     """Without --local, cli.main has already checked --host, --port and --timeout."""
     if args.max_steps is not None and args.max_steps < 1:
         print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
+        return 2
+    if not args.local and args.resume is not None:
+        print("hare: --resume needs --local for now", file=sys.stderr)
         return 2
     if not args.local and args.record is not None:
         print(
@@ -202,7 +206,7 @@ def session_command(args: argparse.Namespace) -> SessionCreateCommand:
     return SessionCreateCommand(
         # Absolute: hare-core would read a relative path against its own cwd.
         workspace=str((args.workspace or Path.cwd()).absolute()),
-        llm=args.llm,
+        llm=args.llm or "echo",
         model=args.model or None,  # --model "": the configured one, as with --local
         max_steps=args.max_steps,  # None: hare-core's HARE_MAX_STEPS
         record=not args.no_record,
@@ -239,7 +243,74 @@ def _refused(exc: RpcCallError) -> int:
 
 
 def _local(args: argparse.Namespace, config: Config) -> int:
-    llm, llm_name = _make_llm(args, config)
+    resumed: tuple[JsonlRecorder, Restored] | None = None
+    if args.resume is not None:
+        resumed = _open_to_resume(args, config)
+        if resumed is None:
+            return 2
+    recorder = resumed[0] if resumed else None
+    try:
+        return _run_local(args, config, resumed)
+    finally:
+        # Closed already by the runner, unless the chat ended before it had one.
+        if recorder is not None:
+            recorder.close()
+
+
+def _open_to_resume(
+    args: argparse.Namespace, config: Config
+) -> tuple[JsonlRecorder, Restored] | None:
+    """The file --resume names, locked and restored; None, said why, when it cannot be."""
+    if args.workspace is not None:
+        print("hare: --resume keeps the session's workspace: drop --workspace", file=sys.stderr)
+        return None
+    path = Path(args.resume) if args.resume else latest_session_file(config.session_dir)
+    if path is None:
+        print(f"hare: no session to resume in {config.session_dir}", file=sys.stderr)
+        return None
+    try:
+        return open_to_resume(path, tail_size=REPLAY_BUFFER_EVENTS)
+    except FileNotFoundError:
+        print(f"hare: no such session file: {path}", file=sys.stderr)
+    except FileInUseError:
+        print(f"hare: {path} is in use by another hare process", file=sys.stderr)
+    except ResumeError as exc:
+        print(f"hare: cannot resume {path}: {exc}", file=sys.stderr)
+    except OSError as exc:
+        print(f"hare: cannot resume {path}: {exc.strerror}", file=sys.stderr)
+    return None
+
+
+def _run_local(
+    args: argparse.Namespace, config: Config, resumed: tuple[JsonlRecorder, Restored] | None
+) -> int:
+    if resumed is None:
+        pid = os.getpid()
+        choice: LLMChoice = args.llm or "echo"
+        settings = SessionSettings(
+            session_id=f"local-{pid}",
+            workspace=str(args.workspace or Path.cwd()),
+            llm=choice,
+            model=agent_setup.model_name(choice, args.model, config),
+            bash=args.bash or config.bash,
+            write=args.write or config.write,
+            max_steps=args.max_steps or config.max_steps,
+            # The pid keeps two chats started in the same second apart.
+            task_list=agent_setup.session_name(str(pid)),
+        )
+        restored = None
+    else:
+        restored = resumed[1]
+        settings = agent_setup.resumed_settings(
+            restored.settings,
+            config,
+            llm=args.llm,
+            model=args.model,
+            bash=args.bash,
+            write=args.write,
+            max_steps=args.max_steps,
+        )
+    llm, llm_name = _make_llm(settings.llm, settings.model, config)
     if llm is None:
         print(
             "hare: --llm nim needs an API key: set NVIDIA_API_KEY in the environment or .env",
@@ -248,22 +319,18 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         return 2
     interactive = sys.stdin.isatty()
     prompt = TerminalPrompt(sys.stderr)
-    bash = args.bash or config.bash
-    write = args.write or config.write
-    label = f"local-{os.getpid()}"
-    shell = agent_setup.shell(config, bash, label)
+    bash, write = settings.bash, settings.write
+    shell = agent_setup.shell(config, bash, settings.session_id)
     approver = agent_setup.approver(
         {"bash": bash, "write_file": write}, TerminalApprover(prompt, interactive=interactive)
     )
-    # The pid keeps two chats started in the same second apart.
-    name = agent_setup.session_name(str(os.getpid()))
+    name = settings.task_list
     try:
-        tasks = task_store(config, name)
-        context = ToolContext(
-            args.workspace or Path.cwd(), tasks=tasks, shell=shell, approver=approver
-        )
+        tasks = task_store(config, name) if name is not None else None
+        context = ToolContext(Path(settings.workspace), tasks=tasks, shell=shell, approver=approver)
     except ValueError as exc:
-        print(f"hare: --workspace: {exc}", file=sys.stderr)
+        where = "the session's workspace" if resumed else "--workspace"
+        print(f"hare: {where}: {exc}", file=sys.stderr)
         return 2
     try:
         log_file = configure_logging(config, LOG_FILE_NAME, to_stream=False)
@@ -271,30 +338,36 @@ def _local(args: argparse.Namespace, config: Config) -> int:
         print(f"hare: cannot write logs to {config.log_dir}: {exc}", file=sys.stderr)
         return 2
 
-    session_file = _session_file(args, config, name)
-    try:
-        recorder = JsonlRecorder(session_file) if session_file else None
-    except OSError as exc:
-        print(f"hare: cannot record to {session_file}: {exc}", file=sys.stderr)
-        return 2
+    if resumed is not None:
+        recorder: JsonlRecorder | None = resumed[0]
+    else:
+        assert name is not None
+        session_file = _session_file(args, config, name)
+        try:
+            recorder = JsonlRecorder(session_file) if session_file else None
+        except OSError as exc:
+            print(f"hare: cannot record to {session_file}: {exc}", file=sys.stderr)
+            return 2
 
-    max_steps = args.max_steps or config.max_steps
+    settings = settings.model_copy(
+        update={
+            "workspace": str(context.workspace),
+            "task_list": name if tasks is not None else None,
+        }
+    )
+    opening = (
+        SessionStarted(**settings.model_dump())
+        if restored is None
+        else SessionResumed(**settings.model_dump())
+    )
     runner = AgentRunner(
         llm=llm,
         tools=ToolRegistry(session_tools(context, write=write != "off"), context),
         system=system_prompt(tasks=tasks is not None, bash=shell is not None, write=write != "off"),
-        max_steps=max_steps,
+        max_steps=settings.max_steps,
         recorder=recorder,
-        opening=SessionStarted(
-            session_id=label,
-            workspace=str(context.workspace),
-            llm=args.llm,
-            model=agent_setup.model_name(args.llm, args.model, config),
-            bash=bash,
-            write=write,
-            max_steps=max_steps,
-            task_list=name if tasks is not None else None,
-        ),
+        opening=opening,
+        restored=restored,
     )
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
 
@@ -310,6 +383,12 @@ def _local(args: argparse.Namespace, config: Config) -> int:
             "Ctrl+D quits, Ctrl+C stops a turn.",
             file=sys.stderr,
         )
+    if restored is not None:
+        print(
+            f"hare: resumed {settings.session_id} ({restored.turns} turns, "
+            f"workspace {context.workspace})",
+            file=sys.stderr,
+        )
     if recorder is not None:
         print(f"hare: recording to {recorder.path}", file=sys.stderr)
     log.info(
@@ -320,7 +399,8 @@ def _local(args: argparse.Namespace, config: Config) -> int:
             "bash": bash,
             "write": write,
             "workspace": str(context.workspace),
-            "session_file": str(session_file) if session_file else None,
+            "session_file": str(recorder.path) if recorder else None,
+            "resumed": restored is not None,
             "log_file": str(log_file) if log_file else None,
         },
     )
@@ -353,9 +433,9 @@ def _session_file(args: argparse.Namespace, config: Config, name: str) -> Path |
     return config.session_dir / f"{name}.jsonl"
 
 
-def _make_llm(args: argparse.Namespace, config: Config) -> tuple[LLM | None, str]:
-    """The LLM --llm asks for and a name for it; None when its API key is missing."""
-    return make_llm(args.llm, args.model, config)
+def _make_llm(choice: LLMChoice, model: str | None, config: Config) -> tuple[LLM | None, str]:
+    """The LLM the session uses and a name for it; None when its API key is missing."""
+    return make_llm(choice, model, config)
 
 
 # ---- shared ----

@@ -15,8 +15,10 @@ from pathlib import Path
 import pytest
 
 from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import SessionResumed, SessionStarted, TurnStarted
 from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.messages import Message, ToolUseBlock, assistant
+from hare_code.agent.recorder import read_records
 from hare_code.agent.tools import ToolSpec
 from hare_code.cli.approval_prompt import NO_TERMINAL
 from hare_code.cli.commands import chat
@@ -74,6 +76,96 @@ def test_bad_flags(
 def test_record_and_no_record_cannot_be_combined(home: Path) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["chat", "--local", "--record", "x.jsonl", "--no-record"])
+    assert exit_info.value.code == 2
+
+
+# ---- resuming (--local) ----
+
+
+def chat_once(monkeypatch: pytest.MonkeyPatch, text: str, *argv: str) -> int:
+    pipe(monkeypatch, text)
+    return main(["chat", "--local", *argv])
+
+
+def test_resume_goes_on_with_the_newest_session(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert chat_once(monkeypatch, "hello\n", "--bash", "allow") == 0
+    (session,) = (home / "sessions").glob("*.jsonl")
+    capsys.readouterr()
+
+    llm = ScriptedLLM([assistant("I remember")])
+    monkeypatch.setattr(chat, "_make_llm", lambda *_: (llm, "scripted LLM"))
+    assert chat_once(monkeypatch, "again\n", "--resume") == 0
+
+    out, err = capsys.readouterr()
+    assert out == "> again\nI remember\n\n"  # the old turns are not printed again
+    assert err == (
+        f"hare: resumed local-{os.getpid()} (1 turns, workspace {home})\n"
+        f"hare: recording to {session}\n"
+    )
+    assert [m.text for m in llm.calls[0].messages] == [
+        "hello",
+        "(fake LLM) You said: hello",
+        "again",
+    ]
+    assert list((home / "sessions").glob("*.jsonl")) == [session]  # the same file
+    events = [r.event for r in read_records(session)]
+    resumed = events[5]
+    assert isinstance(resumed, SessionResumed)
+    # The recorded settings, not HARE_BASH (off): bash stays allowed.
+    assert (resumed.bash, resumed.write, resumed.llm) == ("allow", "off", "echo")
+
+
+def test_resume_a_chosen_file_with_new_settings(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert chat_once(monkeypatch, "hello\n", "--record", "mine.jsonl") == 0
+    assert chat_once(monkeypatch, "again\n", "--resume", "mine.jsonl", "--max-steps", "3") == 0
+
+    events = [r.event for r in read_records(home / "mine.jsonl")]
+    assert [e.type for e in events if isinstance(e, SessionStarted | SessionResumed)] == [
+        "session.started",
+        "session.resumed",
+    ]
+    assert isinstance(events[5], SessionResumed) and events[5].max_steps == 3
+    assert events[6] == TurnStarted(turn=2, text="again")
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--resume", "none.jsonl"], "no such session file: none.jsonl"),
+        (["--resume", "old.jsonl"], "recorded before sessions could be resumed"),
+        (["--resume", "mine.jsonl", "--workspace", "."], "drop --workspace"),
+    ],
+)
+def test_what_cannot_be_resumed(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    message: str,
+) -> None:
+    (home / "old.jsonl").write_text(
+        '{"seq":1,"at":"2026-12-07T16:00:00+00:00","event":'
+        '{"type":"turn.started","turn":1,"text":"hi"}}\n'
+    )
+    assert chat_once(monkeypatch, "hello\n", *argv) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_nothing_to_resume(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert chat_once(monkeypatch, "hello\n", "--resume") == 2
+    assert "no session to resume in" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("other", [["--no-record"], ["--record", "x.jsonl"]])
+def test_resume_cannot_be_combined_with_recording_flags(home: Path, other: list[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["chat", "--local", "--resume", "s.jsonl", *other])
     assert exit_info.value.code == 2
 
 

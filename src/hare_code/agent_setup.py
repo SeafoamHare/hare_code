@@ -14,6 +14,7 @@ from typing import Any
 from hare_code.agent.approval import Approval, ApprovalRequest, Approver, allow_all
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import LLMChoice as LLMChoice
+from hare_code.agent.events import SessionSettings
 from hare_code.agent.llm import LLM
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.tasks import TaskStore
@@ -149,6 +150,41 @@ def model_name(choice: LLMChoice, model: str | None, config: Config) -> str | No
     if choice == "echo":
         return None
     return model or config.nim_model
+
+
+def resumed_settings(
+    recorded: SessionSettings,
+    config: Config,
+    *,
+    llm: LLMChoice | None = None,
+    model: str | None = None,
+    bash: ToolMode | None = None,
+    write: ToolMode | None = None,
+    max_steps: int | None = None,
+) -> SessionSettings:
+    """The settings a resumed session goes on with: the recorded ones, but for what the
+    person asked for this time (docs/design/session-resume.md 5.5). None: not asked.
+
+    The workspace, the id and the task list are the session's own and never change. A
+    model is only kept with its LLM: --llm nim alone on an echo session takes the
+    configured model. model "" asks for the configured one.
+    """
+    choice = llm or recorded.llm
+    if model is not None:
+        resolved = model_name(choice, model or None, config)
+    elif choice == recorded.llm:
+        resolved = recorded.model
+    else:
+        resolved = model_name(choice, None, config)
+    return recorded.model_copy(
+        update={
+            "llm": choice,
+            "model": resolved,
+            "bash": bash or recorded.bash,
+            "write": write or recorded.write,
+            "max_steps": max_steps or recorded.max_steps,
+        }
+    )
 
 
 def make_llm(

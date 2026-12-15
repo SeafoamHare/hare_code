@@ -82,6 +82,14 @@ class JsonlRecorder:
         self.close()
 
 
+def latest_session_file(session_dir: Path | None) -> Path | None:
+    """The session file written to last in session_dir; None when there is none."""
+    if session_dir is None or not session_dir.is_dir():
+        return None
+    sessions = list(session_dir.glob("*.jsonl"))
+    return max(sessions, key=lambda path: path.stat().st_mtime) if sessions else None
+
+
 class RecordFileError(ValueError):
     """A line in the middle of a session file is not a valid Record."""
 
