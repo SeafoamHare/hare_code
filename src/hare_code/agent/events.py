@@ -242,14 +242,17 @@ class EventBus:
     the agent.
     """
 
-    def __init__(self, clock: Callable[[], datetime] = _now) -> None:
+    def __init__(self, clock: Callable[[], datetime] = _now, *, last_seq: int = 0) -> None:
+        """last_seq: the seq to go on from, for a session resumed from its file."""
         # Checked here, not in emit: a naive time would make every emit raise.
         if clock().tzinfo is None:
             raise ValueError("clock must return timezone-aware datetimes")
+        if last_seq < 0:
+            raise ValueError("last_seq must not be negative")
         self._clock = clock
         # Keyed by subscription, not by handler: the same handler may subscribe twice.
         self._handlers: dict[object, Handler] = {}
-        self._seq = 0
+        self._seq = last_seq
 
     @property
     def last_seq(self) -> int:

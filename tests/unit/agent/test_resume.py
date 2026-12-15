@@ -28,7 +28,7 @@ from hare_code.agent.events import (
     TurnFinished,
     TurnStarted,
 )
-from hare_code.agent.llm import LLMReply, Usage
+from hare_code.agent.llm import LLMReply, ScriptedLLM, Usage
 from hare_code.agent.loop import CUT_OFF, INTERRUPTED, NOT_STARTED
 from hare_code.agent.messages import (
     Message,
@@ -38,11 +38,14 @@ from hare_code.agent.messages import (
     user,
     validate_history,
 )
+from hare_code.agent.recorder import FileInUseError, JsonlRecorder, read_records
 from hare_code.agent.resume import (
     PROCESS_ENDED,
     OpenTurn,
+    Restored,
     ResumeError,
     closing_events,
+    open_to_resume,
     rebuild_history,
     restore,
 )
@@ -453,3 +456,151 @@ def test_a_history_the_llm_would_refuse_is_not_resumed() -> None:
     )
     with pytest.raises(ResumeError, match="not valid"):
         restore(recorded, tail_size=10)
+
+
+# ---- resuming a runner from its session file ----
+
+
+def runner_on(
+    tools: ToolRegistry,
+    llm: ScriptedLLM,
+    recorder: JsonlRecorder,
+    *,
+    restored: Restored | None = None,
+) -> AgentRunner:
+    opening = STARTED if restored is None else SessionResumed(**restored.settings.model_dump())
+    return AgentRunner(
+        llm=llm, tools=tools, system="sys", recorder=recorder, opening=opening, restored=restored
+    )
+
+
+def readme_tools(tmp_path: Path) -> ToolRegistry:
+    (tmp_path / "README.md").write_text("a\n")
+    return ToolRegistry(default_tools(), ToolContext(tmp_path))
+
+
+async def test_a_resumed_runner_goes_on_where_its_file_ends(tmp_path: Path) -> None:
+    path, tools = tmp_path / "s.jsonl", readme_tools(tmp_path)
+    first = runner_on(
+        tools,
+        ScriptedLLM([assistant(call("t1", "read_file", path="README.md")), assistant("1 line")]),
+        JsonlRecorder(path),
+    )
+    first.start_turn("first")
+    await first.wait()
+    await first.aclose()
+    before = list(read_records(path))
+
+    recorder, restored = open_to_resume(path, tail_size=1000)
+    llm = ScriptedLLM([assistant("again")])
+    resumed = runner_on(tools, llm, recorder, restored=restored)
+    seen: list[Record] = []
+    resumed.subscribe(seen.append, since_seq=0)
+    resumed.start_turn("second")
+    await resumed.wait()
+    await resumed.aclose()
+
+    assert resumed.turns == 2
+    assert llm.calls[0].messages == (*first.history, user("second"))
+    after = list(read_records(path))
+    assert after[: len(before)] == before  # appended to, nothing rewritten
+    assert [r.seq for r in after] == list(range(1, len(after) + 1))
+    assert [r.event.type for r in after[len(before) :]] == [
+        "session.resumed",
+        "turn.started",
+        "llm.requested",
+        "llm.replied",
+        "turn.finished",
+    ]
+    assert after[len(before) + 1].event == TurnStarted(turn=2, text="second")
+    assert rebuild_history(after) == list(resumed.history)
+    # A late subscriber sees what came before the resume too, from the replay buffer.
+    assert seen == after
+
+
+async def test_a_turn_a_crash_left_open_is_ended_before_the_resume(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    reply = assistant(call("t1", "read_file", path="README.md"), call("t2", "list_dir"))
+    with JsonlRecorder(path) as recorder:
+        for record in records(
+            TurnStarted(turn=1, text="go"),
+            LLMReplied(turn=1, step=1, message=reply, stop_reason="tool_use", usage=USAGE),
+            ToolStarted(turn=1, call=call("t1", "read_file", path="README.md")),
+        ):
+            recorder(record)
+
+    recorder, restored = open_to_resume(path, tail_size=1000)
+    llm = ScriptedLLM([assistant("fine")])
+    resumed = runner_on(readme_tools(tmp_path), llm, recorder, restored=restored)
+    resumed.start_turn("go on")
+    await resumed.wait()
+    await resumed.aclose()
+
+    events = [r.event for r in read_records(path)][4:]
+    assert events[:3] == [
+        ToolFinished(
+            turn=1,
+            name="read_file",
+            result=result("t1", INTERRUPTED, is_error=True),
+            duration_ms=0,
+        ),
+        TurnFailed(turn=1, error=PROCESS_ENDED, usage=USAGE),
+        SessionResumed(**SETTINGS),
+    ]
+    assert llm.calls[0].messages[-1] == user(
+        result("t1", INTERRUPTED, is_error=True),
+        result("t2", NOT_STARTED, is_error=True),
+        "go on",
+    )
+
+
+def write_lines(path: Path, *events: Any, tail: bytes) -> None:
+    with path.open("wb") as file:
+        for record in records(*events):
+            file.write(record.model_dump_json().encode() + b"\n")
+        file.write(tail)
+
+
+async def test_a_last_line_cut_off_by_a_crash_is_dropped_before_appending(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "s.jsonl"
+    write_lines(path, TurnStarted(turn=1, text="go"), tail=b'{"seq":3,"at":"2026-')
+
+    recorder, restored = open_to_resume(path, tail_size=1000)
+    recorder.close()
+
+    assert path.read_bytes().endswith(b"\n")
+    assert len(list(read_records(path))) == 2  # read whole, with nothing skipped
+    assert restored.last_seq == 2
+
+
+async def test_a_whole_last_record_without_its_newline_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    last = Record(seq=3, at=AT, event=TurnFinished(turn=1, steps=1))
+    write_lines(path, TurnStarted(turn=1, text="go"), tail=last.model_dump_json().encode())
+
+    recorder, restored = open_to_resume(path, tail_size=1000)
+    recorder.close()
+
+    assert list(read_records(path))[-1] == last
+    assert (restored.last_seq, restored.open_turn) == (3, None)
+
+
+def test_a_file_another_process_records_to_cannot_be_resumed(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    with JsonlRecorder(path) as recorder:
+        recorder(records()[0])
+        with pytest.raises(FileInUseError):
+            open_to_resume(path, tail_size=10)
+
+
+def test_a_missing_or_damaged_file_cannot_be_resumed(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        open_to_resume(tmp_path / "none.jsonl", tail_size=10)
+    damaged = tmp_path / "damaged.jsonl"
+    write_lines(damaged, tail=b"not json\n" + records()[0].model_dump_json().encode() + b"\n")
+    with pytest.raises(ResumeError, match="damaged session file"):
+        open_to_resume(damaged, tail_size=10)
+    # The lock was given back: the file can be opened again.
+    JsonlRecorder(damaged).close()

@@ -21,13 +21,22 @@ tool.started), and a crash leaves the same: a tool cut off midway may have done 
 its work. A test holds the rules to the loop: the history an AgentRunner built and the one
 rebuilt from its records are equal.
 
+open_to_resume does the whole of it for a file: it locks the file first (JsonlRecorder),
+so nobody else appends to it while it is read, and the recorder it returns goes on
+writing to it.
+
 A crash may also leave a turn without an end. closing_events gives what a cancel would
 have emitted, ending with turn.failed, so every turn.started in the file still has one end.
 They change nothing in the rebuilt history.
 """
 
+import logging
+import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import ValidationError
 
 from hare_code.agent.events import (
     AgentEvent,
@@ -56,6 +65,9 @@ from hare_code.agent.messages import (
     user,
     validate_history,
 )
+from hare_code.agent.recorder import JsonlRecorder, RecordFileError, read_records
+
+log = logging.getLogger(__name__)
 
 # turn.failed's error for a turn that a crash left without an end.
 PROCESS_ENDED = "the process ended before this turn did"
@@ -212,3 +224,62 @@ def _check(history: Sequence[Message]) -> None:
         validate_history(after_next_text)
     except HistoryError as exc:
         raise ResumeError(f"the history rebuilt from the session file is not valid: {exc}") from exc
+
+
+def open_to_resume(path: Path, *, tail_size: int) -> tuple[JsonlRecorder, Restored]:
+    """Lock the session file at `path`, read it, and restore the session.
+
+    The recorder returned holds the lock and appends to the same file; the caller closes
+    it (the runner does, in aclose). Raises FileNotFoundError when there is no such file,
+    FileInUseError (an OSError) when another hare process records to it, and ResumeError
+    when it cannot be resumed.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"no such session file: {path}")
+    recorder = JsonlRecorder(path)  # the lock, before anything is read
+    try:
+        _end_last_line(path)
+        restored = restore(list(read_records(path)), tail_size=tail_size)
+    except (RecordFileError, UnicodeDecodeError) as exc:
+        recorder.close()
+        raise ResumeError(f"damaged session file: {exc}") from exc
+    except BaseException:
+        recorder.close()
+        raise
+    return recorder, restored
+
+
+def _end_last_line(path: Path) -> None:
+    """Make the file end with a whole line, so the next record starts a line of its own.
+
+    A crash mid-write leaves a last line without its newline. read_records skips it, but
+    a record appended to it would make one bad line in the middle of the file, and the
+    file could never be read again. Such a line is cut off, since it was never readable;
+    one that is a whole record without its newline only gets the newline.
+    """
+    with path.open("r+b") as file:
+        size = file.seek(0, os.SEEK_END)
+        if size == 0:
+            return
+        file.seek(size - 1)
+        if file.read(1) == b"\n":
+            return
+        start = size
+        while start > 0:
+            step = min(64 * 1024, start)
+            start -= step
+            file.seek(start)
+            newline = file.read(step).rfind(b"\n")
+            if newline >= 0:
+                start += newline + 1
+                break
+        file.seek(start)
+        last = file.read()
+        try:
+            Record.model_validate_json(last)
+        except ValidationError:
+            log.warning("cutting off a last line a crash left", extra={"path": str(path)})
+            file.truncate(start)
+        else:
+            file.seek(size)
+            file.write(b"\n")
