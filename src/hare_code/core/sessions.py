@@ -61,7 +61,7 @@ from hare_code.agent.events import (
 )
 from hare_code.agent.llm import LLM, Usage
 from hare_code.agent.openai_chat import HttpObserver
-from hare_code.agent.recorder import FileInUseError, JsonlRecorder
+from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
 from hare_code.agent.resume import Restored, ResumeError, open_to_resume
 from hare_code.agent.runner import (
     REPLAY_BUFFER_EVENTS,
@@ -294,23 +294,7 @@ class SessionRegistry:
                 "Invalid params",
                 {"error": "hare-core keeps no session files (its HARE_SESSION_DIR is empty)"},
             )
-        path, session_id = self._file_to_resume(session_dir, command.session_id)
-        try:
-            # In a thread: a long session's file takes a while to read.
-            recorder, restored = await asyncio.to_thread(
-                open_to_resume, path, tail_size=REPLAY_BUFFER_EVENTS
-            )
-        except FileInUseError as exc:
-            raise _open(session_id) from exc
-        except FileNotFoundError as exc:  # gone since it was found
-            raise _not_found(session_id) from exc
-        except ResumeError as exc:
-            raise _cannot_resume(session_id, str(exc)) from exc
-        except OSError as exc:
-            log.error("cannot resume from %s: %s", path, exc)
-            raise RpcError(
-                INTERNAL_ERROR, f"hare-core cannot read the session file: {exc.strerror}"
-            ) from exc
+        recorder, restored, session_id = await self._open_to_resume(session_dir, command.session_id)
         try:
             recorded = restored.settings
             if recorded.session_id != session_id:
@@ -429,12 +413,45 @@ class SessionRegistry:
             session_file=session_file,
         )
 
-    def _file_to_resume(self, session_dir: Path, session_id: str | None) -> tuple[Path, str]:
-        """The session file to resume, and its session's id.
+    async def _open_to_resume(
+        self, session_dir: Path, session_id: str | None
+    ) -> tuple[JsonlRecorder, Restored, str]:
+        """The session file to resume, locked and restored, and its session's id.
+
+        Without an id, the newest file nobody records to: one that another hare process
+        holds (a second hare-core on the same session_dir) is passed over, as this
+        hare-core's own open sessions are. Asked for by id, it is SESSION_OPEN.
+        """
+        for path, found in self._files_to_resume(session_dir, session_id):
+            try:
+                # In a thread: a long session's file takes a while to read.
+                recorder, restored = await asyncio.to_thread(
+                    open_to_resume, path, tail_size=REPLAY_BUFFER_EVENTS
+                )
+            except FileInUseError as exc:
+                if session_id is None:
+                    continue
+                raise _open(found) from exc
+            except FileNotFoundError as exc:  # gone since it was found
+                if session_id is None:
+                    continue
+                raise _not_found(found) from exc
+            except ResumeError as exc:
+                raise _cannot_resume(found, str(exc)) from exc
+            except OSError as exc:
+                log.error("cannot resume from %s: %s", path, exc)
+                raise RpcError(
+                    INTERNAL_ERROR, f"hare-core cannot read the session file: {exc.strerror}"
+                ) from exc
+            return recorder, restored, found
+        raise RpcError(SESSION_NOT_FOUND, "No session to resume", {"session_dir": str(session_dir)})
+
+    def _files_to_resume(self, session_dir: Path, session_id: str | None) -> list[tuple[Path, str]]:
+        """The session files that may be resumed, newest first, each with its session's id.
 
         Only by id, within session_dir: a client never names a path, or hare-core would
         read any file it is pointed at (docs/design/session-resume.md 6). Without an id,
-        the newest hare-core session that is not open. `hare chat --local` files share the
+        every hare-core session that is not open here. `hare chat --local` files share the
         directory but are not hare-core's sessions: they are resumed with --local.
         """
         if session_id is not None:
@@ -442,21 +459,17 @@ class SessionRegistry:
                 raise _not_found(session_id)
             if session_id in self._sessions:
                 raise _open(session_id)
-        files = sorted(
-            session_dir.glob("*.jsonl") if session_dir.is_dir() else (),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
-        for path in files:
+        candidates: list[tuple[Path, str]] = []
+        for path in session_files(session_dir):
             found = _id_in_name(path)
             if session_id is None:
                 if found is not None and found not in self._sessions:
-                    return path, found
+                    candidates.append((path, found))
             elif found == session_id:
-                return path, found
+                return [(path, found)]
         if session_id is not None:
             raise _not_found(session_id)
-        raise RpcError(SESSION_NOT_FOUND, "No session to resume", {"session_dir": str(session_dir)})
+        return candidates
 
     async def subscribe(
         self, command: SessionSubscribeCommand, connection: Connection

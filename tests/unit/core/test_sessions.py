@@ -3,7 +3,9 @@
 import asyncio
 import gc
 import json
+import os
 import re
+import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -992,6 +994,28 @@ async def test_without_an_id_the_newest_session_not_open_is_resumed(
     await registry.close(SessionCloseCommand(session_id=newer), CONNECTION)
     assert await resume(registry) == newer
     await registry.aclose()
+
+
+async def test_without_an_id_a_session_another_hare_core_has_open_is_skipped(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    # Two hare-cores (two ports) share one session_dir.
+    llm = Remembering()
+    first, second = resuming(sessions_dir, llm), resuming(sessions_dir, llm)
+    older = await create(first, workspace)
+    await first.close(SessionCloseCommand(session_id=older), CONNECTION)
+    newer = await create(first, workspace)
+    (newer_file,) = sessions_dir.glob(f"*-{newer}.jsonl")
+    os.utime(newer_file, (time.time() + 5, time.time() + 5))  # newest, whatever the clock
+
+    # The newest is open in the first hare-core: the second goes on with the older one.
+    assert await resume(second) == older
+    # Now both are open somewhere: nothing is left to resume.
+    assert await error_code(resume(second)) == SESSION_NOT_FOUND
+    # Asked for by id, it still says the session is open.
+    assert await error_code(resume(second, session_id=newer)) == SESSION_OPEN
+    await first.aclose()
+    await second.aclose()
 
 
 async def test_the_settings_asked_for_change_the_recorded_ones(

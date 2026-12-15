@@ -84,10 +84,21 @@ class JsonlRecorder:
 
 def latest_session_file(session_dir: Path | None) -> Path | None:
     """The session file written to last in session_dir; None when there is none."""
+    sessions = session_files(session_dir)
+    return sessions[0] if sessions else None
+
+
+def session_files(session_dir: Path | None) -> list[Path]:
+    """The session files in session_dir, the one written to last first."""
     if session_dir is None or not session_dir.is_dir():
-        return None
-    sessions = list(session_dir.glob("*.jsonl"))
-    return max(sessions, key=lambda path: path.stat().st_mtime) if sessions else None
+        return []
+    written: list[tuple[float, Path]] = []
+    for path in session_dir.glob("*.jsonl"):
+        try:
+            written.append((path.stat().st_mtime, path))
+        except FileNotFoundError:  # removed since it was listed
+            continue
+    return [path for _, path in sorted(written, key=lambda pair: pair[0], reverse=True)]
 
 
 class RecordFileError(ValueError):

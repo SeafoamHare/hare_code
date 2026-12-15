@@ -189,8 +189,8 @@ recorder 對每個 session 檔都持有獨占鎖，直到 `close()`，新建的 
 
 | 指令 | 做法 |
 |---|---|
-| `hare chat --local --resume [FILE]` | 恢復 FILE；沒給就用 `HARE_SESSION_DIR` 裡最新的檔案（和 `hare replay` 同一個規則） |
-| `hare chat --resume [SESSION_ID]` | 送 `session.resume`；沒給 id 就由 hare-core 選它 `session_dir` 裡最新、而且沒開著的 session |
+| `hare chat --local --resume [FILE]` | 恢復 FILE；沒給就用 `HARE_SESSION_DIR` 裡最新、而且沒被別的 hare 行程鎖住的檔案 |
+| `hare chat --resume [SESSION_ID]` | 送 `session.resume`；沒給 id 就由 hare-core 選它 `session_dir` 裡最新、而且沒開著的 session（自己開著的，或被別的 hare 行程鎖住的，都跳過） |
 | `hare tui` 的 `/resume [SESSION_ID]` | 同上，恢復後自動 `/watch` 過去 |
 
 `session.resume` 的參數：`session_id`（可以是 null）和 5.5 的覆寫欄位；回傳和 `session.create` 相同的 `SessionCreatedResult`。
@@ -279,4 +279,5 @@ TUI 因為回放緩衝區已經放了 `tail`，`/watch` 的 `since_seq=0` 會自
 | hare-core 的摘要：`Restored` 帶著 `usage`（已結束的 turn 的加總）和 `last_outcome`；收尾事件和 `session.resumed` 由 `_Session.observe` 照常計入，送 `session.created` 之前做完 | 和新建的 session 用同一套計算；當機留下的那一輪算成 `failed`，它已回覆的用量也算進去 |
 | hare-core 沒給 `session_id` 時，只從檔名是 `<日期>-<時間>-s-<id>.jsonl` 的檔案挑 | `hare chat --local` 的檔案（`-local-<pid>`）在同一個目錄，但不是 hare-core 的 session，用 `--local --resume` 接。id 必須符合 `s-` 加英數字，不會變成 glob 或路徑 |
 | `hare tui` 的 `/resume` 恢復的 session 算這個 TUI 建立的 | 和 `/new` 一樣，離開時關閉；ID 是開著的 session 時不呼叫 hare-core，直接 `/watch` 它 |
+| 不給 id（`--local` 不給 FILE）時，被別的 hare 行程鎖住的檔案跳過，改試下一個；全部都被鎖住時，hare-core 回 `SESSION_NOT_FOUND`，`hare chat --local` 印 `every session in ... is in use by another hare process` | 「開著」不只是這個 hare-core 自己的 session：共用 `session_dir` 的另一個 hare-core、或 `hare chat --local` 也可能正在寫。只看自己的 `_sessions` 時，最新的檔案被別人鎖住，就再也恢復不了較舊的 session。指定 id 時仍然回 `SESSION_OPEN`，因為使用者要的正是那一個 |
 | TUI 顯示 hare-core 的拒絕時，附上 `data.error` | `INVALID_PARAMS` 的 message 只有 `Invalid params`，原因（例如檔案太舊）在 `data` 裡 |

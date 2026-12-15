@@ -183,9 +183,9 @@ session 關閉之後（`hare chat` 結束、`hare-core` 重啟、閒置太久被
 （[設計](design/session-resume.md)）：
 
 ```bash
-uv run hare chat --resume              # hare-core 裡最新、而且沒開著的 session
+uv run hare chat --resume              # hare-core 裡最新、而且沒開著的 session（別的 hare 行程開著的也跳過）
 uv run hare chat --resume s-1a2b3c4d   # 指定 session id（記錄檔名的最後一段）
-uv run hare chat --local --resume      # --local：HARE_SESSION_DIR 裡最新的記錄檔
+uv run hare chat --local --resume      # --local：HARE_SESSION_DIR 裡最新、沒被別的 hare 行程使用的記錄檔
 uv run hare chat --local --resume ~/.hare/sessions/20261216-101530-4242.jsonl
 ```
 
@@ -520,6 +520,10 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 
 `--resume` 的 session 還開著，可能是另一個 `hare chat`，或 `hare tui` 建立的。開著的 session 不用接，直接用 `hare tui` 的 `/watch` 看、在裡面對話。
 `--local` 時對應的訊息是 `... is in use by another hare process`：另一個 `hare` 行程正在寫這個記錄檔。
+
+### `hare: every session in ... is in use by another hare process`
+
+`hare chat --local --resume` 沒給檔案，而 `HARE_SESSION_DIR` 裡每個記錄檔都有別的 `hare` 行程正在寫（`hare-core` 或另一個 `hare chat --local`），結束碼 2。關掉那些 session 再試，或用 `hare tui` 的 `/watch` 看 `hare-core` 裡開著的 session。
 
 ### `hare: cannot resume ...: the session file was recorded before sessions could be resumed`
 

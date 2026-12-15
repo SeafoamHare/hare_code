@@ -9,6 +9,7 @@ import io
 import os
 import re
 import signal
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import SessionResumed, SessionStarted, TurnStarted
 from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.messages import Message, ToolUseBlock, assistant
-from hare_code.agent.recorder import read_records
+from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.tools import ToolSpec
 from hare_code.cli.approval_prompt import NO_TERMINAL
 from hare_code.cli.commands import chat
@@ -153,6 +154,35 @@ def test_what_cannot_be_resumed(
     )
     assert chat_once(monkeypatch, "hello\n", *argv) == 2
     assert message in capsys.readouterr().err
+
+
+def test_resume_skips_a_session_another_hare_process_has_open(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    older, newer = home / "sessions" / "older.jsonl", home / "sessions" / "newer.jsonl"
+    assert chat_once(monkeypatch, "hello\n", "--record", str(older)) == 0
+    assert chat_once(monkeypatch, "hi\n", "--record", str(newer)) == 0
+    os.utime(newer, (time.time() + 5, time.time() + 5))  # newest, whatever the clock
+    capsys.readouterr()
+
+    with JsonlRecorder(newer):  # another hare process records to it
+        assert chat_once(monkeypatch, "again\n", "--resume") == 0
+        assert chat_once(monkeypatch, "more\n", "--resume") == 0  # older is closed again
+    assert "in use" not in capsys.readouterr().err
+    texts = [r.event.text for r in read_records(older) if isinstance(r.event, TurnStarted)]
+    assert texts == ["hello", "again", "more"]
+
+
+def test_nothing_to_resume_when_every_session_is_in_use(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    only = home / "sessions" / "only.jsonl"
+    assert chat_once(monkeypatch, "hello\n", "--record", str(only)) == 0
+    capsys.readouterr()
+
+    with JsonlRecorder(only):
+        assert chat_once(monkeypatch, "again\n", "--resume") == 2
+    assert "every session in" in capsys.readouterr().err
 
 
 def test_nothing_to_resume(

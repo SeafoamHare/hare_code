@@ -55,7 +55,7 @@ from pathlib import Path
 from hare_code import agent_setup
 from hare_code.agent.events import Record, SessionResumed, SessionSettings, SessionStarted
 from hare_code.agent.llm import LLM
-from hare_code.agent.recorder import FileInUseError, JsonlRecorder, latest_session_file
+from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
 from hare_code.agent.resume import Restored, ResumeError, open_to_resume
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS, AgentRunner
 from hare_code.agent.tools import ToolContext, ToolRegistry
@@ -299,11 +299,36 @@ def _local(args: argparse.Namespace, config: Config) -> int:
 def _open_to_resume(
     args: argparse.Namespace, config: Config
 ) -> tuple[JsonlRecorder, Restored] | None:
-    """The file --resume names, locked and restored; None, said why, when it cannot be."""
-    path = Path(args.resume) if args.resume else latest_session_file(config.session_dir)
-    if path is None:
+    """The file --resume names, locked and restored; None, said why, when it cannot be.
+
+    --resume alone: the newest file in session_dir that no other hare process records to.
+    """
+    if args.resume:
+        return _open_file_to_resume(Path(args.resume))
+    files = session_files(config.session_dir)
+    for path in files:
+        try:
+            return open_to_resume(path, tail_size=REPLAY_BUFFER_EVENTS)
+        except (FileInUseError, FileNotFoundError):  # open elsewhere, or gone since listed
+            continue
+        except ResumeError as exc:
+            print(f"hare: cannot resume {path}: {exc}", file=sys.stderr)
+            return None
+        except OSError as exc:
+            print(f"hare: cannot resume {path}: {exc.strerror}", file=sys.stderr)
+            return None
+    if files:
+        print(
+            f"hare: every session in {config.session_dir} is in use by another hare process",
+            file=sys.stderr,
+        )
+    else:
         print(f"hare: no session to resume in {config.session_dir}", file=sys.stderr)
-        return None
+    return None
+
+
+def _open_file_to_resume(path: Path) -> tuple[JsonlRecorder, Restored] | None:
+    """The session file --resume FILE names, locked and restored; None, said why, when not."""
     try:
         return open_to_resume(path, tail_size=REPLAY_BUFFER_EVENTS)
     except FileNotFoundError:
