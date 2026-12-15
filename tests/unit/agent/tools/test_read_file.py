@@ -6,6 +6,7 @@ import pytest
 from pydantic import JsonValue
 
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
+from hare_code.agent.policy import Subject
 from hare_code.agent.tools import READ_FILE, ToolContext, ToolRegistry, default_tools
 from hare_code.agent.tools.read_file import MAX_LINE_CHARS
 
@@ -146,3 +147,24 @@ async def test_invalid_input(
 ) -> None:
     got = await read(registry, **tool_input)
     assert got == error(f"invalid input for read_file: {problem}")
+
+
+@pytest.mark.parametrize(
+    ("given", "subject"), [("README.md", "README.md"), ("src/../.env", ".env"), ("./.env", ".env")]
+)
+def test_the_subject_is_where_the_file_really_is(tmp_path: Path, given: str, subject: str) -> None:
+    assert READ_FILE.subject is not None
+    args = READ_FILE.params_model.model_validate({"path": given})
+    assert READ_FILE.subject(args, ToolContext(tmp_path)) == Subject(subject, "path")
+
+
+async def test_dot_env_is_refused_by_the_built_in_rule_whatever_the_path(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("NVIDIA_API_KEY=not-real\n")
+    (tmp_path / "settings").symlink_to(tmp_path / ".env")
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path))
+    for given in (".env", "src/../.env", "settings"):
+        call = ToolUseBlock(id="t1", name="read_file", input={"path": given})
+        result = await tools.run(call)
+        assert result.is_error
+        assert "denied by rule read_file(**/.env)" in result.content
+        assert "not-real" not in result.content

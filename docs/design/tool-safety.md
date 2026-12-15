@@ -130,6 +130,8 @@ class Tool:
 
 ### 6.2 沒有自己模式的工具：一律問人
 
+> 這一節的判斷已經移到 `Policy`（[tool-policy 2](tool-policy.md#2-判定順序)）：`agent_setup.approver` 拿掉了，規則不變。
+
 session 的模式（`--bash`、`--write`，[files 5.1](files.md#51-每個工具各自的模式)）是依工具名稱設定的。`agent_setup.approver` 原本在
 「開著的工具都是 `allow`」時直接回傳 `allow_all`，在「全部 `off`」時回傳 `None`。現在 `effect` 達到門檻的工具不只
 `bash` 和 `write_file`（例如沒聲明的工具），這兩個捷徑就有漏洞：

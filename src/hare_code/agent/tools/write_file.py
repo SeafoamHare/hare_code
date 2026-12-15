@@ -27,6 +27,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from hare_code.agent.approval import Shown
+from hare_code.agent.policy import Subject
 from hare_code.agent.tools.base import (
     CURRENT_CALL_ID,
     CURRENT_SHOWN,
@@ -220,6 +221,10 @@ def _done(args: WriteFileInput, plan: _Plan) -> str:
     return f"appended {added} lines to {plan.shown}: now {lines} lines"
 
 
+def subject(args: WriteFileInput, ctx: ToolContext) -> Subject:
+    return ctx.path_subject(args.path)
+
+
 WRITE_FILE = Tool(
     name="write_file",
     description=(
@@ -234,4 +239,5 @@ WRITE_FILE = Tool(
     func=write_file,
     effect=Effect.WORKSPACE,
     describe=describe,
+    subject=subject,
 )

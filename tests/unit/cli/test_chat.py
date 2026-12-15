@@ -156,6 +156,18 @@ def test_what_cannot_be_resumed(
     assert message in capsys.readouterr().err
 
 
+def test_a_wrong_rules_file_stops_chat_before_it_starts(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules = home / "rules.toml"
+    rules.write_text('allow = ["bash(git status"]\n')
+    monkeypatch.setenv("HARE_RULES", str(rules))
+    assert chat_once(monkeypatch, "hello\n") == 2
+    err = capsys.readouterr().err
+    assert f"hare: invalid config: HARE_RULES={rules}: allow[0]:" in err
+    assert 'missing ")"' in err
+
+
 def test_resume_skips_a_session_another_hare_process_has_open(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

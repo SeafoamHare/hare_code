@@ -22,6 +22,7 @@ import time
 from pydantic import BaseModel, ConfigDict, Field
 
 from hare_code.agent.approval import Shown
+from hare_code.agent.policy import Subject
 from hare_code.agent.tools.base import CURRENT_CALL_ID, Effect, Tool, ToolContext, ToolError
 from hare_code.agent.tools.shell import HEAD_CHARS, TAIL_CHARS, Finished, GuardError, run
 
@@ -129,6 +130,10 @@ async def describe(args: BashInput, _: ToolContext) -> Shown:
     return Shown(args.command, args.description, warnings(args.command))
 
 
+def subject(args: BashInput, _: ToolContext) -> Subject:
+    return Subject(args.command, "command")
+
+
 BASH = Tool(
     name="bash",
     description=(
@@ -146,4 +151,5 @@ BASH = Tool(
     effect=Effect.SYSTEM,
     timeout_s=BACKSTOP_TIMEOUT_S,
     describe=describe,
+    subject=subject,
 )

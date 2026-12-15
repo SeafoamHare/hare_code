@@ -6,17 +6,18 @@ shell, its tools and the system prompt.
 """
 
 import functools
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from hare_code.agent.approval import Approval, ApprovalRequest, Approver
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import LLMChoice as LLMChoice
 from hare_code.agent.events import SessionSettings
 from hare_code.agent.llm import LLM
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
+from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, parse_rules
 from hare_code.agent.tasks import TaskStore
 from hare_code.agent.tools import (
     Tool,
@@ -27,7 +28,7 @@ from hare_code.agent.tools import (
     write_tools,
 )
 from hare_code.agent.tools.shell import BashGuard, Shell
-from hare_code.config import Config, ToolMode
+from hare_code.config import ENV_VARS, Config, ConfigError, ToolMode
 
 SYSTEM_PROMPT = (
     "You are hare, a coding agent. Use the tools to look at the workspace before you answer."
@@ -97,26 +98,52 @@ def _guard(log_file: Path | None) -> BashGuard:
     return BashGuard(log_file)
 
 
-def approver(modes: Mapping[str, ToolMode], ask: Approver) -> Approver:
-    """Who approves each tool's calls: nobody for a tool in allow mode, `ask` (a person)
-    for every other (docs/design/files.md 5.1, tool-safety.md 6.2).
+def load_rules(config: Config) -> tuple[Rule, ...]:
+    """The rules every session of this process uses: DEFAULT_RULES and those in
+    config.rules (docs/design/tool-policy.md 3.4). Read once, when the process starts.
+
+    Raises ConfigError naming the file and the rule, e.g.
+    `HARE_RULES=~/.hare/rules.toml: allow[1]: 'bash(git diff *': missing ")"`.
+    """
+    path = config.rules
+    if path is None:
+        return DEFAULT_RULES
+    where = f"{ENV_VARS['rules']}={path}"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return DEFAULT_RULES
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{where}: cannot read it: {exc}") from exc
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{where}: not valid TOML: {exc}") from exc
+    unknown = sorted(set(data) - {"allow", "deny"})
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {unknown}; only allow and deny are read")
+    lists: dict[str, list[str]] = {}
+    for kind in ("deny", "allow"):
+        value = data.get(kind, [])
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ConfigError(f"{where}: {kind} must be a list of strings")
+        lists[kind] = value
+    try:
+        return parse_rules(deny=lists["deny"], allow=lists["allow"])
+    except ValueError as exc:
+        raise ConfigError(f"{where}: {exc}") from exc
+
+
+def policy(rules: Sequence[Rule], modes: Mapping[str, ToolMode]) -> Policy:
+    """A new session's Policy: `rules`, and the tools whose mode is allow run without
+    asking (docs/design/files.md 5.1). A tool that is off is not in the session, so it is
+    never decided about; a tool with no mode of its own asks (tool-safety.md 6.2).
 
     modes: tool name -> mode, for the tools that need approval ({"bash": ...,
-    "write_file": ...}). A tool that is off is not in the session, so it is never asked
-    about. A tool with no mode of its own, such as one that does not declare its effect,
-    is asked about even when every mode is allow: only what the user allowed by name
-    runs unasked.
+    "write_file": ...}).
     """
-    allowed = {tool for tool, mode in modes.items() if mode == "allow"}
-    if not allowed:
-        return ask
-
-    async def approve(request: ApprovalRequest) -> Approval:
-        if request.tool in allowed:
-            return Approval("allow", by="mode")
-        return await ask(request)
-
-    return approve
+    allowed = frozenset(tool for tool, mode in modes.items() if mode == "allow")
+    return Policy(rules=tuple(rules), allowed_tools=allowed)
 
 
 def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[Any], ...]:

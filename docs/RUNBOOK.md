@@ -17,6 +17,7 @@
 | `HARE_TASK_DIR` | `~/.hare/tasks` | 每個 session 的任務清單：一個 session 一個 `<時間>-<session_id>/` 目錄（`--local` 是 `<時間>-<pid>/`），一個任務一個 JSON 檔，見下面的[任務清單](#任務清單)。設成空字串就關閉：模型看不到任務工具。和 `HARE_SESSION_DIR` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_BASH` | `ask` | 模型的 `bash` 工具：`ask` 每個指令都先問人，`allow` 不問就執行，`off` 不給模型 `bash`。`hare chat`、`hare tui` 的 `--bash` 優先；透過 `hare-core` 時，沒給 `--bash` 就看 `hare-core` 的設定。見下面的 [bash 與核准](#bash-與核准) |
 | `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
+| `HARE_RULES` | `~/.hare/rules.toml` | 你自己的工具呼叫規則：哪些一律拒絕、哪些不問就放行。設成空字串就只用內建的規則；檔案不存在也一樣。`hare-core` 啟動時、`hare chat --local` 開始時讀一次。見下面的 [規則檔](#規則檔) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
@@ -462,13 +463,35 @@ symlink 不追進去；最多 500 筆，超過時最後一行說還有幾筆沒�
 ```
 
 - `a` 的範圍是**這個路徑**：之後這個 session 寫同一個檔案不再問，寫別的檔案還是會問。全部都不想問就用 `--write allow`。
-- 不會寫的情況，模型會直接收到錯誤，不會來問你：workspace 外面、`.git/` 裡面、二進位或不是 UTF-8 的檔案、
+- 不會寫的情況，模型會直接收到錯誤，不會來問你：workspace 外面、`.git/` 裡面和 `.env`（[規則檔](#規則檔)的內建規則）、二進位或不是 UTF-8 的檔案、
   超過 128 KB 的現有檔案（diff 顯示不完）、超過 64000 字元的內容。
 - 寫入是原子的：先寫到同一個目錄裡的 `.<檔名>.hare-<亂數>`，再一次換掉原檔，所以不會出現寫到一半的檔案；
   原檔的權限保留，寫 symlink 時寫的是它指向的檔案。
 - 問你之前會記下檔案的 SHA-256，你核准後、真正寫入前再比一次；這段時間檔案被改過（例如你在編輯器裡存檔），
   就不寫，模型會收到 `changed while waiting for approval`。
 - 每一次寫入在 log 裡是一行 `file write`（路徑、`mode`、位元組數）。
+
+### 規則檔
+
+每個工具呼叫依序這樣決定（[tool-policy](design/tool-policy.md)）：符合**拒絕**規則就不執行；`read_file`、`list_dir`、
+任務工具不必問；這個 session 按過 `a` 的不再問；符合**放行**規則就不問；`--bash allow` / `--write allow` 的工具不問；其他都問你。
+
+```toml
+# ~/.hare/rules.toml（或 HARE_RULES 指定的檔案）
+deny = ["bash(git push --force*)", "read_file(**/*.pem)"]
+allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
+```
+
+- 寫法是 `工具名稱` 或 `工具名稱(樣式)`。檔案工具比對的是解析後、相對於 workspace 的路徑：`*` 不跨 `/`，`**` 是任意層目錄，
+  所以 `src/../.env` 和指到 `.env` 的 symlink 都算 `.env`。`bash` 比對整個指令，`*` 什麼都符合。
+- **拒絕永遠優先**，連 `--bash allow` 也擋得住；`--bash allow` 時，拒絕規則是唯一的護欄。
+- bash 的放行規則只認「單純」的指令：有 `;`、`&&`、`|`、`` ` ``、`$(`、`>`、`<`、換行的指令一律照常問，
+  所以 `git status && rm -rf build` 不會因為 `bash(git status)` 就放行。拒絕規則則會把指令切段，逐段比對。
+- 這是護欄，不是沙箱：`eval`、`sh -c`、變數都能讓 bash 指令躲過文字比對。真正的把關仍然是核准。
+- 內建的規則一直都在，放行規則蓋不過：不讀、不寫 `.env`（API key 會原樣送給 LLM 供應商），不寫 `.git/` 裡的檔案。
+- 改了規則檔要重新啟動 `hare-core`；`hare chat --local` 下一次開始就會讀到。
+- 依規則放行時，`hare chat` 顯示 `approved (rule bash(git status))`；依規則拒絕時沒有核准提示，模型直接收到
+  `bash was not run: denied by rule bash(git push --force*). ...`，log 裡有一行 `tool policy`。
 
 ## 故障排查
 
@@ -662,6 +685,16 @@ agent 沒有回應就斷線了。
 
 透過 `hare-core` 的 session 在等核准，但 `HARE_APPROVAL_TIMEOUT` 秒內沒有任何 client 回答，例如 `hare chat`
 被斷線後沒人在看。`hare tui` 的狀態列和 `/sessions` 裡，`waiting` 的 session 就是在等核准。
+
+### 模型收到 `... was not run: denied by rule ...`
+
+你的規則檔或內建規則擋下了這個呼叫，括號裡就是哪一條。不是 bug：模型被告知不要換個方式做。
+真的需要，就改規則檔（內建的 `.env`、`.git/` 規則不能改，讓模型用 `bash` 並經過你核准）。
+
+### `hare: invalid config: HARE_RULES=...: allow[1]: 'bash(git diff *': missing ")"`
+
+規則檔寫錯了，`hare chat --local` 和 `hare-core` 都不會啟動。訊息指出是 `allow` 或 `deny` 的第幾條（從 0 開始）、錯在哪裡；
+只認 `allow` 和 `deny` 兩個字串陣列。
 
 ### `bash needs approval, and no one can approve it in this session`
 

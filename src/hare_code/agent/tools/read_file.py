@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from hare_code.agent.policy import Subject
 from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
 
 MAX_LINES = 2000
@@ -87,6 +88,10 @@ def _number(number: int, line: str) -> str:
     return f"{number:>6}\t{text}"
 
 
+def subject(args: ReadFileInput, ctx: ToolContext) -> Subject:
+    return ctx.path_subject(args.path)
+
+
 READ_FILE = Tool(
     name="read_file",
     description=(
@@ -97,4 +102,5 @@ READ_FILE = Tool(
     func=read_file,
     effect=Effect.READ,
     idempotent=True,
+    subject=subject,
 )

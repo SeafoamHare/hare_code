@@ -43,6 +43,7 @@ ENV_VARS = {
     "bash": "HARE_BASH",
     "bash_env": "HARE_BASH_ENV",
     "write": "HARE_WRITE",
+    "rules": "HARE_RULES",
     "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
     "max_steps": "HARE_MAX_STEPS",
     # The provider's own variable name, so a key already exported for other tools works.
@@ -92,6 +93,10 @@ class Config(BaseModel):
     # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
     bash_env: tuple[str, ...] = ()
     write: ToolMode = "ask"
+    # The user's allow and deny rules for tool calls (docs/design/tool-policy.md 3.4), a
+    # TOML file read when hare-core or `hare chat --local` starts. None (set to empty): only
+    # the built-in rules; a file that does not exist is the same.
+    rules: Path | None = Path("~/.hare/rules.toml").expanduser()
     # hare-core denies a command nobody approved within this many seconds.
     approval_timeout_s: float = Field(default=600, gt=0, allow_inf_nan=False)
     # LLM calls a turn may make, where the session runs (hare-core, or --local); --max-steps
@@ -143,7 +148,7 @@ class Config(BaseModel):
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("log_dir", "session_dir", "trace_dir", "task_dir", mode="before")
+    @field_validator("log_dir", "session_dir", "trace_dir", "task_dir", "rules", mode="before")
     @classmethod
     def _expand_or_disable(cls, value: object) -> object:
         if isinstance(value, str | Path):

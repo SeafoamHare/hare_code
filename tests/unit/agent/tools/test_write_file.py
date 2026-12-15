@@ -10,6 +10,7 @@ from pydantic import JsonValue
 
 from hare_code.agent.approval import Approval, ApprovalRequest
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
+from hare_code.agent.policy import Policy, Subject
 from hare_code.agent.tools import (
     WRITE_FILE,
     ToolContext,
@@ -17,6 +18,7 @@ from hare_code.agent.tools import (
     default_tools,
     write_tools,
 )
+from hare_code.agent.tools.registry import DENIED_BY_RULE_HINT
 from hare_code.agent.tools.write_file import MAX_CONTENT_CHARS, MAX_EXISTING_BYTES, OVERWRITES
 
 
@@ -218,7 +220,13 @@ def nothing(_: Path) -> None:
             a_git_dir,
             ".git/config",
             "create",
-            ".git/config is inside .git: write_file does not change git's own files",
+            "write_file was not run: denied by rule write_file(.git/**). " + DENIED_BY_RULE_HINT,
+        ),
+        (
+            nothing,
+            "config/.env",
+            "create",
+            "write_file was not run: denied by rule write_file(**/.env). " + DENIED_BY_RULE_HINT,
         ),
         (nothing, "../x.py", "create", "path is outside the workspace: ../x.py"),
         (a_file_named_f, "f/x.py", "create", "cannot create f/x.py: f is a file"),
@@ -236,6 +244,36 @@ async def test_refused_before_anyone_is_asked(
     setup(workspace)
     assert await write(registry, path, "x", mode=mode) == refused(error)
     assert approver.asked == []
+
+
+async def test_git_s_own_files_are_refused_even_without_the_built_in_rule(
+    workspace: Path, approver: Approver
+) -> None:
+    # The tool's own check stays, under the rule (docs/design/tool-policy.md 3.4).
+    a_git_dir(workspace)
+    context = ToolContext(workspace, approver=approver, policy=Policy(rules=()))
+    result = await write(ToolRegistry([WRITE_FILE], context), ".git/config", "x")
+    assert result == refused(
+        ".git/config is inside .git: write_file does not change git's own files"
+    )
+    assert approver.asked == []
+
+
+def test_the_subject_is_where_the_file_really_is(workspace: Path) -> None:
+    (workspace / "src").mkdir()
+    (workspace / "real.txt").write_text("x")
+    (workspace / "link.txt").symlink_to(workspace / "real.txt")
+    context = ToolContext(workspace)
+    assert WRITE_FILE.subject is not None
+    for given, subject in [
+        ("src/../a.py", "a.py"),
+        ("./src/b.py", "src/b.py"),
+        ("link.txt", "real.txt"),
+    ]:
+        args = WRITE_FILE.params_model.model_validate(
+            {"path": given, "content": "x", "description": "d"}
+        )
+        assert WRITE_FILE.subject(args, context) == Subject(subject, "path")
 
 
 async def test_a_file_too_large_to_show_is_not_overwritten(

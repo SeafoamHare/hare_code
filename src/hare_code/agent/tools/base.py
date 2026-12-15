@@ -25,13 +25,14 @@ Effect.SYSTEM, not idempotent.
 import re
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hare_code.agent.approval import Approver, Shown
+from hare_code.agent.policy import Policy, Subject
 from hare_code.agent.tasks import TaskStore
 from hare_code.agent.tools.shell import Shell
 
@@ -96,14 +97,17 @@ class ToolContext:
     `tasks` is the session's task list (agent/tasks), or None when the session has none;
     the task tools are only offered when it is set. `shell` is the same for bash.
 
-    `approver` answers for tools with needs_approval, that is with an effect of ASK_FROM
-    or more (agent/approval.py). None: nobody can, so those tools are refused.
+    `policy` decides whether each call runs, is refused, or waits for a person
+    (agent/policy.py); by default only DEFAULT_RULES, and every tool that needs approval
+    asks. `approver` is that person (agent/approval.py). None: nobody can answer, so the
+    calls that would wait for one are refused.
     """
 
     workspace: Path
     tasks: TaskStore | None = None
     shell: Shell | None = None
     approver: Approver | None = None
+    policy: Policy = field(default_factory=Policy)
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()
@@ -120,6 +124,11 @@ class ToolContext:
         if not full.is_relative_to(self.workspace):
             raise ToolError(f"path is outside the workspace: {path}")
         return full
+
+    def path_subject(self, path: str) -> Subject:
+        """The subject of a call on `path` (Tool.subject): where it really is, relative to
+        the workspace, so ./.env, src/../.env and a link to .env are all .env."""
+        return Subject(self.resolve(path).relative_to(self.workspace).as_posix(), "path")
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +150,11 @@ class Tool[I: BaseModel]:
     `needs_approval`, ToolRegistry asks the context's approver before every run;
     parallel runs will rely on `read_only`.
 
+    `subject` says what a call acts on (agent/policy.py's Subject): the path a file tool
+    reads or writes, the command bash runs. Rules match it, and allow_session remembers
+    it. Without one, only a rule naming the whole tool matches the tool's calls. It may
+    raise ToolError, as for a path outside the workspace.
+
     `describe` turns the validated input into what the person approving sees; without
     it they see the input as JSON. It may read what the call would change (write_file
     reads the file to show a diff), and may raise ToolError for a call that cannot
@@ -155,6 +169,7 @@ class Tool[I: BaseModel]:
     idempotent: bool = False
     timeout_s: float = 30.0
     describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
+    subject: Callable[[I, "ToolContext"], Subject] | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):

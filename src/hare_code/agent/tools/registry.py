@@ -6,6 +6,9 @@ sees what went wrong and can try again:
 1. look the tool up by name            unknown tool: grep. Available: read_file
 2. validate the input                  invalid input for read_file: offset: Input should be ...
                                        the arguments of read_file are not a JSON object ...
+   what it acts on (Tool.subject)      path is outside the workspace: ../x
+   the context's Policy decides        read_file was not run: denied by rule read_file(**/.env).
+                                       DENIED_BY_RULE_HINT
    ask for approval, if the tool needs it (below)
 3. run it under the tool's timeout     read_file timed out after 30s. RERUN_SAFE
                                        (RERUN_CHECK for a tool that is not idempotent)
@@ -18,16 +21,19 @@ Step 6 is a last line of defence; tools should page their own output (read_file 
 CancelledError is not caught: cancelling a turn still cancels the tool, or the wait for
 its approval.
 
-A tool with needs_approval (its effect is ASK_FROM or more: write_file, bash, and any tool
-that does not declare its effect; docs/design/tool-safety.md 6) runs only once the
-context's approver allows it
-(agent/approval.py), and the asking shows up in `events` as approval.requested and
-approval.resolved, between the call's tool.started and tool.finished:
+Whether a call runs is the context's Policy's to say (agent/policy.py,
+docs/design/tool-policy.md): refused by a deny rule, run, or put to the context's
+approver, a person. A call refused by a rule emits no approval events: its result says
+why. A tool with needs_approval (its effect is ASK_FROM or more: write_file, bash, and any
+tool that does not declare its effect) that is not refused shows up in `events` as
+approval.requested and approval.resolved, between the call's tool.started and
+tool.finished, whoever decided:
 
-    no approver          bash needs approval, and no one can approve it in this session
-    deny                 bash was not run: the user denied it: use uv instead
-    allow_session        runs; the same command of the same tool is then allowed for the
-                         rest of the session (by="session"), without asking again
+    by rule, session, mode   runs; the Policy allowed it without asking
+    no approver              bash needs approval, and no one can approve it in this session
+    deny                     bash was not run: the user denied it: use uv instead
+    allow_session            runs; the same call of the same tool (its subject, or its
+                             input) is then allowed for the rest of the session
 """
 
 import asyncio
@@ -40,6 +46,7 @@ from pydantic import BaseModel, ValidationError
 
 from hare_code.agent.approval import DENIED, Approval, ApprovalRequest, Shown
 from hare_code.agent.messages import INVALID_ARGUMENTS_KEY, ToolResultBlock, ToolUseBlock
+from hare_code.agent.policy import Ruling, Subject, call_key
 from hare_code.agent.tools.base import (
     CURRENT_CALL_ID,
     CURRENT_SHOWN,
@@ -68,6 +75,14 @@ def rerun_note(idempotent: bool) -> str:
     return RERUN_SAFE if idempotent else RERUN_CHECK
 
 
+# After a refusal by one of the user's rules, so the model does not try bash instead.
+DENIED_BY_RULE_HINT = "The user's rules do not allow this; do not try to do it another way."
+
+
+def denied_by_rule(tool: str, rule: object) -> str:
+    return f"{tool} was not run: denied by rule {rule}. {DENIED_BY_RULE_HINT}"
+
+
 class ToolRegistry:
     """The tools of one session, bound to that session's ToolContext."""
 
@@ -81,8 +96,6 @@ class ToolRegistry:
         self._tools: dict[str, Tool[Any]] = {}
         self._context = context
         self._max_result_chars = max_result_chars
-        # (tool name, command) allowed for the rest of the session: allow_session
-        self._allowed: set[tuple[str, str]] = set()
         for tool in tools:
             self.register(tool)
 
@@ -121,6 +134,18 @@ class ToolRegistry:
         except ValidationError as exc:
             return _error(call, f"invalid input for {tool.name}: {_describe(exc)}")
 
+        try:
+            subject = tool.subject(args, self._context) if tool.subject is not None else None
+        except ToolError as exc:
+            return _error(call, str(exc))
+        except Exception as exc:
+            return _crashed(call, tool, exc)
+        key = call_key(subject, call.input)
+        ruling = self._context.policy.decide(tool, subject, key)
+        if ruling.verdict == "deny":
+            _log_refused(tool, call, ruling, subject)
+            return _error(call, denied_by_rule(tool.name, ruling.rule))
+
         shown: Shown | None = None
         if tool.needs_approval:
             # Imported here: events imports llm, which imports this package.
@@ -133,7 +158,7 @@ class ToolRegistry:
             except Exception as exc:
                 return _crashed(call, tool, exc)
             sink = agent_events.NULL_SINK if events is None else events
-            refused = await self._approve(tool, shown, call, sink, turn)
+            refused = await self._approve(tool, shown, ruling, key, call, sink, turn)
             if refused is not None:
                 return refused
 
@@ -163,14 +188,21 @@ class ToolRegistry:
         return await tool.describe(args, self._context)
 
     async def _approve(
-        self, tool: Tool[Any], shown: Shown, call: ToolUseBlock, events: "EventSink", turn: int
+        self,
+        tool: Tool[Any],
+        shown: Shown,
+        ruling: Ruling,
+        key: str,
+        call: ToolUseBlock,
+        events: "EventSink",
+        turn: int,
     ) -> ToolResultBlock | None:
-        """Ask for approval; None when the tool may run, else the result to answer with."""
+        """Approve the call as the Policy ruled, asking the approver when it said ask;
+        None when the tool may run, else the result to answer with."""
         from hare_code.agent import events as agent_events  # see run
 
-        key = (tool.name, shown.command)
         approver = self._context.approver
-        if key not in self._allowed and approver is None:
+        if ruling.verdict == "ask" and approver is None:
             return _error(
                 call, f"{tool.name} needs approval, and no one can approve it in this session"
             )
@@ -185,8 +217,11 @@ class ToolRegistry:
                 diff=shown.diff,
             )
         )
-        if key in self._allowed:
-            approval = Approval("allow", by="session")
+        if ruling.verdict == "allow":
+            # by rule, session or mode; for a rule, which one, as reason.
+            assert ruling.by is not None
+            reason = str(ruling.rule) if ruling.rule is not None else None
+            approval = Approval("allow", by=ruling.by, reason=reason)
         else:
             assert approver is not None
             request = ApprovalRequest(
@@ -226,7 +261,7 @@ class ToolRegistry:
         if approval.decision == "deny":
             return _error(call, f"{tool.name} was not run: {approval.reason or DENIED}")
         if approval.decision == "allow_session":
-            self._allowed.add(key)
+            self._context.policy.remember(tool.name, key)
         return None
 
     def _cap(self, output: str) -> str:
@@ -235,6 +270,22 @@ class ToolRegistry:
             return output
         hidden = len(output) - limit
         return f"{output[:limit]}\n...[output truncated: {hidden} more characters not shown]"
+
+
+def _log_refused(
+    tool: Tool[Any], call: ToolUseBlock, ruling: Ruling, subject: Subject | None
+) -> None:
+    log.info(
+        "tool policy",
+        extra={
+            "tool": tool.name,
+            "id": call.id,
+            "decision": ruling.verdict,
+            "by": ruling.by,
+            "rule": str(ruling.rule),
+            "subject": subject.text if subject is not None else None,
+        },
+    )
 
 
 def _error(call: ToolUseBlock, message: str) -> ToolResultBlock:

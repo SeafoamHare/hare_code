@@ -1,6 +1,6 @@
 # 工具呼叫的判定：放行、拒絕，還是問使用者
 
-狀態：設計中（S5，分支 `S5`）。
+狀態：已實作（S5，分支 `S5`）。實作時改變或補充的決定，記在 [10. 實作時的決定](#10-實作時的決定)。用法見 [RUNBOOK](../RUNBOOK.md#規則檔)。
 
 前提：每個工具都聲明了 `effect` 和 `idempotent`（[tool-safety](tool-safety.md)）。`effect >= WORKSPACE` 的工具要核准
 （`Tool.needs_approval`）；`ToolRegistry.run` 依序查找、驗證、核准、執行（`agent/tools/registry.py`）；誰來核准由
@@ -243,3 +243,16 @@ class Policy:
 4. `ToolContext.policy`；registry 改由 `Policy` 判定，`allow_session` 移進 `Policy`；`by="rule"`。
 5. `config.py` 的 `rules`，`agent_setup.policy`，接上 hare-core 和 `hare chat --local`；RUNBOOK 加一節「規則檔」。
 6. `make docs`；把 [tool-safety](tool-safety.md) 6.2 標成由這份文件取代。
+
+## 10. 實作時的決定
+
+- **`Policy` 收的是「設成 `allow` 的工具」，不是整份模式。** `Policy(rules, allowed_tools=frozenset({"bash"}))`：`off` 的工具不在 session 裡，
+  `ask` 和沒有模式一樣都是問人，所以只有 `allow` 需要知道。`agent_setup.policy(rules, modes)` 從模式算出它。
+  `hare_code.agent` 也因此不必依賴 `config.ToolMode`。
+- **`Subject` 帶著種類**（`path` 或 `command`）。規則要知道用哪一種 glob 比對；放在 subject 上，`Policy` 就不必認得工具名稱。
+  路徑由 `ToolContext.path_subject` 統一算出。
+- **依規則放行時，規則寫在 `approval.resolved` 的 `reason`。** `reason` 原本只給拒絕用；放行時沒有用處，拿來記下是哪一條規則，
+  `hare chat` 顯示成 `approved (rule bash(git status))`。協定的說明跟著改。
+- **規則檔裡只認 `allow`、`deny`。** 其他的 key（例如拼錯的 `alow`）讓啟動失敗，免得以為設了規則其實沒有。
+- **`write_file` 自己對 `.git/` 的檢查保留。** 內建規則先擋下來，訊息改成規則的版本；但規則被拿掉時（`Policy(rules=())`），工具本身仍然拒絕。
+- **測試和 e2e 都設 `HARE_RULES=""`**，不讀跑測試那個人的 `~/.hare/rules.toml`。`SessionRegistry` 沒給 `rules` 時只有內建規則。

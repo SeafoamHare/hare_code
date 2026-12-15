@@ -21,6 +21,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from hare_code.agent.policy import Subject
 from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
 
 MAX_DEPTH = 5
@@ -120,6 +121,10 @@ def _link(path: Path, shown: str, workspace: Path) -> str:
     return f"{shown} -> {target}"
 
 
+def subject(args: ListDirInput, ctx: ToolContext) -> Subject:
+    return ctx.path_subject(args.path)
+
+
 LIST_DIR = Tool(
     name="list_dir",
     description=(
@@ -133,4 +138,5 @@ LIST_DIR = Tool(
     func=list_dir,
     effect=Effect.READ,
     idempotent=True,
+    subject=subject,
 )
