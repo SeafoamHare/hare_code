@@ -105,3 +105,32 @@ def test_killing_hare_core_does_not_leave_the_command_running(
         os.kill(pid, signal.SIGKILL)
     assert left == []
     assert "killed process groups" in (tmp_path / "logs" / "bash-guard.log").read_text()
+
+
+def test_hare_core_goes_by_the_users_rules_file(
+    start_agent: StartAgent, free_port: Callable[[], int], run_hare: RunHare, tmp_path: Path
+) -> None:
+    # The whole way from HARE_RULES to a session (docs/design/tool-policy.md 3.4): hare-core
+    # reads the file at start and every session's Policy goes by it. A piped chat cannot
+    # approve anything, so only the rules decide here.
+    rules = tmp_path / "rules.toml"
+    rules.write_text('deny = ["bash(touch *)"]\nallow = ["bash(echo *)"]\n')
+    port = free_port()
+    start_agent(port=port, env={"HARE_BASH": "ask", "HARE_RULES": str(rules)})
+
+    chat = run_hare(
+        "chat", "--port", str(port), stdin="$ echo hi from a rule\n$ touch made\n$ pwd\n"
+    )
+    assert chat.returncode == 0, chat.stderr
+    out = untimed(chat.stdout)
+
+    # An allow rule: runs without asking anyone.
+    assert "  approved (rule bash(echo *))\n  ok bash  Nms  exit code 0\n" in out
+    assert "    hi from a rule\n" in out
+    # A deny rule: refused before anyone is asked, and nothing ran.
+    assert "denied by rule bash(touch *)" in out
+    assert not (tmp_path / "made").exists()
+    # Neither: asked, and a piped chat cannot answer.
+    assert "$ pwd" in out
+    assert out.count("  approved (rule") == 1
+    assert out.count("  ? bash wants to:") == 2  # echo and pwd; touch was never put to anyone
