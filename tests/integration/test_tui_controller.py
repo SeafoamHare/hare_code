@@ -866,3 +866,73 @@ async def test_commands_work_while_a_call_waits(workspace: Path) -> None:
         assert await tui.submit("/sessions")
         assert view.waiting == "bash"
         assert view.notices == []
+
+
+# ---- /resume ----
+
+
+async def closed_session(port: int, workspace: Path, *questions: str) -> str:
+    """A recorded session another client made, asked, and closed."""
+    async with await RpcClient.connect("127.0.0.1", port) as client:
+        command = SessionCreateCommand(workspace=str(workspace))
+        created = await client.call(SessionCreateCommand.METHOD, command, SessionCreatedResult)
+        session_id = created.session_id
+        for text in questions:
+            start = TurnStartCommand(session_id=session_id, text=text)
+            await client.call(TurnStartCommand.METHOD, start, TurnStartResult)
+            await asyncio.sleep(0.05)  # EchoLLM answers at once
+        close = SessionCloseCommand(session_id=session_id)
+        await client.call(SessionCloseCommand.METHOD, close, EmptyResult)
+    return session_id
+
+
+async def test_resume_goes_on_with_a_closed_session_and_watches_it(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    session_id = await closed_session(agent_server.port, workspace, "hello")
+    async with running(agent_server.port, workspace) as (tui, view):
+        assert await tui.submit(f"/resume {session_id}")
+        assert tui.watching == session_id
+        await until(lambda: "── resumed ──" in view.transcript())
+        # The whole session, from its file: what came before the resume too.
+        assert view.transcript() == "> hello\n(fake LLM) You said: hello\n\n── resumed ──\n"
+        assert view.sessions[session_id].turns == 1
+
+        assert await tui.submit("again")
+        await until(lambda: "You said: again" in view.transcript())
+    # Started here, so closed with the TUI, like a /new one.
+    assert not await exists(agent_server.port, session_id)
+
+
+async def test_resume_without_an_id_takes_the_newest(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    await closed_session(agent_server.port, workspace, "older")
+    newest = await closed_session(agent_server.port, workspace, "newer")
+    async with running(agent_server.port, workspace) as (tui, _):
+        assert await tui.submit("/resume")
+        assert tui.watching == newest
+
+
+async def test_resuming_an_open_session_watches_it(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    async with running(agent_server.port, workspace) as (tui, view):
+        assert await tui.submit("/new")
+        first = tui.watching
+        assert first is not None
+        assert await tui.submit("/new")
+
+        assert await tui.submit(f"/resume {first}")
+
+        assert tui.watching == first
+        assert view.notices == [(f"{first} is open: watching it", False)]
+
+
+async def test_a_resume_hare_core_refuses_is_left_to_edit(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    async with running(agent_server.port, workspace) as (tui, view):
+        assert not await tui.submit("/resume s-nothere")
+        assert view.notices == [("cannot resume: Session not found", True)]
+        assert view.sessions == {}

@@ -101,6 +101,7 @@ cp .env.example .env
 | `/sessions` | 把所有 session 的表格（編號、狀態、輪數、token……）印出來，`*` 是看著的那個 |
 | `/watch N` | 換看第 N 個 session，`N` 也可以是 session id 的開頭。退訂原本的，訂閱新的 |
 | `/new` | 建立新的 session 並看它 |
+| `/resume [ID]` | 從記錄檔接著一個關掉的 session（`session.resume`，不給 ID 時是最新的那個）並看它，見[接著上次的對話](#接著上次的對話)。和 `/new` 一樣算這個 TUI 建立的，離開時關閉。ID 是開著的 session 時直接改看它 |
 | `/close` | 關閉看著的 session（`session.close`），不論是誰建立的 |
 | `/quit` | 同 Ctrl+D |
 | `/help` | 列出這些指令 |

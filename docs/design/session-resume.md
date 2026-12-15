@@ -1,14 +1,15 @@
 # 從 session 檔恢復 session
 
-狀態：設計中，尚未實作。
+狀態：已實作（S4，分支 `S4`）。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。用法見 [RUNBOOK](../RUNBOOK.md#接著上次的對話)。
 
 前提：一個 session 的對話歷史是 `AgentRunner` 裡的 `list[Message]`（`agent/runner.py`），只在記憶體裡。
 每一輪 `run_turn` 把使用者的文字、模型的回覆、工具的結果 append 進去，下一次呼叫 LLM 時整份送出（`agent/loop.py`）。
 同時 `JsonlRecorder` 把每個事件寫進 session 檔（`$HARE_SESSION_DIR/<時間>-<session_id>.jsonl`），給 `hare replay` 用（`agent/recorder.py`）。
 
-對應程式碼（預計）：新增 `agent/resume.py`（從紀錄重建歷史）；修改 `agent/events.py`（`session.started`、`session.resumed`）、
+對應程式碼：新增 `agent/resume.py`（從紀錄重建歷史）；修改 `agent/events.py`（`session.started`、`session.resumed`）、
 `agent/runner.py`（從重建的狀態開始）、`agent/recorder.py`（檔案鎖）、`agent_setup.py`、`core/sessions.py`（`session.resume`）、
-`core/wire.py`、`protocol/commands.py`、`protocol/events.py`、`protocol/envelope.py`、`cli/commands/chat.py`、`cli/render.py`、`cli/main.py`。
+`core/wire.py`、`core/trace.py`、`protocol/commands.py`、`protocol/events.py`、`protocol/envelope.py`、`protocol/trace.py`、
+`cli/commands/chat.py`、`cli/remote.py`、`cli/render.py`、`cli/main.py`、`tui/controller.py`。
 
 ## 0. 為什麼需要
 
@@ -245,10 +246,11 @@ TUI 因為回放緩衝區已經放了 `tail`，`/watch` 的 `since_seq=0` 會自
 | 重建 | `tests/unit/agent/test_resume.py`（新） | 3 的每一條規則：文字併進上一則 user 訊息、`CUT_OFF`、`INTERRUPTED` 和 `NOT_STARTED`、拒絕的回覆不進歷史、檔案結尾的結算 |
 | 對照 | 同上 | 用假的 LLM 和工具實際跑 `AgentRunner`，錄下紀錄，檢查 `rebuild_history(紀錄) == runner.history`。情境：正常結束、多步工具、取消（工具執行中、等待核准中）、`max_tokens` 有工具和沒工具、同一個錯誤重複三次、超過 `max_steps`、LLM 出錯、重複的 tool_use id、上一輪停在 user 訊息後的下一輪 |
 | 收尾 | 同上 | 把對照情境的紀錄從每一筆的位置截斷（模擬當機），重建結果都通過 `validate_history`（接一個 user 文字後）；補上 5.3 的事件前後重建結果相同；補上後每個 `turn.started` 都有一個結尾 |
-| runner | `tests/unit/agent/test_runner.py` | 從 `Restored` 開始：`seq` 接續、回放緩衝區有 `tail`、下一輪的 turn 編號接續、LLM 收到的歷史就是重建的歷史 |
+| runner | `tests/unit/agent/test_resume.py` | 從 `Restored` 開始：`seq` 接續、回放緩衝區有 `tail`、下一輪的 turn 編號接續、LLM 收到的歷史就是重建的歷史 |
 | recorder | `tests/unit/agent/test_recorder.py` | 第二個 recorder 打不開同一個檔案；`close()` 後可以 |
-| hare-core | `tests/integration/core/test_session_methods.py` | `session.resume`：設定和覆寫、摘要的 turns 和 usage、`SESSION_OPEN`、找不到、舊檔案、不接受路徑、`allow_session` 恢復後要再問 |
-| CLI | `tests/unit/cli/test_chat.py`、`tests/unit/cli/test_render.py` | `--resume` 和 `--record`、`--no-record` 互斥；沒給值時選最新的；`session.resumed` 的分隔線 |
+| hare-core | `tests/unit/core/test_sessions.py`、`tests/integration/core/test_bash.py` | `session.resume`：設定和覆寫、摘要的 turns、usage 和當機留下的那一輪、`SESSION_OPEN`、找不到、舊檔案、不接受路徑；`allow_session` 恢復後要再問 |
+| CLI | `tests/unit/cli/test_chat.py`、`tests/unit/cli/test_render.py`、`tests/integration/test_chat_remote.py` | `--resume` 和 `--record`、`--no-record` 互斥；沒給值時選最新的；`session.resumed` 的分隔線；經過 hare-core 的恢復和它拒絕時的訊息 |
+| TUI | `tests/integration/test_tui_controller.py` | `/resume ID`、不給 ID、ID 是開著的 session、hare-core 拒絕 |
 | e2e | `tests/e2e/test_resume.py`（新） | 在 turn 跑到一半時 `kill -9` hare-core，重新啟動後 `hare chat --resume`，下一輪正常；`hare replay` 看得到完整的檔案和分隔線 |
 
 ## 11. 實作步驟
@@ -263,3 +265,18 @@ TUI 因為回放緩衝區已經放了 `tail`，`/watch` 的 `since_seq=0` 會自
 5. **`hare chat --local --resume`。**
 6. **hare-core 的 `session.resume` 和 `hare chat --resume`。** 新的錯誤碼 `SESSION_OPEN`；更新 `docs/WIRE_PROTOCOL.md`、RUNBOOK、README。
 7. **`hare tui` 的 `/resume`。** 這份文件的狀態改成已實作，補上「實作時的決定」。
+
+## 12. 實作時的決定
+
+| 決定 | 原因 |
+|---|---|
+| 分隔線是 `── resumed ──`，不帶時間 | 時間在紀錄的 `at` 裡；印出來會讓同一個檔案每次 replay 的輸出跟著時區變，測試也得把它遮掉 |
+| `open_to_resume` 先鎖檔再讀，檔尾不完整的一行：不是合法紀錄就截掉（記 warning），是合法紀錄只差換行就補上換行 | 當機時最後一行可能只寫了一半；不處理的話，接著寫的紀錄會黏在半行後面，整個檔案從那裡起讀不了。先鎖再讀，讀的內容才不會被另一個行程改掉 |
+| `--llm` 沒有預設值，`hare chat` 自己補 `echo` | 有預設值就分不出「沒給」和「給了 echo」，恢復時就不知道要不要覆寫紀錄的 LLM |
+| `chat._make_llm(choice, model, config)` 收設定值而不是 `args` | 恢復時 LLM 和模型來自 `resumed_settings`，不是命令列；測試也照舊 monkeypatch 這一個函式 |
+| trace 從 `since_seq=0`（新建）或 `restored.last_seq`（恢復）訂閱 | 第一筆 `session.started`（或收尾事件和 `session.resumed`）在建 runner 時就發出，晚一步訂閱就漏掉；從檔案最後一筆之後開始，trace 才不會重記前一次執行的事件 |
+| `latest_session_file` 從 `replay` 搬到 `agent/recorder.py` | `hare replay` 和 `hare chat --local --resume` 都用它選最新的檔案 |
+| hare-core 的摘要：`Restored` 帶著 `usage`（已結束的 turn 的加總）和 `last_outcome`；收尾事件和 `session.resumed` 由 `_Session.observe` 照常計入，送 `session.created` 之前做完 | 和新建的 session 用同一套計算；當機留下的那一輪算成 `failed`，它已回覆的用量也算進去 |
+| hare-core 沒給 `session_id` 時，只從檔名是 `<日期>-<時間>-s-<id>.jsonl` 的檔案挑 | `hare chat --local` 的檔案（`-local-<pid>`）在同一個目錄，但不是 hare-core 的 session，用 `--local --resume` 接。id 必須符合 `s-` 加英數字，不會變成 glob 或路徑 |
+| `hare tui` 的 `/resume` 恢復的 session 算這個 TUI 建立的 | 和 `/new` 一樣，離開時關閉；ID 是開著的 session 時不呼叫 hare-core，直接 `/watch` 它 |
+| TUI 顯示 hare-core 的拒絕時，附上 `data.error` | `INVALID_PARAMS` 的 message 只有 `Invalid params`，原因（例如檔案太舊）在 `data` 裡 |

@@ -123,7 +123,7 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         description="A terminal UI on hare-core: the watched session's turns go to the "
         "terminal's scrollback, a prompt and a status line stay below. The session flags "
         "apply to the sessions it starts. Esc stops the turn, Ctrl+D quits, /help lists "
-        "the commands (/sessions, /watch N, /new, /close).",
+        "the commands (/sessions, /watch N, /new, /resume, /close).",
     )
     tui_parser.add_argument(
         "--no-record",
