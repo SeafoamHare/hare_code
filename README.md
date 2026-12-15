@@ -183,4 +183,5 @@ scripts/
 - [`bash` 工具](docs/design/bash.md)：讓模型執行指令，並由使用者核准
 - [`list_dir` 與 `write_file`](docs/design/files.md)：看目錄、寫檔案，以及被截斷的工具呼叫
 - [`hare tui` 改成滾屏風格](docs/design/tui-scrollback.md)：對話印進終端機的捲動紀錄，只有底部幾行即時重畫
+- [從 session 檔恢復 session](docs/design/session-resume.md)（設計中）：關閉或當機後，從 session 檔重建歷史，接著對話
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)
