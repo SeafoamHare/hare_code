@@ -43,6 +43,17 @@ def test_each_tool_that_asks_has_its_own_words() -> None:
     assert "memory_write(project/**)" in NO_TERMINAL_MEMORY
 
 
+def test_no_one_to_approve_a_memory_write_stops_the_model_and_keeps_global_approved() -> None:
+    # Seen on a real model: told only to "allow them with a rule", it asked the user to
+    # allow memory_write(global/**) (memory.md 12).
+    message = NO_TERMINAL_MEMORY
+    assert "every memory_write in this session is refused" in message
+    assert "do not try another" in message
+    assert "hare tui" in message
+    assert "global/**" not in message
+    assert "approved one at a time" in message
+
+
 @pytest.fixture
 def terminal() -> Iterator[tuple[int, int]]:
     read_fd, write_fd = os.pipe()

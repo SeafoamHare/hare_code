@@ -397,9 +397,13 @@ def project_key(workspace: Path) -> str: ...
 - **連到記憶目錄外面的路徑一律拒絕**（`... links outside the memory directory`），讀寫都一樣；和 project `HARE.md` 的理由相同。
 - **目錄從記憶的根往下逐層建立，都是 `0700`。** `Path.mkdir(parents=True)` 只給最後一層 `mode`，中間的用預設權限，
   所以自己一層一層建；根的上一層（`~/.hare`）不是記憶的，照預設建立。檔案用 `write_file` 的原子寫入（改名為 `replace_file` 公開）。
-- **沒人能核准時的說明指向規則。** `memory_write` 沒有模式，管道輸入的 `hare chat` 被拒絕時，訊息說的是
-  `allow = ["memory_write(project/**)"]`，不是 `--write allow`；核准提示的 `[a]` 寫成 `writes to this memory file for the session`。
-  `hare tui` 改用同一個 `prompt_for`，不再自己判斷是哪個工具。
+- **沒人能核准時，訊息讓模型停手，也不建議放行 `global/`。** `memory_write` 沒有模式，所以不能像 `--write allow` 那樣整個打開。
+  第一版的訊息只說「用規則放行，例如 `memory_write(project/**)`」；用真模型（NIM）試時，模型把範例改成它需要的路徑，
+  建議使用者加 `allow = ["memory_write(global/**)"]`：正是這份設計最要擋的一條。（它還寫了第二個檔 `global/MEMORY.md`，
+  但那是和第一個寫入在同一個回覆裡一起送出的，它還沒看到拒絕；這種情況訊息管不到，第二個寫入一樣被拒絕。）
+  訊息同時給模型和人看，所以現在說清楚三件事：這個 session 的每一次記憶寫入都會被拒絕，之後的回覆不要再試，改成告訴使用者想記什麼；
+  要核准就在終端機用 `hare chat` 或 `hare tui`；規則可以放行 `project/**`，全域的筆記會影響每個專案，一次一次核准。
+  核准提示的 `[a]` 寫成 `writes to this memory file for the session`；`hare tui` 改用同一個 `prompt_for`，不再自己判斷是哪個工具。
 - **避開循環 import。** `agent/llm.py` 匯入工具套件，而 `agent/memory.py` 要用 `agent/events.py`（它匯入 `llm`）；
   記憶工具又要匯入 `agent/memory.py`。所以 `ToolContext.memory` 的型別只在 `TYPE_CHECKING` 時匯入，
   `Memory.event()` 在函式裡才匯入 `agent.events`。

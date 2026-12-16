@@ -46,9 +46,14 @@ NO_TERMINAL_WRITE = (
     "with --write allow to write files without asking"
 )
 
+# The model reads this too, and passes it on to the user: it must not make one more try
+# or ask the user to open up global/, whose notes reach every project (memory.md 12).
 NO_TERMINAL_MEMORY = (
-    "no one can approve memory writes: hare chat reads from a pipe, not a terminal. Allow "
-    'them with a rule in HARE_RULES, such as allow = ["memory_write(project/**)"]'
+    "no one can approve memory writes: hare chat reads from a pipe, not a terminal, so "
+    "every memory_write in this session is refused; do not try another. Tell the user what "
+    "you wanted to note instead. To approve memory writes, run hare chat in a terminal or "
+    'use hare tui. A rule in HARE_RULES can allow project notes (allow = ["memory_write('
+    'project/**)"]); global notes reach every project, so they are approved one at a time'
 )
 
 

@@ -729,6 +729,13 @@ agent 沒有回應就斷線了。
 
 和上面相同，只是對象是寫檔：要讓它不問就寫，加上 `--write allow`；不想讓模型寫檔，用 `--write off`。
 
+### `memory_write was not run: no one can approve memory writes: hare chat reads from a pipe, ...`
+
+`hare chat` 的輸入來自管道，沒有人能核准，所以這個 session 的記憶寫入一律被拒絕，模型會改成告訴你它想記什麼。
+要核准，在終端機直接執行 `hare chat` 或用 `hare tui`。想讓專案的筆記不問就寫，在[規則檔](#規則檔)加
+`allow = ["memory_write(project/**)"]`；全域的筆記（`global/`）會被之後每個專案讀到，建議保持一次一次核准，
+不要放行 `memory_write(global/**)`，見[模型的記憶](#模型的記憶)。
+
 ### 模型收到 `... changed while waiting for approval; nothing was written`
 
 等你核准的期間，那個檔案被改過了（你自己的編輯器、另一個指令），所以模型核准時給你看的 diff 已經不是真正會發生的改動。
