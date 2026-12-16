@@ -24,10 +24,12 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from hare_code.agent.events import MemoryLoaded, MemorySource
 from hare_code.agent.policy import Rule, Subject
+
+if TYPE_CHECKING:
+    from hare_code.agent.events import MemoryLoaded
 
 log = logging.getLogger(__name__)
 
@@ -127,8 +129,12 @@ class Memory:
             sources.append(_load("project", "memory", project_index, INDEX_MAX_BYTES))
         return cls(tuple(sources), memory_dir, key)
 
-    def event(self) -> MemoryLoaded | None:
+    def event(self) -> "MemoryLoaded | None":
         """memory.loaded: every file that was found, read or not; None when none was."""
+        # Here, not at the top: the memory tools import this module, and agent.events
+        # reaches agent.llm, which imports the tools.
+        from hare_code.agent.events import MemoryLoaded, MemorySource
+
         found = tuple(
             MemorySource(
                 layer=s.layer,

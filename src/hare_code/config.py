@@ -45,6 +45,7 @@ ENV_VARS = {
     "write": "HARE_WRITE",
     "rules": "HARE_RULES",
     "instructions": "HARE_INSTRUCTIONS",
+    "memory_dir": "HARE_MEMORY_DIR",
     "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
     "max_steps": "HARE_MAX_STEPS",
     # The provider's own variable name, so a key already exported for other tools works.
@@ -101,6 +102,9 @@ class Config(BaseModel):
     # The user's own instructions for every session (docs/design/memory.md 4.1), read when
     # each session starts or is resumed. None (set to empty): only the workspace's HARE.md.
     instructions: Path | None = Path("~/.hare/HARE.md").expanduser()
+    # The notes the model keeps between sessions (docs/design/memory.md 5): global/ and one
+    # directory per project in here. None (set to empty): no memory, and no memory tools.
+    memory_dir: Path | None = Path("~/.hare/memory").expanduser()
     # hare-core denies a command nobody approved within this many seconds.
     approval_timeout_s: float = Field(default=600, gt=0, allow_inf_nan=False)
     # LLM calls a turn may make, where the session runs (hare-core, or --local); --max-steps
@@ -153,7 +157,14 @@ class Config(BaseModel):
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator(
-        "log_dir", "session_dir", "trace_dir", "task_dir", "rules", "instructions", mode="before"
+        "log_dir",
+        "session_dir",
+        "trace_dir",
+        "task_dir",
+        "rules",
+        "instructions",
+        "memory_dir",
+        mode="before",
     )
     @classmethod
     def _expand_or_disable(cls, value: object) -> object:

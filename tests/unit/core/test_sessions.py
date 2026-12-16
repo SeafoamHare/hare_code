@@ -939,6 +939,27 @@ async def test_a_session_starts_with_the_users_and_its_projects_instructions(
     assert system.index("Traditional Chinese") < system.index("make verify")
 
 
+async def test_a_session_with_a_memory_directory_gets_the_memory_tools(
+    tmp_path: Path, workspace: Path
+) -> None:
+    root = tmp_path / "memory"
+    (root / "global").mkdir(parents=True)
+    (root / "global" / "MEMORY.md").write_text("- preferences.md: short answers\n")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off"),
+        make_llm=make_llm,
+        memory_dir=root,
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    first = llm.calls[0]
+    assert [t.name for t in first.tools] == ["read_file", "list_dir", "memory_read", "memory_write"]
+    assert "## global/MEMORY.md\n- preferences.md: short answers" in first.system
+
+
 async def test_a_registry_reads_no_users_instructions_unless_told(
     tmp_path: Path, workspace: Path
 ) -> None:

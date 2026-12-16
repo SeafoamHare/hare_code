@@ -1,6 +1,6 @@
 # 記憶的分層：global、project、session
 
-狀態：實作中（S6，分支 `S6`）：第 2 到 4 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
+狀態：實作中（S6，分支 `S6`）：第 2 到 5 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
 
 前提：一個 session 的 system prompt 由 `agent_setup.system_prompt` 每次重新組出來，不寫進 session 檔
 （`SessionSettings` 的說明：「made again from these, by the code of the day」）；工具都聲明 `effect`、`idempotent`、`subject`
@@ -190,7 +190,7 @@ line per topic file. Every write is shown to the user, who may refuse it.
 | `memory_read` | `path`：檔案或目錄（`global`、`project/`、`project/testing.md`） | `READ` | `True` | `memory` 種類的路徑 |
 | `memory_write` | `path`、`command`：`create`（整個檔案，`content`）、`str_replace`（`old`、`new`，`old` 要剛好出現一次）、`delete` | `SYSTEM` | `False` | 同上 |
 
-- `memory_read` 讀目錄時列出檔案和大小；讀檔時回傳內容，和 `read_file` 的格式相同。
+- `memory_read` 讀目錄時列出檔案和大小；讀檔時回傳整個檔案，原樣，不加行號（[12](#12-實作時的決定)）。
 - `memory_write` 宣告 `SYSTEM`：它改的是 workspace 外、會留到之後每個 session 的檔案，表上最接近的就是 `SYSTEM`。
   不新增 `Effect` 等級：`WORKSPACE` 和 `SYSTEM` 的處理相同（都要問），多一級只是多一個名字。
 - 不是 idempotent：`str_replace` 做第二次會失敗，`create` 在兩次之間可能被別人改過；沒把握就當不是（[tool-safety 2.3](tool-safety.md#23-idempotent重做一次安不安全)）。
@@ -367,7 +367,7 @@ def project_key(workspace: Path) -> str: ...
   `read_file(**/.env)` 形同虛設。`Memory.load(rules=...)` 用解析後的路徑比對 `read_file` 的拒絕規則，擋下的記成
   `error="denied by rule read_file(**/.env)"`。使用者想不讀某個 repo 的指示，也可以寫 `deny = ["read_file(HARE.md)"]`，
   第 8 節的開關因此暫時不需要。只看拒絕規則：放行規則和模式只決定要不要問，和讀不讀無關。這修改了 4.1「規則不影響它」的說法。
-- **`memory_dir` 延到第 5 步。** 有記憶目錄就會出現 `# Memory` 段落，說明裡提到 `memory_write`；工具第 5 步才有，
+- **`memory_dir` 延到第 5 步**（已完成）。 有記憶目錄就會出現 `# Memory` 段落，說明裡提到 `memory_write`；工具第 5 步才有，
   先放進去會讓模型呼叫不存在的工具。所以第 3 步的 `load_memory` 一律傳 `memory_dir=None`，`HARE_MEMORY_DIR` 和工具一起加。
 - **`SessionRegistry` 收 `instructions`，不從 `config` 讀。** 和 `rules` 相同：hare-core 的 `serve` 交給它，
   直接 `SessionRegistry(Config(...))` 的測試就不會讀到跑測試那個人的 `~/.hare/HARE.md`（`Config()` 的預設指向它）。
@@ -385,6 +385,24 @@ def project_key(workspace: Path) -> str: ...
 - **`AgentRunner` 多了 `memory=`**，在 `opening` 之後立刻發出，和 `opening` 一樣在任何 turn 之前。
 - **畫面上的名稱**：全域的指示檔顯示路徑，專案的顯示 `HARE.md`，記憶索引顯示 `global/MEMORY.md`、`project/MEMORY.md`；
   截斷的加 `(cut)`。原本設計的 `(12 lines)` 沒做：事件不帶行數，為了顯示多加一個欄位不划算。
+
+- **`memory_read` 回傳原文，不加行號。** 和 `read_file` 不同：記憶檔最多 16 KiB，整個回傳就好；`str_replace` 要的 `old`
+  是檔案裡的原文，加了行號，模型容易把行號一起抄進 `old`。
+- **`MEMORY.md` 是唯一不必小寫的名稱**，而且只能直接放在 `global/`、`project/` 底下；`project/notes/MEMORY.md` 不行。
+- **`create` 也能取代既有的檔案**，回覆是 `replaced project/testing.md: 3 lines -> 4 lines`。記憶檔不像 workspace 的檔案，
+  沒有「先讀過才能覆寫」的理由：核准時的 diff 已經把舊內容給人看了。
+- **寫完提醒索引。** 新建或刪除主題檔時，回覆加一句 `List it in project/MEMORY.md if it is not there` /
+  `Take it out of project/MEMORY.md if it is listed there`；寫的是 `MEMORY.md` 本身時不加。工具本身仍然不檢查索引。
+- **寫 `global/` 時多一個警告**：`global memory: every later session of every project starts with it`，核准畫面上看得到。
+- **連到記憶目錄外面的路徑一律拒絕**（`... links outside the memory directory`），讀寫都一樣；和 project `HARE.md` 的理由相同。
+- **目錄從記憶的根往下逐層建立，都是 `0700`。** `Path.mkdir(parents=True)` 只給最後一層 `mode`，中間的用預設權限，
+  所以自己一層一層建；根的上一層（`~/.hare`）不是記憶的，照預設建立。檔案用 `write_file` 的原子寫入（改名為 `replace_file` 公開）。
+- **沒人能核准時的說明指向規則。** `memory_write` 沒有模式，管道輸入的 `hare chat` 被拒絕時，訊息說的是
+  `allow = ["memory_write(project/**)"]`，不是 `--write allow`；核准提示的 `[a]` 寫成 `writes to this memory file for the session`。
+  `hare tui` 改用同一個 `prompt_for`，不再自己判斷是哪個工具。
+- **避開循環 import。** `agent/llm.py` 匯入工具套件，而 `agent/memory.py` 要用 `agent/events.py`（它匯入 `llm`）；
+  記憶工具又要匯入 `agent/memory.py`。所以 `ToolContext.memory` 的型別只在 `TYPE_CHECKING` 時匯入，
+  `Memory.event()` 在函式裡才匯入 `agent.events`。
 
 ## 參考
 

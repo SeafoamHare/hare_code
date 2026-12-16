@@ -28,6 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -35,6 +36,9 @@ from hare_code.agent.approval import Approver, Shown
 from hare_code.agent.policy import Policy, Subject
 from hare_code.agent.tasks import TaskStore
 from hare_code.agent.tools.shell import Shell
+
+if TYPE_CHECKING:  # agent.memory reaches agent.llm, which imports this package
+    from hare_code.agent.memory import Memory
 
 # The tool-name rule of the Anthropic API.
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -97,6 +101,9 @@ class ToolContext:
     `tasks` is the session's task list (agent/tasks), or None when the session has none;
     the task tools are only offered when it is set. `shell` is the same for bash.
 
+    `memory` is what the session started with (agent/memory.py); the memory tools are
+    offered only when its root is set.
+
     `policy` decides whether each call runs, is refused, or waits for a person
     (agent/policy.py); by default only DEFAULT_RULES, and every tool that needs approval
     asks. `approver` is that person (agent/approval.py). None: nobody can answer, so the
@@ -108,6 +115,7 @@ class ToolContext:
     shell: Shell | None = None
     approver: Approver | None = None
     policy: Policy = field(default_factory=Policy)
+    memory: "Memory | None" = None
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()

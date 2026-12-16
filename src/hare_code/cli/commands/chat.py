@@ -45,6 +45,7 @@ session there, so they simply end it.
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import logging
 import os
@@ -429,7 +430,10 @@ def _run_local(
         if restored is None
         else SessionResumed(**settings.model_dump())
     )
-    memory = agent_setup.load_memory(config.instructions, context.workspace, rules)
+    memory = agent_setup.load_memory(
+        config.instructions, config.memory_dir, context.workspace, rules
+    )
+    context = dataclasses.replace(context, memory=memory)
     runner = AgentRunner(
         llm=llm,
         tools=ToolRegistry(session_tools(context, write=write != "off"), context),

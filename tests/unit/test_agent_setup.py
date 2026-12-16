@@ -11,6 +11,7 @@ from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, Ruling
 from hare_code.agent.tools import Tool, ToolContext
 from hare_code.agent_setup import (
+    MEMORY_PROMPT,
     SYSTEM_PROMPT,
     TASKS_PROMPT,
     WRITE_PROMPT,
@@ -91,20 +92,39 @@ def test_load_memory_reads_the_users_instructions_and_the_workspaces(tmp_path: P
     mine.write_text("answer briefly\n")
     workspace = tmp_path / "work"
     workspace.mkdir()
-    memory = load_memory(mine, workspace, DEFAULT_RULES)
+    memory = load_memory(mine, None, workspace, DEFAULT_RULES)
     assert [(s.layer, s.path) for s in memory.sources] == [
         ("global", mine),
         ("project", workspace / "HARE.md"),
     ]
     assert "answer briefly" in memory.render()
-    assert memory.root is None  # no memory tools yet (memory.md 12)
+    assert memory.root is None  # HARE_MEMORY_DIR is off
 
 
 def test_load_memory_goes_by_the_rules(tmp_path: Path) -> None:
     (tmp_path / "HARE.md").write_text("from the repo\n")
     rules = (*DEFAULT_RULES, Rule("deny", "read_file", "HARE.md"))
-    memory = load_memory(None, tmp_path, rules)
+    memory = load_memory(None, None, tmp_path, rules)
     assert memory.render() == ""
+
+
+def test_memory_tools_and_their_prompt_only_with_a_memory_directory(tmp_path: Path) -> None:
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    memory = load_memory(None, tmp_path / "memory", workspace, DEFAULT_RULES)
+    assert memory.root == tmp_path / "memory"
+    with_memory = session_tools(ToolContext(workspace, memory=memory))
+    assert [t.name for t in with_memory] == ["read_file", "list_dir", "memory_read", "memory_write"]
+    prompt = system_prompt(tasks=False, memory=memory)
+    assert prompt == f"{SYSTEM_PROMPT}\n\n{MEMORY_PROMPT}\n\n{memory.render()}"
+    assert "memory_write" in MEMORY_PROMPT
+
+    without = load_memory(None, None, workspace, DEFAULT_RULES)
+    assert [t.name for t in session_tools(ToolContext(workspace, memory=without))] == [
+        "read_file",
+        "list_dir",
+    ]
+    assert MEMORY_PROMPT not in system_prompt(tasks=False, memory=without)
 
 
 def test_write_file_only_when_writing_is_on(tmp_path: Path) -> None:

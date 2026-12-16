@@ -176,3 +176,20 @@ def test_hare_core_starts_each_session_with_the_users_instructions(
     loaded = [json.loads(line)["event"] for line in session.read_text().splitlines()][1]
     assert loaded["type"] == "memory.loaded"
     assert [s["path"] for s in loaded["sources"]] == [str(mine), str(tmp_path / "HARE.md")]
+
+
+def test_hare_core_gives_each_session_its_memory(
+    start_agent: StartAgent, free_port: Callable[[], int], run_hare: RunHare, tmp_path: Path
+) -> None:
+    # The whole way from HARE_MEMORY_DIR to a session (docs/design/memory.md 5): the index
+    # the model keeps is read for every session, and shown as read.
+    memory = tmp_path / "memory"
+    (memory / "global").mkdir(parents=True)
+    (memory / "global" / "MEMORY.md").write_text("- preferences.md: short answers\n")
+    port = free_port()
+    start_agent(port=port, env={"HARE_MEMORY_DIR": str(memory)})
+
+    chat = run_hare("chat", "--port", str(port), stdin="hello\n")
+
+    assert chat.returncode == 0, chat.stderr
+    assert chat.stdout.startswith("memory: global/MEMORY.md\n> hello\n")

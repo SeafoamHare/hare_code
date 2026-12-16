@@ -12,16 +12,35 @@ import pytest
 from hare_code.agent.approval import ApprovalRequest
 from hare_code.cli.approval_prompt import (
     AGAIN,
+    MEMORY_PROMPT,
     NO_TERMINAL,
+    NO_TERMINAL_MEMORY,
     NO_TERMINAL_WRITE,
     PROMPT,
     REASON_PROMPT,
     WRITE_PROMPT,
     TerminalApprover,
     TerminalPrompt,
+    no_terminal,
+    prompt_for,
 )
 
 REQUEST = ApprovalRequest(turn=1, call_id="t1", tool="bash", command="ls", description="d")
+
+
+def test_each_tool_that_asks_has_its_own_words() -> None:
+    assert [prompt_for(t) for t in ("bash", "write_file", "memory_write")] == [
+        PROMPT,
+        WRITE_PROMPT,
+        MEMORY_PROMPT,
+    ]
+    assert "this memory file" in MEMORY_PROMPT
+    assert [no_terminal(t) for t in ("bash", "write_file", "memory_write")] == [
+        NO_TERMINAL,
+        NO_TERMINAL_WRITE,
+        NO_TERMINAL_MEMORY,
+    ]
+    assert "memory_write(project/**)" in NO_TERMINAL_MEMORY
 
 
 @pytest.fixture

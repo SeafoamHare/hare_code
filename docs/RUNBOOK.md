@@ -19,6 +19,7 @@
 | `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_RULES` | `~/.hare/rules.toml` | 你自己的工具呼叫規則：哪些一律拒絕、哪些不問就放行。設成空字串就只用內建的規則；檔案不存在也一樣。`hare-core` 啟動時、`hare chat --local` 開始時讀一次。見下面的 [規則檔](#規則檔) |
 | `HARE_INSTRUCTIONS` | `~/.hare/HARE.md` | 你自己寫給模型的指示，每個 session 都看得到。設成空字串就不讀；檔案不存在也一樣。每個 session 開始或恢復時讀一次，所以改了不用重啟 `hare-core`。透過 `hare-core` 時讀的是 `hare-core` 那邊的檔案。見下面的 [指示檔](#指示檔) |
+| `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
@@ -518,6 +519,42 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
   ```
 
   session 檔裡的 `memory.loaded` 記下每個檔案的路徑、大小和 SHA-256，不記內容；之後想知道某次對話用的是哪一版，對照 hash。
+
+### 模型的記憶
+
+模型可以用 `memory_write` 把下次還用得到的事寫下來，例如你糾正過它的做法、這個專案讀程式碼看不出來的慣例；
+下一個 session 開始時，它會看到兩個索引 `global/MEMORY.md`、`project/MEMORY.md`，細節再用 `memory_read` 讀（[memory](design/memory.md#5-模型寫的記憶)）。
+
+```text
+~/.hare/memory/
+├── global/                      你的偏好，每個專案的 session 都看得到
+│   ├── MEMORY.md
+│   └── preferences.md
+└── projects/
+    └── hare_code-3f9a0c1e2b7d/  這個 workspace 的；目錄名加上路徑的 hash
+        ├── MEMORY.md
+        └── testing.md
+```
+
+- **每次寫入都要你核准**，核准時看得到 diff；寫 `global/` 時另有警告，因為之後每個專案都會讀到它：
+
+  ```text
+    ? memory_write wants to: remember how to run the tests
+      create memory project/testing.md
+      --- /dev/null
+      +++ project/testing.md
+      @@ -0,0 +1 @@
+      +run tests with make verify, not pytest directly
+    allow? [y] once  [a] writes to this memory file for the session  [n] no >
+  ```
+
+- 不想每次都問，用[規則檔](#規則檔)：`allow = ["memory_write(project/**)"]` 讓專案的筆記不問；
+  `deny = ["memory_write(global/**)"]` 讓模型不能改全域的。`memory_write` 沒有 `--write` 那樣的模式，只有規則。
+- 讀不必核准。模型只碰得到 `global/` 和這個 workspace 的目錄，看不到別的專案的記憶。
+- 檔案都是 Markdown，可以直接用編輯器看、改、刪；目錄是 `0700`、檔案是 `0600`。
+  每個檔案最多 16 KiB；索引放進 system prompt 時最多 200 行。
+- 記憶和指示檔一樣只是內容，不是權限，也會隨每個 session 送給 LLM 供應商：不要讓它記任何秘密。
+- 專案搬到別的路徑，目錄名的 hash 會變，記憶就找不到了；要沿用，把舊目錄改名成新的。
 
 ## 故障排查
 
