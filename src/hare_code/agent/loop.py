@@ -1,10 +1,12 @@
 """One agent turn: add the user's words, then call the LLM and run tools until it stops asking.
 
     history: list[Message] = []
-    final = await run_turn(history, "README lines?", llm=llm, tools=tools, system=SYSTEM)
-    final = await run_turn(history, "And RUNBOOK?", llm=llm, tools=tools, system=SYSTEM)
+    final = await run_turn(history, "README lines?", turn=1, llm=llm, tools=tools, system=SYSTEM)
+    final = await run_turn(history, "And RUNBOOK?", turn=2, llm=llm, tools=tools, system=SYSTEM)
 
 The caller owns `history` and passes the same list to every turn; run_turn appends to it.
+The caller also numbers the turns: the history cannot, once compaction summarizes old
+turns away (docs/design/compaction.md 7).
 However the turn ends (a final answer, the step limit, an LLM error, cancellation), the
 history is left valid to send, so the next turn can go on from it:
 
@@ -111,17 +113,20 @@ async def run_turn(
     history: list[Message],
     user_text: str,
     *,
+    turn: int,
     llm: LLM,
     tools: ToolRegistry,
     system: str,
     max_steps: int = DEFAULT_MAX_STEPS,
     events: EventSink = NULL_SINK,
 ) -> Message:
-    """Run one turn and return the final assistant message (also the last entry of history)."""
+    """Run turn number `turn` and return the final assistant message (also the last entry
+    of history)."""
+    if turn < 1:
+        raise ValueError("turn must be at least 1")
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
     add_user_text(history, user_text)
-    turn = _turn_number(history)
     events.emit(TurnStarted(turn=turn, text=user_text))
     usages: list[Usage | None] = []  # one per reply, summed on every way out of the turn
     failures: Failures = Counter()
@@ -184,17 +189,6 @@ def _refuse_reused_ids(history: list[Message], reply: Message) -> None:
 def cut_off(call: ToolUseBlock) -> ToolResultBlock:
     """The result of a call in a reply cut off by max_tokens: it was not run."""
     return ToolResultBlock(tool_use_id=call.id, content=CUT_OFF, is_error=True)
-
-
-def _turn_number(history: list[Message]) -> int:
-    """Each turn adds exactly one text block to a user message, and tool results are never
-    text, so counting those blocks numbers the turns without keeping any other state."""
-    return sum(
-        isinstance(block, TextBlock)
-        for message in history
-        if message.role == "user"
-        for block in message.content
-    )
 
 
 async def _answer(

@@ -62,7 +62,13 @@ def tools(tmp_path: Path) -> ToolRegistry:
 async def test_answer_without_tools(tools: ToolRegistry) -> None:
     sink = RecordingSink()
     await run_turn(
-        [], "hi", llm=ScriptedLLM([assistant("hello")]), tools=tools, system=SYSTEM, events=sink
+        [],
+        "hi",
+        llm=ScriptedLLM([assistant("hello")]),
+        tools=tools,
+        system=SYSTEM,
+        events=sink,
+        turn=1,
     )
     assert sink.events == [
         TurnStarted(turn=1, text="hi"),
@@ -77,7 +83,7 @@ async def test_tool_round(tools: ToolRegistry) -> None:
     llm = ScriptedLLM([ask, assistant("3 lines")])
     sink = RecordingSink()
 
-    await run_turn([], "README?", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn([], "README?", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
 
     assert untimed(sink.events) == [
         TurnStarted(turn=1, text="README?"),
@@ -100,7 +106,7 @@ async def test_tool_error_is_a_finished_tool_not_a_failed_turn(tools: ToolRegist
     llm = ScriptedLLM([assistant(read("t1", "missing.md")), assistant("No such file")])
     sink = RecordingSink()
 
-    await run_turn([], "read it", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn([], "read it", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
 
     (finished,) = [e for e in sink.events if isinstance(e, ToolFinished)]
     assert finished.result.is_error
@@ -113,8 +119,8 @@ async def test_turns_are_numbered(tools: ToolRegistry) -> None:
     history: list[Message] = []
     sink = RecordingSink()
 
-    await run_turn(history, "first", llm=llm, tools=tools, system=SYSTEM, events=sink)
-    await run_turn(history, "second", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn(history, "first", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
+    await run_turn(history, "second", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=2)
 
     no_turn = SessionSettings | MemoryLoaded  # the runner's own
     assert [e.turn for e in sink.events if not isinstance(e, no_turn)] == [1] * 4 + [2] * 4
@@ -129,21 +135,25 @@ async def test_step_limit_fails_the_turn_and_the_next_turn_is_numbered_on(
     sink = RecordingSink()
 
     with pytest.raises(MaxStepsExceededError):
-        await run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM, events=sink, max_steps=1)
+        await run_turn(
+            history, "go", llm=llm, tools=tools, system=SYSTEM, events=sink, max_steps=1, turn=1
+        )
     assert sink.events[-1] == TurnFailed(
         turn=1, error="MaxStepsExceededError: no final answer after 1 LLM calls"
     )
     assert "turn.finished" not in kinds(sink)
 
     # the next turn's text joins the leftover user message; it is still turn 2
-    await run_turn(history, "stop", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn(history, "stop", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=2)
     assert sink.events[-1:] == [TurnFinished(turn=2, steps=1)]
 
 
 async def test_llm_error_fails_the_turn(tools: ToolRegistry) -> None:
     sink = RecordingSink()
     with pytest.raises(ScriptExhaustedError):
-        await run_turn([], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, events=sink)
+        await run_turn(
+            [], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, events=sink, turn=1
+        )
     assert kinds(sink) == ["turn.started", "llm.requested", "turn.failed"]
 
 
@@ -151,9 +161,40 @@ async def test_bad_max_steps_emits_nothing(tools: ToolRegistry) -> None:
     sink = RecordingSink()
     with pytest.raises(ValueError, match="max_steps"):
         await run_turn(
-            [], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, events=sink, max_steps=0
+            [],
+            "hi",
+            llm=ScriptedLLM([]),
+            tools=tools,
+            system=SYSTEM,
+            events=sink,
+            max_steps=0,
+            turn=1,
         )
     assert sink.events == []
+
+
+async def test_bad_turn_number_emits_nothing(tools: ToolRegistry) -> None:
+    sink = RecordingSink()
+    history: list[Message] = []
+    with pytest.raises(ValueError, match="turn"):
+        await run_turn(
+            history, "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, events=sink, turn=0
+        )
+    assert sink.events == []
+    assert history == []
+
+
+async def test_the_turn_number_is_the_callers_not_the_historys(tools: ToolRegistry) -> None:
+    # After compaction the history no longer holds one text block per turn.
+    sink = RecordingSink()
+    llm = ScriptedLLM([assistant("hello")])
+    await run_turn([], "hi", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=7)
+    assert sink.events == [
+        TurnStarted(turn=7, text="hi"),
+        LLMRequested(turn=7, step=1),
+        LLMReplied(turn=7, step=1, message=assistant("hello"), stop_reason="end_turn"),
+        TurnFinished(turn=7, steps=1),
+    ]
 
 
 async def test_cancel_mid_tool(tmp_path: Path) -> None:
@@ -185,7 +226,13 @@ async def test_cancel_mid_tool(tmp_path: Path) -> None:
     sink = RecordingSink()
     task = asyncio.create_task(
         run_turn(
-            [], "go", llm=ScriptedLLM([assistant(*calls)]), tools=tools, system=SYSTEM, events=sink
+            [],
+            "go",
+            llm=ScriptedLLM([assistant(*calls)]),
+            tools=tools,
+            system=SYSTEM,
+            events=sink,
+            turn=1,
         )
     )
     await started.wait()
@@ -226,7 +273,7 @@ async def test_cancel_while_waiting_for_the_llm(tools: ToolRegistry) -> None:
 
     sink = RecordingSink()
     task = asyncio.create_task(
-        run_turn([], "hi", llm=HangingLLM(), tools=tools, system=SYSTEM, events=sink)
+        run_turn([], "hi", llm=HangingLLM(), tools=tools, system=SYSTEM, events=sink, turn=1)
     )
     await waiting.wait()
     task.cancel()
@@ -255,7 +302,9 @@ async def test_what_the_history_holds_when_each_event_arrives(tools: ToolRegistr
             assistant("3 lines"),
         ]
     )
-    await run_turn(history, "README?", llm=llm, tools=tools, system=SYSTEM, events=Checker())
+    await run_turn(
+        history, "README?", llm=llm, tools=tools, system=SYSTEM, events=Checker(), turn=1
+    )
 
     assert seen == [
         ("reply in history", True),
@@ -277,7 +326,13 @@ async def test_a_broken_observer_does_not_break_the_turn(tools: ToolRegistry) ->
     bus.subscribe(got.append)
 
     final = await run_turn(
-        [], "hi", llm=ScriptedLLM([assistant("hello")]), tools=tools, system=SYSTEM, events=bus
+        [],
+        "hi",
+        llm=ScriptedLLM([assistant("hello")]),
+        tools=tools,
+        system=SYSTEM,
+        events=bus,
+        turn=1,
     )
 
     assert final == assistant("hello")
@@ -292,7 +347,7 @@ STEP = Usage(input_tokens=100, output_tokens=10, cache_read_tokens=40, reasoning
 async def test_a_finished_turn_carries_the_sum_of_its_steps(tools: ToolRegistry) -> None:
     llm = ScriptedLLM([assistant(read("t1", "README.md")), assistant("3 lines")], usage=STEP)
     sink = RecordingSink()
-    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
     assert sink.events[-1] == TurnFinished(turn=1, steps=2, usage=STEP + STEP)
 
 
@@ -302,8 +357,8 @@ async def test_each_turn_has_its_own_total(tools: ToolRegistry) -> None:
     )
     history: list[Message] = []
     sink = RecordingSink()
-    await run_turn(history, "one", llm=llm, tools=tools, system=SYSTEM, events=sink)
-    await run_turn(history, "two", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn(history, "one", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
+    await run_turn(history, "two", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=2)
     finished = [event for event in sink.events if isinstance(event, TurnFinished)]
     assert [event.usage for event in finished] == [STEP + STEP, STEP]
 
@@ -311,7 +366,13 @@ async def test_each_turn_has_its_own_total(tools: ToolRegistry) -> None:
 async def test_no_total_when_the_llm_does_not_count_tokens(tools: ToolRegistry) -> None:
     sink = RecordingSink()
     await run_turn(
-        [], "hi", llm=ScriptedLLM([assistant("hello")]), tools=tools, system=SYSTEM, events=sink
+        [],
+        "hi",
+        llm=ScriptedLLM([assistant("hello")]),
+        tools=tools,
+        system=SYSTEM,
+        events=sink,
+        turn=1,
     )
     assert sink.events[-1] == TurnFinished(turn=1, steps=1, usage=None)
 
@@ -320,7 +381,7 @@ async def test_a_failed_turn_carries_what_the_replies_before_it_cost(tools: Tool
     llm = ScriptedLLM([assistant(read("t1", "README.md"))], usage=STEP)  # step 2 has no reply
     sink = RecordingSink()
     with pytest.raises(ScriptExhaustedError):
-        await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+        await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
     failed = sink.events[-1]
     assert isinstance(failed, TurnFailed)
     assert failed.usage == STEP
@@ -343,7 +404,7 @@ async def test_a_cancelled_turn_carries_what_the_replies_before_it_cost(
 
     sink = RecordingSink()
     task = asyncio.create_task(
-        run_turn([], "go", llm=OneThenHang(), tools=tools, system=SYSTEM, events=sink)
+        run_turn([], "go", llm=OneThenHang(), tools=tools, system=SYSTEM, events=sink, turn=1)
     )
     await waiting.wait()
     task.cancel()

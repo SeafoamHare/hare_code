@@ -84,7 +84,7 @@ session 檔已經幾乎包含歷史的全部內容。recorder 記的是完整的
 正是唯一開始過卻沒結果的那個呼叫（loop 也會替它發 `tool.finished`）；之後的呼叫都沒開始過，loop 補 `NOT_STARTED`。
 當機時同樣的規則也適用：跑到一半的工具有 `tool.started`、沒有 `tool.finished`，回 `INTERRUPTED`（「可能做了一部分」，這正是實情）。
 
-turn 編號不用另外記：`_turn_number` 本來就是數歷史裡 user 訊息的 text block。
+turn 編號不用另外記：恢復時從 `turn.started` 事件數出來，`AgentRunner` 由它往下編，交給 `run_turn`（原本由 loop 數歷史裡的 text block，壓縮後就不準了，見 [compaction 7](compaction.md#7-事件與恢復)）。
 
 ## 4. session 檔要補的紀錄
 

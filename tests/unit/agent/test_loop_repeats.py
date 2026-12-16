@@ -39,7 +39,7 @@ async def test_second_identical_failure_gets_a_hint(tools: ToolRegistry) -> None
         [assistant(read("t1", "missing.md")), assistant(read("t2", "missing.md")), assistant("ok")]
     )
     sink = RecordingSink()
-    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
 
     assert results(sink) == [MISSING, f"{MISSING}\n{REPEATED_HINT}"]
     assert sink.events[-1] == TurnFinished(turn=1, steps=3)
@@ -52,7 +52,7 @@ async def test_third_identical_failure_ends_the_turn(tools: ToolRegistry) -> Non
     history: list[Message] = []
     sink = RecordingSink()
     with pytest.raises(RepeatedToolFailureError):
-        await run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+        await run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
 
     assert len(llm.calls) == 3  # not the 20 steps of the step limit
     assert sink.events[-1] == TurnFailed(
@@ -77,7 +77,7 @@ async def test_every_call_of_the_last_reply_is_answered(tools: ToolRegistry) -> 
     history: list[Message] = []
     sink = RecordingSink()
     with pytest.raises(RepeatedToolFailureError):
-        await run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+        await run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
 
     assert [r.tool_use_id for r in history[-1].tool_results] == ["t3", "t4"]
     assert results(sink) == [
@@ -93,7 +93,7 @@ async def test_different_errors_are_not_repeats(tools: ToolRegistry) -> None:
         [assistant(read(f"t{n}", f"missing-{n}.md")) for n in range(1, 4)] + [assistant("ok")]
     )
     sink = RecordingSink()
-    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
 
     assert results(sink) == [f"file not found: missing-{n}.md" for n in range(1, 4)]
     assert sink.events[-1] == TurnFinished(turn=1, steps=4)
@@ -109,7 +109,7 @@ async def test_a_success_in_between_does_not_reset_the_count(tools: ToolRegistry
         ]
     )
     sink = RecordingSink()
-    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn([], "go", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
     assert results(sink)[2] == f"{MISSING}\n{REPEATED_HINT}"
 
 
@@ -125,6 +125,6 @@ async def test_each_turn_counts_afresh(tools: ToolRegistry) -> None:
     )
     history: list[Message] = []
     sink = RecordingSink()
-    await run_turn(history, "one", llm=llm, tools=tools, system=SYSTEM, events=sink)
-    await run_turn(history, "two", llm=llm, tools=tools, system=SYSTEM, events=sink)
+    await run_turn(history, "one", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
+    await run_turn(history, "two", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=2)
     assert results(sink)[2] == MISSING

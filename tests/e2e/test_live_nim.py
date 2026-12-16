@@ -46,6 +46,7 @@ async def test_a_real_turn_reads_a_file_and_reports_usage(tmp_path: Path) -> Non
         tools=ToolRegistry(default_tools(), ToolContext(tmp_path)),
         system="You are a coding agent. Always use the tools to look at files.",
         events=sink,
+        turn=1,
     )
 
     replies = [event for event in sink.events if isinstance(event, LLMReplied)]

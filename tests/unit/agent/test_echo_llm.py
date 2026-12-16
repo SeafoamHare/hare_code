@@ -110,8 +110,10 @@ async def test_full_turns_with_real_tools(tmp_path: Path) -> None:
     history: list[Message] = []
     llm = EchoLLM()
 
-    first = await run_turn(history, "How long is README.md?", llm=llm, tools=tools, system="")
-    second = await run_turn(history, "And nope.md?", llm=llm, tools=tools, system="")
+    first = await run_turn(
+        history, "How long is README.md?", llm=llm, tools=tools, system="", turn=1
+    )
+    second = await run_turn(history, "And nope.md?", llm=llm, tools=tools, system="", turn=2)
 
     assert first.text == f"{PREFIX}README.md: 3 lines"
     assert second.text == f"{PREFIX}nope.md: error: file not found: nope.md"
@@ -201,8 +203,8 @@ async def test_write_then_list_with_real_tools(tmp_path: Path) -> None:
     history: list[Message] = []
     llm = EchoLLM()
 
-    wrote = await run_turn(history, "> a.md: hello", llm=llm, tools=tools, system="")
-    listed = await run_turn(history, "ls", llm=llm, tools=tools, system="")
+    wrote = await run_turn(history, "> a.md: hello", llm=llm, tools=tools, system="", turn=1)
+    listed = await run_turn(history, "ls", llm=llm, tools=tools, system="", turn=2)
 
     assert wrote.text == f"{PREFIX}created a.md: 1 lines, 5 bytes"
     assert listed.text == f"{PREFIX}a.md  5"

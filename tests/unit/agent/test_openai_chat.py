@@ -447,6 +447,7 @@ async def test_a_whole_turn_records_tool_use_stop_reason_and_usage(tmp_path: Pat
         tools=ToolRegistry(default_tools(), ToolContext(tmp_path)),
         system="sys",
         events=sink,
+        turn=1,
     )
 
     assert final.text == "2 lines."
@@ -481,6 +482,7 @@ async def test_a_provider_that_reuses_a_call_id_does_not_break_the_session(
         llm=make_llm(server),
         tools=ToolRegistry(default_tools(), ToolContext(tmp_path)),
         system="sys",
+        turn=1,
     )
 
     assert final.text == "2 lines."
@@ -580,7 +582,7 @@ async def test_a_call_cut_off_by_max_tokens_is_not_run_and_the_history_stays_sen
     tools = ToolRegistry(default_tools(), ToolContext(tmp_path))
     history: list[Message] = []
 
-    await run_turn(history, "read it", llm=make_llm(server), tools=tools, system="s")
+    await run_turn(history, "read it", llm=make_llm(server), tools=tools, system="s", turn=1)
 
     assistant_message, tool_message = server.body(1)["messages"][-2:]
     (call,) = assistant_message["tool_calls"]
@@ -597,7 +599,7 @@ async def test_arguments_that_are_not_json_without_a_cut_off_are_explained(
     server = FakeServer(ok(cut_off_call('{"path": "READ', "tool_calls")), ok(text_response("ok")))
     tools = ToolRegistry(default_tools(), ToolContext(tmp_path))
 
-    await run_turn([], "read it", llm=make_llm(server), tools=tools, system="s")
+    await run_turn([], "read it", llm=make_llm(server), tools=tools, system="s", turn=1)
 
     tool_message = server.body(1)["messages"][-1]
     assert tool_message["content"] == (

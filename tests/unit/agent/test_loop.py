@@ -53,7 +53,7 @@ async def test_no_tools_is_one_call(tools: ToolRegistry) -> None:
     llm = ScriptedLLM([assistant("hello")])
     history: list[Message] = []
 
-    final = await run_turn(history, "hi", llm=llm, tools=tools, system=SYSTEM)
+    final = await run_turn(history, "hi", llm=llm, tools=tools, system=SYSTEM, turn=1)
 
     assert final == assistant("hello")
     assert history == [user("hi"), assistant("hello")]
@@ -65,7 +65,9 @@ async def test_tool_round_builds_the_designed_history(tools: ToolRegistry) -> No
     llm = ScriptedLLM([assistant("Reading", read("t1", "README.md")), assistant("3 lines")])
     history: list[Message] = []
 
-    await run_turn(history, "How many lines in README?", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(
+        history, "How many lines in README?", llm=llm, tools=tools, system=SYSTEM, turn=1
+    )
 
     assert history == [
         user("How many lines in README?"),
@@ -83,7 +85,7 @@ async def test_parallel_calls_share_one_result_message(tools: ToolRegistry) -> N
     )
     history: list[Message] = []
 
-    await run_turn(history, "Both?", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(history, "Both?", llm=llm, tools=tools, system=SYSTEM, turn=1)
 
     assert history[2] == user(ok("t1", README), ok("t2", RUNBOOK))
 
@@ -92,7 +94,7 @@ async def test_tool_error_goes_back_to_the_model(tools: ToolRegistry) -> None:
     llm = ScriptedLLM([assistant(read("t1", "missing.md")), assistant("That file does not exist")])
     history: list[Message] = []
 
-    await run_turn(history, "Read missing.md", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(history, "Read missing.md", llm=llm, tools=tools, system=SYSTEM, turn=1)
 
     assert history[2] == user(
         ToolResultBlock(tool_use_id="t1", content="file not found: missing.md", is_error=True)
@@ -111,8 +113,8 @@ async def test_next_turn_appends_to_the_same_history(tools: ToolRegistry) -> Non
     )
     history: list[Message] = []
 
-    await run_turn(history, "README?", llm=llm, tools=tools, system=SYSTEM)
-    await run_turn(history, "RUNBOOK?", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(history, "README?", llm=llm, tools=tools, system=SYSTEM, turn=1)
+    await run_turn(history, "RUNBOOK?", llm=llm, tools=tools, system=SYSTEM, turn=2)
 
     assert [m.role for m in history] == ["user", "assistant"] * 4
     assert history[4] == user("RUNBOOK?")
@@ -126,12 +128,14 @@ async def test_step_limit_leaves_a_valid_history(tools: ToolRegistry) -> None:
     history: list[Message] = []
 
     with pytest.raises(MaxStepsExceededError, match="2 LLM calls"):
-        await run_turn(history, "loop forever", llm=llm, tools=tools, system=SYSTEM, max_steps=2)
+        await run_turn(
+            history, "loop forever", llm=llm, tools=tools, system=SYSTEM, max_steps=2, turn=1
+        )
     validate_history(history)
     assert history[-1] == user(ok("t2", README))
 
     # the next turn's text joins the leftover user message instead of making a second one
-    await run_turn(history, "stop now", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(history, "stop now", llm=llm, tools=tools, system=SYSTEM, turn=2)
     assert history[-2] == user(ok("t2", README), "stop now")
     assert history[-1] == assistant("ok")
 
@@ -170,7 +174,7 @@ async def test_cancel_mid_tool_answers_every_tool_use(
     llm = ScriptedLLM([assistant(*calls)])
     history: list[Message] = []
 
-    task = asyncio.create_task(run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM))
+    task = asyncio.create_task(run_turn(history, "go", llm=llm, tools=tools, system=SYSTEM, turn=1))
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -186,7 +190,9 @@ async def test_cancel_mid_tool_answers_every_tool_use(
 
 async def test_max_steps_must_be_positive(tools: ToolRegistry) -> None:
     with pytest.raises(ValueError, match="max_steps"):
-        await run_turn([], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, max_steps=0)
+        await run_turn(
+            [], "hi", llm=ScriptedLLM([]), tools=tools, system=SYSTEM, max_steps=0, turn=1
+        )
 
 
 async def test_a_reused_tool_use_id_is_refused_and_the_history_stays_valid(
@@ -198,12 +204,12 @@ async def test_a_reused_tool_use_id_is_refused_and_the_history_stays_valid(
     history: list[Message] = []
 
     with pytest.raises(HistoryError, match=r"reused tool_use id\(s\) \['t1'\]"):
-        await run_turn(history, "read twice", llm=llm, tools=tools, system=SYSTEM)
+        await run_turn(history, "read twice", llm=llm, tools=tools, system=SYSTEM, turn=1)
     validate_history(history)
     assert history[-1] == user(ok("t1", README))  # the second reply never joined
 
     # the session is not poisoned: the next turn goes through
-    await run_turn(history, "go on", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(history, "go on", llm=llm, tools=tools, system=SYSTEM, turn=2)
     assert history[-1] == assistant("ok")
 
 
@@ -212,7 +218,7 @@ async def test_an_id_repeated_within_one_reply_is_refused(tools: ToolRegistry) -
     history: list[Message] = []
 
     with pytest.raises(HistoryError, match="t1"):
-        await run_turn(history, "read both", llm=llm, tools=tools, system=SYSTEM)
+        await run_turn(history, "read both", llm=llm, tools=tools, system=SYSTEM, turn=1)
     assert history == [user("read both")]
 
 
@@ -237,7 +243,7 @@ async def test_tool_calls_cut_off_by_max_tokens_are_not_run(tools: ToolRegistry)
     llm = CutOffLLM([cut, assistant("smaller then")], cut_off={1})
     history: list[Message] = []
 
-    await run_turn(history, "read both", llm=llm, tools=tools, system=SYSTEM)
+    await run_turn(history, "read both", llm=llm, tools=tools, system=SYSTEM, turn=1)
 
     assert history == [
         user("read both"),
@@ -256,7 +262,7 @@ async def test_a_text_reply_cut_off_by_max_tokens_still_ends_the_turn(
     llm = CutOffLLM([assistant("The answer is")], cut_off={1})
     history: list[Message] = []
 
-    final = await run_turn(history, "hi", llm=llm, tools=tools, system=SYSTEM)
+    final = await run_turn(history, "hi", llm=llm, tools=tools, system=SYSTEM, turn=1)
 
     assert final == assistant("The answer is")
     assert len(llm.inner.calls) == 1

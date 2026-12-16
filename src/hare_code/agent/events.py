@@ -7,7 +7,7 @@ one never touches the loop.
     bus = EventBus()
     bus.subscribe(TerminalRenderer(sys.stdout))
     bus.subscribe(recorder)
-    await run_turn(history, text, llm=llm, tools=tools, system=SYSTEM, events=bus)
+    await run_turn(history, text, turn=turn, llm=llm, tools=tools, system=SYSTEM, events=bus)
 
 Events are not the history. The history is what the model sees next; events say what
 happened, when, and how long it took (tool.started, duration_ms, turn.cancelled). The

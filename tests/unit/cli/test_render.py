@@ -340,10 +340,10 @@ async def test_replay_prints_exactly_what_the_live_run_printed(tmp_path: Path) -
 
     with JsonlRecorder(session) as recorder:
         bus.subscribe(recorder)
-        await run_turn(history, "README?", llm=llm, tools=tools, system="s", events=bus)
+        await run_turn(history, "README?", llm=llm, tools=tools, system="s", events=bus, turn=1)
         with pytest.raises(MaxStepsExceededError):
             await run_turn(
-                history, "nope?", llm=llm, tools=tools, system="s", events=bus, max_steps=1
+                history, "nope?", llm=llm, tools=tools, system="s", events=bus, max_steps=1, turn=2
             )
 
     replay = io.StringIO()

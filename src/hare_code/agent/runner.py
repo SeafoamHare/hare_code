@@ -141,12 +141,15 @@ class AgentRunner:
             raise RunnerClosedError("the session is closed")
         if self.turn_running:
             raise TurnInProgressError(f"turn {self._turns} is still running")
+        turn = self._turns + 1
         # eager_start: run up to the loop's first await now, so turn.started is out (and
         # _turns updated) before this returns, and a cancel from here on reaches the loop.
-        task = asyncio.Task(self._run(text), loop=asyncio.get_running_loop(), eager_start=True)
+        task = asyncio.Task(
+            self._run(text, turn), loop=asyncio.get_running_loop(), eager_start=True
+        )
         self._task = task
         task.add_done_callback(self._turn_done)
-        return self._turns
+        return turn
 
     def cancel(self) -> bool:
         """Ask the running turn to stop; False when none is running. turn.cancelled follows."""
@@ -193,10 +196,11 @@ class AgentRunner:
             self._recorder.close()
             self._recorder = None
 
-    async def _run(self, text: str) -> None:
+    async def _run(self, text: str, turn: int) -> None:
         await run_turn(
             self._history,
             text,
+            turn=turn,
             llm=self._llm,
             tools=self._tools,
             system=self._system,
