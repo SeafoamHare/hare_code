@@ -232,6 +232,9 @@ class HistoryClearedEvent(_TurnEvent):
     to make room in its context. The session file keeps them whole."""
 
     type: Literal["history.cleared"] = "history.cleared"
+    turn: PositiveInt | None = Field(  # type: ignore[assignment]
+        description="null: asked for with session.compact, between turns"
+    )
     results: PositiveInt = Field(description="How many tool results were cleared")
     chars_saved: NonNegativeInt
 
@@ -242,6 +245,9 @@ class HistoryCompactedEvent(_CuttableEvent):
     sent: it is in the session file. Token counts are estimates."""
 
     type: Literal["history.compacted"] = "history.compacted"
+    turn: PositiveInt | None = Field(  # type: ignore[assignment]
+        description="null: asked for with session.compact, between turns"
+    )
     summary_chars: NonNegativeInt | None = Field(
         description="Length of the summary; null when it failed"
     )

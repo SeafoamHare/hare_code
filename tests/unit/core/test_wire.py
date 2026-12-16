@@ -398,3 +398,19 @@ def test_history_compacted_sends_the_summarys_length_not_the_summary() -> None:
         turns_summarized=3,
         tokens_before=99000,
     )
+
+
+def test_a_compaction_between_turns_has_no_turn() -> None:
+    cleared = HistoryCleared(turn=None, call_ids=("t1",), chars_saved=900)
+    compacted = HistoryCompacted(
+        turn=None,
+        summary="S",
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=50,
+        tokens_after=20,
+    )
+    assert wire_event(cleared) == wire.HistoryClearedEvent(turn=None, results=1, chars_saved=900)
+    assert wire_event(compacted) == wire.HistoryCompactedEvent(
+        turn=None, summary_chars=1, turns_summarized=1, tokens_before=50, tokens_after=20
+    )

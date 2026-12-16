@@ -337,9 +337,10 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 | `-32602` | `INVALID_PARAMS` | `params` 不符合該方法的 params 模型；`data` 列出出錯的欄位 |
 | `-32603` | `INTERNAL_ERROR` | handler 內部失敗；細節只寫進 agent 的 log |
 | `1001` | `SESSION_NOT_FOUND` | `session_id` 不存在或已經關閉 |
-| `1002` | `TURN_IN_PROGRESS` | 這個 session 已經有 turn 在執行 |
+| `1002` | `TURN_IN_PROGRESS` | 這個 session 已經有 turn 在執行，或正在壓縮（`session.compact`） |
 | `1003` | `LLM_UNAVAILABLE` | 選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY` |
 | `1004` | `SESSION_OPEN` | `session.resume` 的 session 還開著，或另一個 hare 行程正在寫它的 session 檔；`data.session_id` |
+| `1005` | `CANNOT_COMPACT` | `session.compact`：還沒有可以摘要的 turn（最後一個 turn 一定保留），或壓縮關掉了（`HARE_CONTEXT_TOKENS=0`） |
 
 ## 方法
 
@@ -702,6 +703,90 @@ A call that succeeded and has nothing to report.
   "description": "A call that succeeded and has nothing to report.",
   "properties": {},
   "title": "EmptyResult",
+  "type": "object"
+}
+```
+
+</details>
+
+### `session.compact`
+
+#### params: `SessionCompactCommand`
+
+Make room in the model's context now, between turns: clear old tool results and
+summarize every turn but the last (docs/design/compaction.md 6). Answered as soon as it
+has started; history.cleared and history.compacted, with no turn, say how it went.
+turn.cancel stops it.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `session_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `focus` | `string` \| `null` | 否 | `null` | 長度 ≤ 2000 |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SessionId": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Make room in the model's context now, between turns: clear old tool results and\nsummarize every turn but the last (docs/design/compaction.md 6). Answered as soon as it\nhas started; history.cleared and history.compacted, with no turn, say how it went.\nturn.cancel stops it.",
+  "properties": {
+    "session_id": {
+      "$ref": "#/$defs/SessionId"
+    },
+    "focus": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the summary should keep in particular",
+      "title": "Focus"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "title": "SessionCompactCommand",
+  "type": "object"
+}
+```
+
+</details>
+
+#### result: `SessionCompactResult`
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `turns_summarized` | `integer` | 是 |  | > 0 |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "turns_summarized": {
+      "description": "How many turns the summary will replace",
+      "exclusiveMinimum": 0,
+      "title": "Turns Summarized",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "turns_summarized"
+  ],
+  "title": "SessionCompactResult",
   "type": "object"
 }
 ```
@@ -1363,7 +1448,8 @@ machine only, and a client that can reach it can already start turns.
 
 #### params: `TurnCancelCommand`
 
-Ask the running turn to stop. turn.cancelled says when it has.
+Ask the running turn to stop. turn.cancelled says when it has. Stops a
+session.compact too: then history.compacted, with error "cancelled".
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
@@ -1380,7 +1466,7 @@ Ask the running turn to stop. turn.cancelled says when it has.
     }
   },
   "additionalProperties": false,
-  "description": "Ask the running turn to stop. turn.cancelled says when it has.",
+  "description": "Ask the running turn to stop. turn.cancelled says when it has. Stops a\nsession.compact too: then history.compacted, with error \"cancelled\".",
   "properties": {
     "session_id": {
       "$ref": "#/$defs/SessionId"
@@ -1409,7 +1495,7 @@ Ask the running turn to stop. turn.cancelled says when it has.
   "additionalProperties": false,
   "properties": {
     "cancelled": {
-      "description": "false: no turn was running",
+      "description": "false: no turn, and no compaction, was running",
       "title": "Cancelled",
       "type": "boolean"
     }
@@ -2527,7 +2613,7 @@ to make room in its context. The session file keeps them whole.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
-| `turn` | `integer` | 是 |  | > 0 |
+| `turn` | `integer` \| `null` | 是 |  | > 0 |
 | `type` | `"history.cleared"` | 是 | `"history.cleared"` |  |
 | `results` | `integer` | 是 |  | > 0 |
 | `chars_saved` | `integer` | 是 |  | ≥ 0 |
@@ -2540,10 +2626,17 @@ to make room in its context. The session file keeps them whole.
   "description": "Before the next LLM call, old tool results were cleared from what the model sees,\nto make room in its context. The session file keeps them whole.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
-      "exclusiveMinimum": 0,
-      "title": "Turn",
-      "type": "integer"
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null: asked for with session.compact, between turns",
+      "title": "Turn"
     },
     "type": {
       "const": "history.cleared",
@@ -2585,7 +2678,7 @@ sent: it is in the session file. Token counts are estimates.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
-| `turn` | `integer` | 是 |  | > 0 |
+| `turn` | `integer` \| `null` | 是 |  | > 0 |
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"history.compacted"` | 是 | `"history.compacted"` |  |
 | `summary_chars` | `integer` \| `null` | 是 |  | ≥ 0 |
@@ -2667,10 +2760,17 @@ sent: it is in the session file. Token counts are estimates.
   "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. The summary itself is not\nsent: it is in the session file. Token counts are estimates.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
-      "exclusiveMinimum": 0,
-      "title": "Turn",
-      "type": "integer"
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null: asked for with session.compact, between turns",
+      "title": "Turn"
     },
     "truncated": {
       "default": false,
@@ -3679,10 +3779,17 @@ session.close, or hare-core shutting down, ended the session.
       "description": "Before the next LLM call, old tool results were cleared from what the model sees,\nto make room in its context. The session file keeps them whole.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
-          "exclusiveMinimum": 0,
-          "title": "Turn",
-          "type": "integer"
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: asked for with session.compact, between turns",
+          "title": "Turn"
         },
         "type": {
           "const": "history.cleared",
@@ -3715,10 +3822,17 @@ session.close, or hare-core shutting down, ended the session.
       "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. The summary itself is not\nsent: it is in the session file. Token counts are estimates.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
-          "exclusiveMinimum": 0,
-          "title": "Turn",
-          "type": "integer"
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: asked for with session.compact, between turns",
+          "title": "Turn"
         },
         "truncated": {
           "default": false,

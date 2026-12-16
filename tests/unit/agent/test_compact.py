@@ -8,6 +8,7 @@ from collections.abc import Sequence
 import pytest
 
 from hare_code.agent.compact import (
+    CANCELLED,
     CHARS_PER_TOKEN,
     CLEAR_MIN_CHARS,
     KEEP_RESULTS,
@@ -16,6 +17,7 @@ from hare_code.agent.compact import (
     SUMMARY_MARK,
     SUMMARY_PROMPT,
     Budget,
+    CompactionError,
     Compactor,
     LastCall,
     base_chars,
@@ -544,3 +546,123 @@ async def test_a_cancel_while_summarizing_leaves_the_history_as_it_was() -> None
         await task
     assert history == three_turns()
     assert sink.events == []
+
+
+# ---- compact: asked for, between turns ----
+
+ROOMY = Budget(context_tokens=128_000, reply_tokens=100)  # far from any threshold
+
+
+def finished(*texts: str) -> list[Message]:
+    """Finished turns with no tools: the history between turns."""
+    history = turns(*texts)
+    return [*history, assistant(f"answer to {texts[-1]}")]
+
+
+async def test_compact_summarizes_every_turn_but_the_last_whatever_the_estimate() -> None:
+    history, sink = finished("a", "b", "c"), RecordingSink()
+    llm = ScriptedLLM([assistant("S")], usage=STEP)
+
+    await Compactor(ROOMY).compact(history, llm=llm, events=sink, focus="the API")
+
+    assert history == compacted(finished("a", "b", "c"), "S", 4)
+    [call] = llm.calls
+    assert call.messages == (
+        user(
+            transcript(
+                finished("a", "b", "c")[:4], max_chars=ROOMY.transcript_chars, focus="the API"
+            )
+        ),
+    )
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert (event.turn, event.summary, event.kept_from, event.turns_summarized, event.focus) == (
+        None,
+        "S",
+        4,
+        2,
+        "the API",
+    )
+    assert event.usage == STEP
+
+
+async def test_compact_clears_old_tool_results_first() -> None:
+    history = [*reads(KEEP_RESULTS + 1), assistant("done"), user("next"), assistant("ok")]
+    sink = RecordingSink()
+
+    await Compactor(ROOMY).compact(history, llm=ScriptedLLM([assistant("S")]), events=sink)
+
+    cleared, summarized = sink.events
+    assert isinstance(cleared, HistoryCleared)
+    assert (cleared.turn, cleared.call_ids) == (None, ("t1",))
+    assert isinstance(summarized, HistoryCompacted)
+    assert summarized.turn is None
+
+
+@pytest.mark.parametrize(
+    "history", [[], finished("a"), turns("a")], ids=["empty", "one", "running"]
+)
+async def test_compact_with_no_earlier_turn_is_refused(history: list[Message]) -> None:
+    sink = RecordingSink()
+    compactor = Compactor(ROOMY)
+
+    with pytest.raises(CompactionError, match="nothing to compact yet"):
+        compactor.turns_to_summarize(history)
+    with pytest.raises(CompactionError):
+        await compactor.compact(history, llm=NO_LLM, events=sink)
+    assert sink.events == []
+
+
+def test_turns_to_summarize_counts_all_but_the_last() -> None:
+    assert Compactor(ROOMY).turns_to_summarize(finished("a", "b", "c")) == 2
+
+
+async def test_a_failed_compact_says_so_and_leaves_the_history() -> None:
+    history, sink = finished("a", "b"), RecordingSink()
+
+    await Compactor(ROOMY).compact(history, llm=ScriptedLLM([assistant("  ")]), events=sink)
+
+    assert history == finished("a", "b")
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert (event.turn, event.summary, event.error) == (None, None, "the LLM wrote no summary")
+
+
+async def test_a_cancelled_compact_says_so() -> None:
+    """In a turn, turn.cancelled says it; between turns, nothing else would."""
+    asked = asyncio.Event()
+
+    class Hangs:
+        async def complete(
+            self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+        ) -> LLMReply:
+            asked.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    history, sink = finished("a", "b"), RecordingSink()
+    task = asyncio.create_task(Compactor(ROOMY).compact(history, llm=Hangs(), events=sink))
+    await asked.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert history == finished("a", "b")
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert (event.turn, event.summary, event.error, event.usage) == (None, None, CANCELLED, None)
+
+
+async def test_a_compact_that_works_lets_automatic_summaries_run_again() -> None:
+    compactor, sink = Compactor(TIGHT), RecordingSink()
+    for _ in range(2):  # two failures in a row stop them
+        await compactor.before_call(
+            three_turns(), turn=3, llm=ScriptedLLM([assistant("")]), events=sink
+        )
+    assert await compactor.before_call(three_turns(), turn=3, llm=NO_LLM, events=sink) == []
+
+    await compactor.compact(finished("a", "b"), llm=ScriptedLLM([assistant("S")]), events=sink)
+
+    history = three_turns()
+    await compactor.before_call(history, turn=3, llm=ScriptedLLM([assistant("S2")]), events=sink)
+    assert history == compacted(three_turns(), "S2", 2)

@@ -352,6 +352,13 @@ def transcript(messages: Sequence[Message], *, max_chars: int, focus: str | None
 # ---- applying it in the loop
 
 
+CANCELLED = "cancelled"  # history.compacted's error for a compaction the user stopped
+
+
+class CompactionError(RuntimeError):
+    """A compaction the user asked for cannot start; the message says why."""
+
+
 class Compactor:
     """One session's compaction: its budget, what the latest LLM call measured, and how
     many summaries in a row have failed.
@@ -422,12 +429,53 @@ class Compactor:
             history, kept_from, turn=turn, llm=llm, events=events, size=size, base_chars=base_chars
         )
 
+    def turns_to_summarize(self, history: Sequence[Message]) -> int:
+        """How many turns compact would summarize: all but the last. Raises CompactionError
+        when that is none."""
+        kept_from = cut_point(history, 1)
+        if kept_from is None:
+            raise CompactionError("nothing to compact yet: the last turn is always kept")
+        return sum(1 for start in turn_starts(history) if start < kept_from)
+
+    async def compact(
+        self,
+        history: list[Message],
+        *,
+        llm: LLM,
+        events: EventSink,
+        base_chars: int = 0,
+        focus: str | None = None,
+    ) -> None:
+        """What the user asked for (session.compact, /compact), between turns: whatever the
+        estimate, clear old tool results, then summarize every turn but the last, keeping in
+        particular `focus`. Its events carry no turn. Raises CompactionError when there is
+        nothing to summarize; a summary that fails is a history.compacted with an error, as
+        in a turn. A success lets automatic summaries run again after failures.
+        """
+        self.turns_to_summarize(history)
+        kept_from = cut_point(history, 1)
+        assert kept_from is not None  # turns_to_summarize said so
+        size = estimate(history, self._last, base_chars=base_chars)
+        size = self._clear(
+            history, KEEP_RESULTS, turn=None, events=events, size=size, base_chars=base_chars
+        )
+        await self._summarize(
+            history,
+            kept_from,
+            turn=None,
+            llm=llm,
+            events=events,
+            size=size,
+            base_chars=base_chars,
+            focus=focus,
+        )
+
     def _clear(
         self,
         history: list[Message],
         keep: int,
         *,
-        turn: int,
+        turn: int | None,
         events: EventSink,
         size: int,
         base_chars: int,
@@ -460,13 +508,15 @@ class Compactor:
         history: list[Message],
         kept_from: int,
         *,
-        turn: int,
+        turn: int | None,
         llm: LLM,
         events: EventSink,
         size: int,
         base_chars: int,
         focus: str | None = None,
     ) -> list[Usage]:
+        """Summarize the turns before `kept_from` and put the summary in; turn None: asked
+        for by the user (compact), between turns."""
         text = transcript(history[:kept_from], max_chars=self.budget.transcript_chars, focus=focus)
         summarized = sum(1 for start in turn_starts(history) if start < kept_from)
         summary: str | None = None
@@ -475,6 +525,18 @@ class Compactor:
         try:
             reply = await llm.complete(system=SUMMARY_PROMPT, messages=(user(text),), tools=())
         except asyncio.CancelledError:
+            if turn is None:  # in a turn, turn.cancelled says so; here nothing else would
+                events.emit(
+                    HistoryCompacted(
+                        turn=None,
+                        summary=None,
+                        error=CANCELLED,
+                        kept_from=kept_from,
+                        turns_summarized=summarized,
+                        tokens_before=size,
+                        focus=focus,
+                    )
+                )
             raise
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"

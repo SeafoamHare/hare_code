@@ -209,8 +209,10 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
                 turns, open_turn, usages = turn, turn, []
             case LLMReplied(usage=usage):
                 usages.append(usage)
-            case HistoryCompacted(usage=Usage() as usage):
+            case HistoryCompacted(turn=int(), usage=Usage() as usage):
                 usages.append(usage)  # the loop adds a summary call's usage when it has one
+            case HistoryCompacted(turn=None, usage=Usage() as usage):  # between turns
+                spent = usage if spent is None else spent + usage
             case TurnFinished() | TurnFailed() | TurnCancelled():
                 open_turn = None
                 last_outcome = _OUTCOMES[type(event)]

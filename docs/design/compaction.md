@@ -172,15 +172,24 @@ The task list, if there is one, is kept apart: say "see task_list" instead of co
 ## 6. 手動壓縮：`/compact`
 
 - `hare tui` 的 `/compact [重點]`，送新的 RPC `session.compact`（`session_id`、`focus`）。
-- 只在沒有 turn 在跑時可以：在跑時回錯誤，和 `turn.start` 相同。
-- 不看門檻：直接做第一層（`KEEP_RESULTS = 6`），再摘要到只剩最近 1 個 turn 的原文。沒有已結束的 turn 時回錯誤 `nothing to compact yet`。
-- 結果和自動壓縮一樣，發同樣的事件；回覆 `{"compacted": true, "tokens_before": ..., "tokens_after": ...}`（估算值）。
+- 只在沒有 turn 在跑時可以：在跑時回 `TURN_IN_PROGRESS`，和 `turn.start` 相同。壓縮在跑時，`turn.start` 和另一個 `session.compact`
+  也回 `TURN_IN_PROGRESS`；`session.subscribe` 的 `turn_running` 是 `true`。
+- 不看門檻：直接做第一層（`KEEP_RESULTS = 6`），再摘要到只剩最近 1 個 turn 的原文。沒有可以摘要的 turn 時回 `CANNOT_COMPACT`（1005）
+  `nothing to compact yet: the last turn is always kept`；`HARE_CONTEXT_TOKENS=0` 時也回 `CANNOT_COMPACT`。
+- 和 `turn.start` 一樣**一開始就回覆** `{"turns_summarized": N}`，壓縮在 `AgentRunner` 的 task 裡跑（`AgentRunner.start_compaction`）。
+  原本設想等做完再回 `tokens_before`、`tokens_after`；但摘要是一次 LLM 呼叫，可能比 RPC 的逾時還久，而且使用者要能停下它。
+  結果看事件：`history.cleared`、`history.compacted`，`turn` 是 `null`。
+- `turn.cancel` 停止它（`hare tui` 的 Esc）：history 不變，發 `history.compacted`，`error` 是 `cancelled`。
+  turn 裡的摘要被取消時不發這筆，因為 `turn.cancelled` 已經說了。
+- 摘要失敗和自動時一樣：發一筆帶 `error` 的 `history.compacted`，也算進連續失敗的次數。成功時把那個次數歸零，
+  所以自動摘要因為連續失敗停下來之後，手動壓縮成功一次就會再開始。
+- 摘要的用量不屬於任何 turn：hare-core 直接加進 session 的 `usage`，恢復時也一樣算。
 
 ## 7. 事件與恢復
 
 | 事件 | 欄位 | 什麼時候 |
 |---|---|---|
-| `history.cleared` | `turn`、`call_ids`（被清掉的 `tool_use` id）、`chars_saved` | 第一層做了事 |
+| `history.cleared` | `turn`（手動時是 `null`）、`call_ids`（被清掉的 `tool_use` id）、`chars_saved` | 第一層做了事 |
 | `history.compacted` | `turn`（手動時是 `null`）、`summary`（失敗時 `null`）、`error`、`kept_from`、`turns_summarized`、`tokens_before`、`tokens_after`、`usage`、`focus` | 第二層做了或失敗了 |
 
 - `kept_from`：保留的第一則訊息在**壓縮前** history 裡的位置。恢復時，`_Rebuild` 到這筆事件時先 `settle()`（把還沒補的工具結果補上，
@@ -254,15 +263,18 @@ class Compactor:
         self, history: list[Message], *, turn: int, llm: LLM, events: EventSink, base_chars: int = 0
     ) -> list[Usage]: ...  # 就地換掉 history 的內容；回傳摘要呼叫的用量，loop 把它算進這一輪
 
+    def turns_to_summarize(self, history: Sequence[Message]) -> int: ...  # 沒有時 CompactionError
+
     async def compact(
-        self, history: list[Message], llm: LLM, events: EventSink, focus: str | None
-    ) -> CompactResult: ...  # 手動
+        self, history: list[Message], *, llm: LLM, events: EventSink, base_chars: int = 0,
+        focus: str | None = None,
+    ) -> None: ...  # 手動，在 turn 之間；事件的 turn 是 None
 ```
 
 - `run_turn(..., turn: int, compactor: Compactor | None = None)`：每次 `llm.complete` 之前 `await compactor.before_call(...)`；
   回覆後把 `usage` 交給 `compactor`。沒有 `compactor`（測試、`HARE_CONTEXT_TOKENS=0`）時和現在相同。
-- `AgentRunner` 建立並擁有 `Compactor`；`AgentRunner.compact(focus)` 在沒有 turn 在跑時呼叫 `compactor.compact`，
-  和 `start_turn` 一樣用一個 task，可以取消。
+- `AgentRunner` 建立並擁有 `Compactor`；`AgentRunner.start_compaction(focus)` 在沒有 turn 在跑時呼叫 `compactor.compact`，
+  和 `start_turn` 一樣用一個 task，`cancel` 可以停下；回傳要摘要的 turn 數。
 - `agent_setup.compactor(config)`：`context_tokens` 是 0 時回 `None`。
 - `config.py`：`context_tokens: int = Field(default=128000, ge=0)`（`HARE_CONTEXT_TOKENS`）；比 `nim_max_tokens` 小又不是 0 時，啟動失敗。
 

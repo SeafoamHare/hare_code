@@ -4,6 +4,7 @@
     runner.subscribe(display)            # since_seq=0 would first replay what it missed
     turn = runner.start_turn("README?")  # returns at once; the turn runs in its own task
     runner.cancel()                      # the turn ends with turn.cancelled
+    runner.start_compaction("the API")   # between turns: summarize all but the last turn
     await runner.wait()
     await runner.aclose()
 
@@ -17,6 +18,9 @@ turn.cancelled, even one cancelled at once: the task starts eagerly, so start_tu
 only after the loop has taken the text and emitted turn.started. A failed turn is logged,
 not raised; watchers learn of it from turn.failed.
 
+A compaction the user asks for (start_compaction) runs the same way, between turns, in the
+task a turn would: no turn starts while it runs, and cancel stops it.
+
 The last `replay_size` records stay in memory, so a watcher that subscribes late can catch
 up (subscribe's since_seq). Anything older is only in the session file.
 """
@@ -27,7 +31,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hare_code.agent.compact import Compactor
+from hare_code.agent.compact import CompactionError, Compactor, base_chars
 from hare_code.agent.events import (
     EventBus,
     Handler,
@@ -49,7 +53,9 @@ REPLAY_BUFFER_EVENTS = 1000
 
 
 class TurnInProgressError(RuntimeError):
-    """start_turn while a turn is running: a session runs one turn at a time."""
+    """start_turn while a turn is running: a session runs one turn at a time. Also either
+    of start_turn and start_compaction while a compaction runs, or start_compaction while a
+    turn does."""
 
 
 class RunnerClosedError(RuntimeError):
@@ -104,7 +110,8 @@ class AgentRunner:
         self._compactor = compactor
         self._history: list[Message] = list(restored.history) if restored else []
         self._turns = restored.turns if restored else 0
-        self._task: asyncio.Task[None] | None = None
+        self._task: asyncio.Task[None] | None = None  # the running turn, or compaction
+        self._compacting = False
         self._closed = False
         self._bus = EventBus(last_seq=restored.last_seq if restored else 0)
         self._buffer: deque[Record] = deque(restored.tail if restored else (), maxlen=replay_size)
@@ -135,6 +142,8 @@ class AgentRunner:
 
     @property
     def turn_running(self) -> bool:
+        """True while a turn runs, or a compaction (start_compaction): either keeps the next
+        turn from starting."""
         return self._task is not None and not self._task.done()
 
     @property
@@ -146,7 +155,8 @@ class AgentRunner:
         if self._closed:
             raise RunnerClosedError("the session is closed")
         if self.turn_running:
-            raise TurnInProgressError(f"turn {self._turns} is still running")
+            raise TurnInProgressError(self._busy())
+        self._compacting = False
         turn = self._turns + 1
         # eager_start: run up to the loop's first await now, so turn.started is out (and
         # _turns updated) before this returns, and a cancel from here on reaches the loop.
@@ -156,6 +166,29 @@ class AgentRunner:
         self._task = task
         task.add_done_callback(self._turn_done)
         return turn
+
+    def start_compaction(self, focus: str | None = None) -> int:
+        """Compact the history now (compact.Compactor.compact) and return how many turns
+        the summary will replace. Call it from a running event loop, between turns.
+
+        Raises TurnInProgressError while a turn or a compaction runs, CompactionError when
+        compaction is off or there is nothing to summarize yet.
+        """
+        if self._closed:
+            raise RunnerClosedError("the session is closed")
+        if self.turn_running:
+            raise TurnInProgressError(self._busy())
+        if self._compactor is None:
+            raise CompactionError("compaction is off (HARE_CONTEXT_TOKENS=0)")
+        turns = self._compactor.turns_to_summarize(self._history)
+        task = asyncio.Task(
+            self._compact(self._compactor, focus),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
+        self._task, self._compacting = task, True
+        task.add_done_callback(self._compaction_done)
+        return turns
 
     def cancel(self) -> bool:
         """Ask the running turn to stop; False when none is running. turn.cancelled follows."""
@@ -214,6 +247,24 @@ class AgentRunner:
             events=self._bus,
             compactor=self._compactor,
         )
+
+    async def _compact(self, compactor: Compactor, focus: str | None) -> None:
+        await compactor.compact(
+            self._history,
+            llm=self._llm,
+            events=self._bus,
+            base_chars=base_chars(self._system, self._tools.specs()),
+            focus=focus,
+        )
+
+    def _compaction_done(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log.error("compaction failed", exc_info=error)
+
+    def _busy(self) -> str:
+        if self._compacting:
+            return "the session is compacting its history"
+        return f"turn {self._turns} is still running"
 
     def _observe(self, record: Record) -> None:
         self._buffer.append(record)

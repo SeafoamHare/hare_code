@@ -200,6 +200,23 @@ class SessionCloseCommand(_SessionCommand):
     METHOD: ClassVar[str] = "session.close"
 
 
+class SessionCompactCommand(_SessionCommand):
+    """Make room in the model's context now, between turns: clear old tool results and
+    summarize every turn but the last (docs/design/compaction.md 6). Answered as soon as it
+    has started; history.cleared and history.compacted, with no turn, say how it went.
+    turn.cancel stops it."""
+
+    METHOD: ClassVar[str] = "session.compact"
+
+    focus: Annotated[str, Field(max_length=2000)] | None = Field(
+        default=None, description="What the summary should keep in particular"
+    )
+
+
+class SessionCompactResult(_Payload):
+    turns_summarized: PositiveInt = Field(description="How many turns the summary will replace")
+
+
 # ---- turn ----
 
 
@@ -223,13 +240,14 @@ class TurnStartResult(_Payload):
 
 
 class TurnCancelCommand(_SessionCommand):
-    """Ask the running turn to stop. turn.cancelled says when it has."""
+    """Ask the running turn to stop. turn.cancelled says when it has. Stops a
+    session.compact too: then history.compacted, with error "cancelled"."""
 
     METHOD: ClassVar[str] = "turn.cancel"
 
 
 class TurnCancelResult(_Payload):
-    cancelled: bool = Field(description="false: no turn was running")
+    cancelled: bool = Field(description="false: no turn, and no compaction, was running")
 
 
 # ---- tool ----
@@ -274,6 +292,7 @@ METHODS: Final[Registry] = {
     SessionSubscribeCommand.METHOD: (SessionSubscribeCommand, SubscribedResult),
     SessionUnsubscribeCommand.METHOD: (SessionUnsubscribeCommand, EmptyResult),
     SessionCloseCommand.METHOD: (SessionCloseCommand, EmptyResult),
+    SessionCompactCommand.METHOD: (SessionCompactCommand, SessionCompactResult),
     TurnStartCommand.METHOD: (TurnStartCommand, TurnStartResult),
     TurnCancelCommand.METHOD: (TurnCancelCommand, TurnCancelResult),
     ToolApproveCommand.METHOD: (ToolApproveCommand, ToolApproveResult),

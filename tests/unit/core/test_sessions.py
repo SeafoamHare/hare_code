@@ -16,7 +16,14 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from hare_code.agent.events import MemoryLoaded, Record, SessionResumed, TurnStarted
+from hare_code.agent.compact import SUMMARY_PROMPT
+from hare_code.agent.events import (
+    HistoryCompacted,
+    MemoryLoaded,
+    Record,
+    SessionResumed,
+    TurnStarted,
+)
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
 from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
 from hare_code.agent.recorder import read_records
@@ -31,6 +38,7 @@ from hare_code.protocol.commands import (
     CoreSubscribeCommand,
     CoreUnsubscribeCommand,
     SessionCloseCommand,
+    SessionCompactCommand,
     SessionCreateCommand,
     SessionResumeCommand,
     SessionSubscribeCommand,
@@ -40,6 +48,7 @@ from hare_code.protocol.commands import (
 )
 from hare_code.protocol.common import SessionSummary, TokenUsage
 from hare_code.protocol.envelope import (
+    CANNOT_COMPACT,
     INTERNAL_ERROR,
     INVALID_PARAMS,
     LLM_UNAVAILABLE,
@@ -640,6 +649,7 @@ def test_it_registers_every_session_turn_and_overview_method(registry: SessionRe
         "session.subscribe",
         "session.unsubscribe",
         "session.close",
+        "session.compact",
         "turn.start",
         "turn.cancel",
         "tool.approve",
@@ -794,6 +804,157 @@ async def test_usage_adds_up_over_turns(sessions_dir: Path, workspace: Path) -> 
     assert last is not None
     assert last.usage == TokenUsage(
         input_tokens=20, output_tokens=6, cache_read_tokens=None, reasoning_tokens=2
+    )
+    await registry.aclose()
+
+
+# ---- session.compact ----
+
+
+async def two_turns(registry: SessionRegistry, workspace: Path) -> tuple[str, FakeConnection]:
+    connection = FakeConnection()
+    session_id = await create(registry, workspace)
+    await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+    for text in ("first", "second"):
+        await registry.start_turn(TurnStartCommand(session_id=session_id, text=text), connection)
+        async with asyncio.timeout(2):
+            while connection.kinds.count("turn.finished") < (1 if text == "first" else 2):
+                connection._changed.clear()
+                await connection._changed.wait()
+    return session_id, connection
+
+
+async def test_compact_summarizes_the_earlier_turns(
+    registry: SessionRegistry, workspace: Path
+) -> None:
+    session_id, connection = await two_turns(registry, workspace)
+
+    result = await registry.compact(
+        SessionCompactCommand(session_id=session_id, focus="the README"), connection
+    )
+    await connection.until("history.compacted")
+
+    assert result.turns_summarized == 1
+    event = connection.records[-1].event
+    assert isinstance(event, HistoryCompacted)
+    assert (event.turn, event.focus, event.error) == (None, "the README", None)
+
+
+async def test_compact_with_one_turn_is_cannot_compact(
+    registry: SessionRegistry, workspace: Path
+) -> None:
+    session_id = await run_one_turn(registry, workspace)
+
+    code = await error_code(
+        registry.compact(SessionCompactCommand(session_id=session_id), CONNECTION)
+    )
+
+    assert code == CANNOT_COMPACT
+
+
+async def test_compact_with_compaction_off_is_cannot_compact(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    config = Config(session_dir=sessions_dir, log_dir=None, context_tokens=0)
+    registry = SessionRegistry(config)
+    session_id, _ = await two_turns(registry, workspace)
+
+    with pytest.raises(RpcError) as caught:
+        await registry.compact(SessionCompactCommand(session_id=session_id), CONNECTION)
+
+    assert caught.value.code == CANNOT_COMPACT
+    assert "HARE_CONTEXT_TOKENS=0" in str(caught.value)
+    await registry.aclose()
+
+
+async def test_compact_during_a_turn_is_turn_in_progress(
+    hanging: SessionRegistry, workspace: Path
+) -> None:
+    session_id = await create(hanging, workspace)
+    await hanging.start_turn(TurnStartCommand(session_id=session_id, text="hi"), CONNECTION)
+
+    code = await error_code(
+        hanging.compact(SessionCompactCommand(session_id=session_id), CONNECTION)
+    )
+
+    assert code == TURN_IN_PROGRESS
+
+
+async def test_compact_an_unknown_session_is_session_not_found(registry: SessionRegistry) -> None:
+    code = await error_code(
+        registry.compact(SessionCompactCommand(session_id="s-nope"), CONNECTION)
+    )
+    assert code == SESSION_NOT_FOUND
+
+
+class SummaryHangs:
+    """Answers turns at once; never answers a summary call."""
+
+    def __init__(self) -> None:
+        self.summarizing = asyncio.Event()
+
+    async def complete(
+        self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+    ) -> LLMReply:
+        if system == SUMMARY_PROMPT:
+            self.summarizing.set()
+            await asyncio.Event().wait()
+        validate_history(messages)
+        return LLMReply(message=assistant("ok"), stop_reason="end_turn")
+
+
+async def test_turn_cancel_stops_a_compaction_and_no_turn_starts_meanwhile(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = SummaryHangs()
+    registry = SessionRegistry(
+        Config(session_dir=sessions_dir, log_dir=None),
+        make_llm=lambda choice, model, observe: (llm, "summary hangs"),
+    )
+    session_id, connection = await two_turns(registry, workspace)
+    await registry.compact(SessionCompactCommand(session_id=session_id), connection)
+    await llm.summarizing.wait()
+
+    busy = await error_code(
+        registry.start_turn(TurnStartCommand(session_id=session_id, text="third"), connection)
+    )
+    subscribed = await registry.subscribe(
+        SessionSubscribeCommand(session_id=session_id), FakeConnection()
+    )
+    cancelled = await registry.cancel_turn(TurnCancelCommand(session_id=session_id), connection)
+    await connection.until("history.compacted")
+
+    assert busy == TURN_IN_PROGRESS
+    assert subscribed.turn_running
+    assert cancelled.cancelled
+    event = connection.records[-1].event
+    assert isinstance(event, HistoryCompacted)
+    assert event.error == "cancelled"
+    await registry.aclose()
+
+
+async def test_a_compactions_usage_counts_in_the_sessions(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    usage = Usage(input_tokens=10, output_tokens=3)
+    llm = ScriptedLLM([assistant("one"), assistant("two"), assistant("S")], usage=usage)
+    registry = SessionRegistry(
+        Config(session_dir=sessions_dir, log_dir=None),
+        make_llm=lambda choice, model, observe: (llm, "scripted"),
+    )
+    session_id, _ = await two_turns(registry, workspace)
+    overview, _, _ = await watch(registry)
+
+    await registry.compact(SessionCompactCommand(session_id=session_id), CONNECTION)
+    async with asyncio.timeout(2):
+        while not overview.summaries:
+            overview._changed.clear()
+            await overview._changed.wait()
+
+    last = overview.summaries[-1][2]
+    assert last is not None
+    assert last.usage == TokenUsage(
+        input_tokens=30, output_tokens=9, cache_read_tokens=None, reasoning_tokens=None
     )
     await registry.aclose()
 

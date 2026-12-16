@@ -204,6 +204,7 @@ class HistoryCleared(_Event):
     """
 
     type: Literal["history.cleared"] = "history.cleared"
+    turn: PositiveInt | None  # type: ignore[assignment]  # None: asked for, between turns
     call_ids: tuple[str, ...] = Field(min_length=1)
     chars_saved: NonNegativeInt
 
@@ -217,9 +218,13 @@ class HistoryCompacted(_Event):
     summary, the summary call failed, `error` says why, and the history is as it was.
     tokens_before and tokens_after are estimates (compact.estimate). usage is what the
     summary call cost, also in the turn's total.
+
+    turn is None, here and on history.cleared, for a compaction the user asked for between
+    turns (session.compact). Stopped by the user, it ends with error compact.CANCELLED.
     """
 
     type: Literal["history.compacted"] = "history.compacted"
+    turn: PositiveInt | None  # type: ignore[assignment]  # None: asked for, between turns
     summary: str | None
     error: str | None = None
     kept_from: PositiveInt

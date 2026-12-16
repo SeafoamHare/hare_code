@@ -16,7 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 from hare_code.agent.approval import Approval, ApprovalRequest
-from hare_code.agent.compact import SUMMARY_MARK, Budget, Compactor
+from hare_code.agent.compact import SUMMARY_MARK, Budget, Compactor, compacted
 from hare_code.agent.events import (
     HistoryCleared,
     HistoryCompacted,
@@ -446,6 +446,36 @@ async def test_a_summary_is_rebuilt_from_its_text_and_where_it_cut(tmp_path: Pat
     assert first.text.startswith(SUMMARY_MARK)
     assert "SUMMARY 3" in first.text
     assert rebuild_history(session.records) == list(session.runner.history)
+
+
+async def test_a_summary_asked_for_between_turns_is_rebuilt_and_counted() -> None:
+    cost = Usage(input_tokens=7, output_tokens=2)
+    reply = Usage(input_tokens=100, output_tokens=10)
+    events = [
+        TurnStarted(turn=1, text="a"),
+        LLMReplied(turn=1, step=1, message=assistant("one"), stop_reason="end_turn"),
+        TurnFinished(turn=1, steps=1, usage=reply),
+        TurnStarted(turn=2, text="b"),
+        LLMReplied(turn=2, step=1, message=assistant("two"), stop_reason="end_turn"),
+        TurnFinished(turn=2, steps=1, usage=reply),
+        HistoryCompacted(
+            turn=None,
+            summary="S",
+            kept_from=2,
+            turns_summarized=1,
+            tokens_before=50,
+            tokens_after=20,
+            usage=cost,
+        ),
+    ]
+
+    restored = restore(records(*events), tail_size=10)
+
+    assert list(restored.history) == compacted(
+        [user("a"), assistant("one"), user("b"), assistant("two")], "S", 2
+    )
+    assert (restored.turns, restored.open_turn) == (2, None)
+    assert restored.usage == reply + reply + cost
 
 
 # ---- the rules, one at a time ----

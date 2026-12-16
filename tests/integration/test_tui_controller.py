@@ -964,3 +964,35 @@ async def test_a_resume_hare_core_refuses_is_left_to_edit(
         assert not await tui.submit("/resume s-nothere")
         assert view.notices == [("cannot resume: Session not found", True)]
         assert view.sessions == {}
+
+
+async def test_compact_summarizes_the_watched_sessions_earlier_turns(
+    agent_server: SocketServer, workspace: Path
+) -> None:
+    async with running(agent_server.port, workspace) as (tui, view):
+        assert not await tui.submit("/compact")
+        assert view.notices[-1] == ("No session is being watched.", True)
+
+        await tui.submit("first")
+        (session_id,) = view.sessions
+        await until(
+            lambda: view.sessions[session_id].turns == 1 and state(view, session_id) == "idle"
+        )
+        assert not await tui.submit("/compact")
+        assert view.notices[-1] == (
+            "Cannot compact: nothing to compact yet: the last turn is always kept",
+            True,
+        )
+
+        await tui.submit("second")
+        await until(
+            lambda: view.sessions[session_id].turns == 2 and state(view, session_id) == "idle"
+        )
+        assert await tui.submit("/compact what README says")
+        assert view.notices[-1] == ("summarizing 1 earlier turn; esc stops it", False)
+        await until(lambda: "── compacted: 1 earlier turn summarized" in view.transcript())
+
+        await tui.submit("third")  # the session goes on
+        await until(
+            lambda: view.sessions[session_id].turns == 3 and state(view, session_id) == "idle"
+        )
