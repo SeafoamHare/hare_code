@@ -21,11 +21,17 @@ no memory leaves nothing behind.
 import codecs
 import hashlib
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from hare_code.agent.policy import Rule, Subject
+
 log = logging.getLogger(__name__)
+
+# The tool whose deny rules also keep the project's HARE.md out of the prompt.
+READ_TOOL = "read_file"
 
 type Layer = Literal["global", "project"]
 type SourceKind = Literal["instructions", "memory"]
@@ -93,20 +99,26 @@ class Memory:
 
     @classmethod
     def load(
-        cls, *, instructions: Path | None, memory_dir: Path | None, workspace: Path
+        cls,
+        *,
+        instructions: Path | None,
+        memory_dir: Path | None,
+        workspace: Path,
+        rules: Sequence[Rule] = (),
     ) -> "Memory":
         """Read what a session starts with.
 
         instructions: the user's own HARE.md; None: do not read one. memory_dir: the
         model's memory; None: the session has none. workspace: the session's, whose
-        HARE.md is the project's.
+        HARE.md is the project's. rules: the session's; the project's HARE.md is in the
+        workspace, so a deny rule that keeps read_file from it keeps it out of the prompt.
         """
         workspace = workspace.resolve()
         key = project_key(workspace)
         sources: list[Source] = []
         if instructions is not None:
             sources.append(_load("global", "instructions", instructions, INSTRUCTIONS_MAX_BYTES))
-        sources.append(_load_project_instructions(workspace))
+        sources.append(_load_project_instructions(workspace, rules))
         if memory_dir is not None:
             global_index = memory_dir / "global" / INDEX_NAME
             project_index = memory_dir / "projects" / key / INDEX_NAME
@@ -141,12 +153,18 @@ def project_key(workspace: Path) -> str:
     return f"{resolved.name or 'root'}-{digest}"
 
 
-def _load_project_instructions(workspace: Path) -> Source:
+def _load_project_instructions(workspace: Path, rules: Sequence[Rule]) -> Source:
     path = workspace / INSTRUCTIONS_NAME
     # A HARE.md that links outside the workspace would put that file in the prompt, and
     # from there send it to the LLM's provider: the workspace is hare's only boundary.
-    if path.is_symlink() and not path.resolve().is_relative_to(workspace):
+    target = path.resolve()
+    if not target.is_relative_to(workspace):
         return _unreadable("project", "instructions", path, "it links outside the workspace")
+    # Matched as read_file would match it: where it really is, so HARE.md -> .env is .env.
+    subject = Subject(target.relative_to(workspace).as_posix(), "path")
+    for rule in rules:
+        if rule.kind == "deny" and rule.matches(READ_TOOL, subject):
+            return _unreadable("project", "instructions", path, f"denied by rule {rule}")
     return _load("project", "instructions", path, INSTRUCTIONS_MAX_BYTES)
 
 

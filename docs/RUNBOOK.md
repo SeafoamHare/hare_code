@@ -18,6 +18,7 @@
 | `HARE_BASH` | `ask` | 模型的 `bash` 工具：`ask` 每個指令都先問人，`allow` 不問就執行，`off` 不給模型 `bash`。`hare chat`、`hare tui` 的 `--bash` 優先；透過 `hare-core` 時，沒給 `--bash` 就看 `hare-core` 的設定。見下面的 [bash 與核准](#bash-與核准) |
 | `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_RULES` | `~/.hare/rules.toml` | 你自己的工具呼叫規則：哪些一律拒絕、哪些不問就放行。設成空字串就只用內建的規則；檔案不存在也一樣。`hare-core` 啟動時、`hare chat --local` 開始時讀一次。見下面的 [規則檔](#規則檔) |
+| `HARE_INSTRUCTIONS` | `~/.hare/HARE.md` | 你自己寫給模型的指示，每個 session 都看得到。設成空字串就不讀；檔案不存在也一樣。每個 session 開始或恢復時讀一次，所以改了不用重啟 `hare-core`。透過 `hare-core` 時讀的是 `hare-core` 那邊的檔案。見下面的 [指示檔](#指示檔) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
@@ -493,6 +494,23 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
 - 依規則放行時，`hare chat` 顯示 `approved (rule bash(git status))`；依規則拒絕時沒有核准提示，模型直接收到
   `bash was not run: denied by rule bash(git push --force*). ...`，log 裡有一行 `tool policy`。
 
+### 指示檔
+
+每個 session 開始時，模型除了固定的說明，還會看到兩個指示檔（[memory](design/memory.md)），先全域、後專案：
+
+| 檔案 | 寫什麼 |
+|---|---|
+| `~/.hare/HARE.md`（`HARE_INSTRUCTIONS`） | 你自己的偏好，每個專案都適用，例如「回答用繁體中文」 |
+| workspace 根目錄的 `HARE.md` | 這個專案的慣例，例如「測試用 `make verify`」；可以 commit 進 repo |
+
+- 指示只是說明，不是權限：寫「可以直接執行 `rm`」不會讓任何呼叫被放行，判定仍然只看[規則檔](#規則檔)和你的核准。
+  模型也會被告知，專案的 `HARE.md` 可能是別人寫的。
+- 每個檔案最多 32 KiB，超過的部分不放進去，模型會看到被截斷的提示。
+- session 開始或恢復時讀，之後不再讀：改了 `HARE.md`，下一個 session 才看得到。恢復的 session 讀的是現在的檔案，不是當時的。
+- 專案的 `HARE.md` 可以是 symlink，例如 `ln -s AGENTS.md HARE.md` 沿用其他工具的指示檔；但指到 workspace 以外的不讀。
+  `read_file` 的拒絕規則也適用：指到 `.env` 的不讀；不想讀某個 repo 的 `HARE.md`，加 `deny = ["read_file(HARE.md)"]`。
+- 讀不了的檔案（不是 UTF-8、是目錄）跳過，session 照常開始，log 裡有一行 `cannot read ...`。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -704,6 +722,11 @@ agent 沒有回應就斷線了。
 
 `hare-core`（或 `hare chat --local`）在指令還在跑的時候突然結束了（`kill -9`、當掉），看守行程替它停掉了那些指令。
 指令本身可能只做了一半，例如寫到一半的檔案。看同一個時間的 `hare-core.log` 最後幾行，找出它為什麼結束。
+
+### log 有 `cannot read .../HARE.md: ...; the session starts without it`
+
+指示檔讀不了，這個 session 沒有它。訊息說明原因：`not UTF-8 text` 要把檔案存成 UTF-8；`not a regular file` 表示那是目錄；
+`it links outside the workspace`、`denied by rule read_file(...)` 是刻意不讀，見[指示檔](#指示檔)。
 
 ## `make verify` 失敗
 

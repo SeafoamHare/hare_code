@@ -316,6 +316,33 @@ def test_ctrl_c_during_a_turn_only_stops_that_turn(
     )
 
 
+def test_local_chat_starts_with_the_users_and_the_workspaces_instructions(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = home / "mine.md"
+    mine.write_text("answer in Traditional Chinese\n")
+    (home / "HARE.md").write_text("run tests with make verify\n")  # home is the workspace
+    monkeypatch.setenv("HARE_INSTRUCTIONS", str(mine))
+    llm = ScriptedLLM([assistant("done")])
+    monkeypatch.setattr(chat, "_make_llm", lambda *_: (llm, "scripted LLM"))
+    pipe(monkeypatch, "hi\n")
+
+    assert main(["chat", "--local", "--no-record"]) == 0
+    system = llm.calls[0].system
+    assert system.index("Traditional Chinese") < system.index("make verify")
+
+
+def test_local_chat_reads_no_users_instructions_when_set_to_empty(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = ScriptedLLM([assistant("done")])
+    monkeypatch.setattr(chat, "_make_llm", lambda *_: (llm, "scripted LLM"))
+    pipe(monkeypatch, "hi\n")
+
+    assert main(["chat", "--local", "--no-record"]) == 0  # the home fixture empties it
+    assert "# Instructions" not in llm.calls[0].system
+
+
 def test_local_chat_keeps_a_task_list(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

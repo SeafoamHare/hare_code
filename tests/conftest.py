@@ -70,7 +70,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]
 @pytest.fixture
 def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """cwd is a workspace with a README; logs, sessions and tasks go under it, never to ~/.hare,
-    and only the built-in rules apply (HARE_RULES is empty).
+    only the built-in rules apply (HARE_RULES is empty), and no one's own HARE.md is read
+    (HARE_INSTRUCTIONS is empty).
 
     No bash and no write_file (HARE_BASH=off, HARE_WRITE=off): a test that wants them
     says so.
@@ -82,6 +83,7 @@ def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("HARE_SESSION_DIR", str(clean_env / "sessions"))
     monkeypatch.setenv("HARE_TASK_DIR", str(clean_env / "tasks"))
     monkeypatch.setenv("HARE_RULES", "")  # only the built-in rules, never ~/.hare/rules.toml
+    monkeypatch.setenv("HARE_INSTRUCTIONS", "")  # never ~/.hare/HARE.md
     monkeypatch.setenv("HARE_BASH", "off")
     monkeypatch.setenv("HARE_WRITE", "off")
     root = logging.getLogger()

@@ -16,6 +16,7 @@ from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import LLMChoice as LLMChoice
 from hare_code.agent.events import SessionSettings
 from hare_code.agent.llm import LLM
+from hare_code.agent.memory import Memory
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, parse_rules
 from hare_code.agent.tasks import TaskStore
@@ -159,7 +160,11 @@ def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[An
     return tools
 
 
-def system_prompt(*, tasks: bool, bash: bool = False, write: bool = False) -> str:
+def system_prompt(
+    *, tasks: bool, bash: bool = False, write: bool = False, memory: Memory | None = None
+) -> str:
+    """The fixed parts for the tools the session has, then what `memory` adds
+    (docs/design/memory.md 4.2): the same for the whole session, so it caches well."""
     parts = [SYSTEM_PROMPT]
     if tasks:
         parts.append(TASKS_PROMPT)
@@ -167,7 +172,20 @@ def system_prompt(*, tasks: bool, bash: bool = False, write: bool = False) -> st
         parts.append(BASH_PROMPT)
     if write:
         parts.append(WRITE_PROMPT)
+    if memory is not None and (text := memory.render()):
+        parts.append(text)
     return "\n\n".join(parts)
+
+
+def load_memory(instructions: Path | None, workspace: Path, rules: Sequence[Rule]) -> Memory:
+    """What a session starts with besides the fixed prompt: the user's HARE.md
+    (config.instructions; None: none) and the workspace's (docs/design/memory.md 4). Read
+    each time a session starts or is resumed, so a resumed session gets them as they are now.
+
+    rules: the session's; a read_file deny rule keeps the workspace's HARE.md out too.
+    No memory directory yet: the model gets one with its memory tools (memory.md 12).
+    """
+    return Memory.load(instructions=instructions, memory_dir=None, workspace=workspace, rules=rules)
 
 
 def model_name(choice: LLMChoice, model: str | None, config: Config) -> str | None:

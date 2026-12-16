@@ -917,6 +917,52 @@ async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
     assert llm.calls[0].system == system_prompt(tasks=False)
 
 
+async def test_a_session_starts_with_the_users_and_its_projects_instructions(
+    tmp_path: Path, workspace: Path
+) -> None:
+    mine = tmp_path / "HARE.md"
+    mine.write_text("answer in Traditional Chinese\n")
+    (workspace / "HARE.md").write_text("run tests with make verify\n")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off"),
+        make_llm=make_llm,
+        instructions=mine,
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    system = llm.calls[0].system
+    assert system.startswith(system_prompt(tasks=False) + "\n\n# Instructions")
+    assert system.index("Traditional Chinese") < system.index("make verify")
+
+
+async def test_a_registry_reads_no_users_instructions_unless_told(
+    tmp_path: Path, workspace: Path
+) -> None:
+    # The config names a HARE.md that exists, but only hare-core passes it on (memory.md 12).
+    mine = tmp_path / "HARE.md"
+    mine.write_text("answer in Traditional Chinese\n")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        Config(
+            session_dir=None,
+            log_dir=None,
+            task_dir=None,
+            bash="off",
+            write="off",
+            instructions=mine,
+        ),
+        make_llm=make_llm,
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    assert llm.calls[0].system == system_prompt(tasks=False)
+
+
 # ---- session.resume ----
 
 
@@ -977,6 +1023,27 @@ async def test_a_closed_session_goes_on_from_its_file(sessions_dir: Path, worksp
     assert summary is not None
     assert (summary.turns, summary.last_outcome, summary.state) == (1, "finished", "idle")
     assert summary.usage == TokenUsage(input_tokens=5, output_tokens=1)
+
+
+async def test_a_resumed_session_reads_the_instructions_as_they_are_now(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(assistant("first answer"), assistant("second answer"))
+    (workspace / "HARE.md").write_text("old rule\n")
+    first = resuming(sessions_dir, llm)
+    session_id = await create(first, workspace)
+    await one_turn(first, session_id, "first")
+    await first.aclose()
+
+    (workspace / "HARE.md").write_text("new rule\n")
+    second = resuming(sessions_dir, llm)
+    await resume(second, session_id=session_id)
+    await one_turn(second, session_id, "second")
+    await second.aclose()
+
+    assert "old rule" in llm.llm.calls[0].system
+    assert "new rule" in llm.llm.calls[1].system
+    assert "old rule" not in llm.llm.calls[1].system
 
 
 async def test_without_an_id_the_newest_session_not_open_is_resumed(

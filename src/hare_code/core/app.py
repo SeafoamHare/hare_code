@@ -112,7 +112,7 @@ async def serve(
 
     Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
     """
-    sessions = SessionRegistry(config, tracer=tracer, rules=rules)
+    sessions = SessionRegistry(config, tracer=tracer, rules=rules, instructions=config.instructions)
     tap = TraceTap(tracer) if tracer is not None else NULL_TAP
     server = SocketServer(build_dispatcher(sessions), config.host, config.port, tap=tap)
     try:

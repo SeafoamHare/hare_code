@@ -1,6 +1,6 @@
 # 記憶的分層：global、project、session
 
-狀態：實作中（S6，分支 `S6`）：第 2 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
+狀態：實作中（S6，分支 `S6`）：第 2、3 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
 
 前提：一個 session 的 system prompt 由 `agent_setup.system_prompt` 每次重新組出來，不寫進 session 檔
 （`SessionSettings` 的說明：「made again from these, by the code of the day」）；工具都聲明 `effect`、`idempotent`、`subject`
@@ -98,8 +98,8 @@ history 太長時的壓縮不在這份文件裡（[8](#8-不涵蓋的部分)）�
   一個壞掉的指示檔不該讓 session 開不起來。
 - 每個檔案最多 32 KiB；超過的部分不放，在截斷處寫 `[HARE.md was cut at 32 KiB: read the rest with read_file]`
   （global 的檔案在 workspace 外，提示改成「ask the user」）。
-- project 的 `HARE.md` 就是 workspace 裡的檔案，`read_file(**/HARE.md)` 這類規則不影響它被放進 system prompt；
-  要整個不讀，就別在 workspace 放這個檔，或之後再加開關（[8](#8-不涵蓋的部分)）。
+- project 的 `HARE.md` 就是 workspace 裡的檔案，`read_file` 的拒絕規則也擋它（[12](#12-實作時的決定)）：
+  `deny = ["read_file(HARE.md)"]` 就不讀。
 
 ### 4.2 放進 system prompt 的樣子
 
@@ -281,11 +281,12 @@ class Memory:
 def project_key(workspace: Path) -> str: ...
 ```
 
-- `config.py`：`instructions: Path | None`（`HARE_INSTRUCTIONS`）、`memory_dir: Path | None`（`HARE_MEMORY_DIR`），預設和空字串的意思同 `rules`。
-- `agent_setup.load_memory(config, workspace) -> Memory`；`system_prompt(..., memory: Memory)` 把 `memory.render()` 接在固定段落後面，
-  有記憶工具時再加 5.3 的說明。
+- `config.py`：`instructions: Path | None`（`HARE_INSTRUCTIONS`）、`memory_dir: Path | None`（`HARE_MEMORY_DIR`，第 5 步），預設和空字串的意思同 `rules`。
+- `agent_setup.load_memory(instructions, workspace, rules) -> Memory`；`system_prompt(..., memory: Memory | None)` 把 `memory.render()`
+  接在固定段落後面，有記憶工具時再加 5.3 的說明。
 - `ToolContext` 新增 `memory: Memory | None`；`memory_read`、`memory_write` 只在 `memory.root` 不是 `None` 時註冊，和任務工具相同。
-- hare-core 在 `session.create` 和 `session.resume` 時呼叫 `load_memory`，讀的是 hare-core 那個使用者的 `~/.hare`；
+- hare-core 在 `session.create` 和 `session.resume` 時呼叫 `load_memory`，讀的是 hare-core 那個使用者的 `~/.hare`：
+  `serve` 把 `config.instructions` 交給 `SessionRegistry(instructions=...)`，和 `rules` 一樣；
   `hare chat --local` 在開始時呼叫。和規則不同，記憶是每個 session 讀一次，不是啟動時讀一次：每個 session 的 workspace 不同，
   而且模型會在兩個 session 之間寫記憶。
 - `session.create` 不能指定指示檔或記憶目錄：和規則一樣，client 不能替 session 換掉使用者的設定。
@@ -338,11 +339,11 @@ def project_key(workspace: Path) -> str: ...
 
 1. 這份文件。
 2. `agent/memory.py`：`Source`、`Memory.load`、`render`、`project_key`；`test_memory.py`。
-3. `config.py` 的 `instructions`、`memory_dir`；`agent_setup.load_memory` 和 `system_prompt(memory=...)`；接上 hare-core 和 `hare chat --local`。
-   到這一步，人寫的指示和既有的記憶索引就會出現在 system prompt 裡。
+3. `config.py` 的 `instructions`；`agent_setup.load_memory` 和 `system_prompt(memory=...)`；接上 hare-core 和 `hare chat --local`。
+   到這一步，人寫的指示就會出現在 system prompt 裡；RUNBOOK 加「指示檔」一節。
 4. `MemoryLoaded` 事件、`resume.py` 認得它、`core/wire.py` 和 `protocol/events.py`；三個 client 顯示一行。
-5. `SubjectKind` 加 `memory`；`memory_read`、`memory_write` 和 5.3 的說明；`test_memory_tools.py`。
-6. RUNBOOK 加一節「指示與記憶」，README 更新；`make docs` 重新產生 `WIRE_PROTOCOL.md`。
+5. `config.py` 的 `memory_dir`；`SubjectKind` 加 `memory`；`memory_read`、`memory_write` 和 5.3 的說明；`test_memory_tools.py`。
+6. RUNBOOK 的「指示檔」擴充成「指示與記憶」，README 更新；`make docs` 重新產生 `WIRE_PROTOCOL.md`。
 
 ## 12. 實作時的決定
 
@@ -357,9 +358,17 @@ def project_key(workspace: Path) -> str: ...
 - **空白的指示檔等於沒有**：不出現標題，`render()` 仍然可以是 `""`。空白的索引寫 `(empty)`，和不存在相同。
 - **讀不了的索引寫 `(could not be read: <原因>)`**，不寫 `(empty)`：模型不該以為那裡是空的，然後建立一個新的蓋掉它。
 - **路徑的 `~`** 用 `Path.home()` 判斷，只用在顯示；`Source.path` 留著原本的路徑。
-- **還沒判斷規則。** project 的 `HARE.md` 可以連到 workspace 裡的 `.env`；內建的 `read_file(**/.env)` 拒絕規則不會擋它，
-  因為 `agent/memory.py` 不知道 `Policy`。第 3 步在 `agent_setup.load_memory` 用 session 的規則檢查 project `HARE.md` 解析後的路徑，
-  被 `read_file` 的拒絕規則擋下的就不讀。
+- **`read_file` 的拒絕規則也擋 project 的 `HARE.md`。** 它就是 workspace 裡的檔案；若不檢查，`HARE.md -> .env` 會讓內建的
+  `read_file(**/.env)` 形同虛設。`Memory.load(rules=...)` 用解析後的路徑比對 `read_file` 的拒絕規則，擋下的記成
+  `error="denied by rule read_file(**/.env)"`。使用者想不讀某個 repo 的指示，也可以寫 `deny = ["read_file(HARE.md)"]`，
+  第 8 節的開關因此暫時不需要。只看拒絕規則：放行規則和模式只決定要不要問，和讀不讀無關。這修改了 4.1「規則不影響它」的說法。
+- **`memory_dir` 延到第 5 步。** 有記憶目錄就會出現 `# Memory` 段落，說明裡提到 `memory_write`；工具第 5 步才有，
+  先放進去會讓模型呼叫不存在的工具。所以第 3 步的 `load_memory` 一律傳 `memory_dir=None`，`HARE_MEMORY_DIR` 和工具一起加。
+- **`SessionRegistry` 收 `instructions`，不從 `config` 讀。** 和 `rules` 相同：hare-core 的 `serve` 交給它，
+  直接 `SessionRegistry(Config(...))` 的測試就不會讀到跑測試那個人的 `~/.hare/HARE.md`（`Config()` 的預設指向它）。
+  `hare chat --local` 照常從 `config.instructions` 讀，測試的 `home` fixture 把 `HARE_INSTRUCTIONS` 設成空字串。
+- **`load_memory` 收 `instructions` 這個路徑，不收整個 `Config`**：`SessionRegistry` 手上的是路徑，`hare chat --local` 傳
+  `config.instructions`，兩邊不必各自造一份 `Config`。
 
 ## 參考
 

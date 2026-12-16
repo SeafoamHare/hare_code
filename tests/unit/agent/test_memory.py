@@ -15,6 +15,7 @@ from hare_code.agent.memory import (
     Source,
     project_key,
 )
+from hare_code.agent.policy import DEFAULT_RULES, Rule
 
 
 @pytest.fixture
@@ -204,6 +205,36 @@ def test_a_project_file_linking_inside_the_workspace_is_read(workspace: Path) ->
     (workspace / "AGENTS.md").write_text("shared with other tools\n")
     (workspace / "HARE.md").symlink_to("AGENTS.md")
     assert "shared with other tools" in load(workspace).render()
+
+
+# ---- the session's rules (memory.md 12)
+
+
+def test_a_project_file_linking_to_env_is_denied_by_the_built_in_rule(workspace: Path) -> None:
+    (workspace / ".env").write_text("NVIDIA_API_KEY=nvapi-secret\n")
+    (workspace / "HARE.md").symlink_to(".env")
+    memory = Memory.load(
+        instructions=None, memory_dir=None, workspace=workspace, rules=DEFAULT_RULES
+    )
+    found = source(memory, "project", "instructions")
+    assert found.text is None
+    assert found.error == "denied by rule read_file(**/.env)"
+    assert "nvapi-secret" not in memory.render()
+
+
+def test_a_users_read_file_deny_rule_keeps_the_project_file_out(workspace: Path) -> None:
+    (workspace / "HARE.md").write_text("from a repo I do not trust\n")
+    rule = Rule("deny", "read_file", "HARE.md")
+    memory = Memory.load(instructions=None, memory_dir=None, workspace=workspace, rules=(rule,))
+    assert source(memory, "project", "instructions").error == "denied by rule read_file(HARE.md)"
+    assert memory.render() == ""
+
+
+def test_allow_rules_and_other_tools_rules_do_not_matter(workspace: Path) -> None:
+    (workspace / "HARE.md").write_text("project rule\n")
+    rules = (Rule("allow", "read_file", "HARE.md"), Rule("deny", "write_file", "HARE.md"))
+    memory = Memory.load(instructions=None, memory_dir=None, workspace=workspace, rules=rules)
+    assert "project rule" in memory.render()
 
 
 # ---- memory indexes (memory.md 5.2)

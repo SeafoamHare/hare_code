@@ -222,12 +222,17 @@ class SessionRegistry:
         clock: Callable[[], float] = time.monotonic,
         tracer: Tracer | None = None,
         rules: Sequence[Rule] = DEFAULT_RULES,
+        instructions: Path | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
 
         rules: every session's allow and deny rules (agent_setup.load_rules); hare-core
         reads them once at start, so a test gets only the built-in ones unless it says so.
+
+        instructions: the user's own HARE.md (config.instructions), read again by every
+        session that starts or is resumed (docs/design/memory.md 4.1). hare-core passes it
+        on; a test reads none unless it says so, never the HARE.md of whoever runs it.
 
         tracer: hare-core's trace, when it is on. Each session then gets a SessionTrace
         that hears its events and its LLM's HTTP calls (docs/design/trace.md).
@@ -241,6 +246,7 @@ class SessionRegistry:
         self._idle_limit_s = config.session_idle_hours * 3600
         self._tracer = tracer
         self._rules = tuple(rules)
+        self._instructions = instructions
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -367,11 +373,12 @@ class SessionRegistry:
                 else SessionResumed(**settings.model_dump())
             )
             writes = write != "off"
+            memory = agent_setup.load_memory(self._instructions, context.workspace, self._rules)
             runner = AgentRunner(
                 llm=llm,
                 tools=ToolRegistry(agent_setup.session_tools(context, write=writes), context),
                 system=agent_setup.system_prompt(
-                    tasks=tasks is not None, bash=shell is not None, write=writes
+                    tasks=tasks is not None, bash=shell is not None, write=writes, memory=memory
                 ),
                 max_steps=settings.max_steps,
                 recorder=recorder,

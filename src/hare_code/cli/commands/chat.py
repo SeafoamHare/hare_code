@@ -429,10 +429,13 @@ def _run_local(
         if restored is None
         else SessionResumed(**settings.model_dump())
     )
+    memory = agent_setup.load_memory(config.instructions, context.workspace, rules)
     runner = AgentRunner(
         llm=llm,
         tools=ToolRegistry(session_tools(context, write=write != "off"), context),
-        system=system_prompt(tasks=tasks is not None, bash=shell is not None, write=write != "off"),
+        system=system_prompt(
+            tasks=tasks is not None, bash=shell is not None, write=write != "off", memory=memory
+        ),
         max_steps=settings.max_steps,
         recorder=recorder,
         opening=opening,
