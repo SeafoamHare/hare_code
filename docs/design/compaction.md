@@ -79,7 +79,8 @@ estimate = 上一次回覆的 input_tokens + output_tokens        （供應商�
          + 之後加進 history 的字元數 / CHARS_PER_TOKEN       （工具結果、使用者的新訊息）
 ```
 
-- 沒有上一次回覆（session 的第一次呼叫、剛恢復、剛壓縮過）或供應商沒回報用量（假 LLM）時，整份 history 都用字元數估。
+- 沒有上一次回覆（session 的第一次呼叫、剛恢復、剛壓縮過）或供應商沒回報用量（假 LLM）時，整份 history 都用字元數估，
+  再加上 system prompt 和工具規格的字元數（`base_chars`）：供應商算的數字本來就含它們。
 - `CHARS_PER_TOKEN = 2`：刻意保守。英文大約 4 個字元一個 token，中文大約 1 到 1.5 個；寧可早一點清，不要撞到上限。
 - 不用 tokenizer：每個模型不同，而且只是為了決定要不要清，估得保守就夠。
 
@@ -216,12 +217,17 @@ class Budget:
     def compact_at(self) -> int: ...
 
 
-def estimate(history: Sequence[Message], last: LastCall | None) -> int: ...
+def estimate(history: Sequence[Message], last: LastCall | None, *, base_chars: int = 0) -> int: ...
 
 
 def clear_old_results(
     history: Sequence[Message], keep: int
 ) -> tuple[list[Message], tuple[str, ...], int]: ...  # 新的 history、清掉的 call id、省下的字元數
+
+
+def clear_results(
+    history: Sequence[Message], ids: Sequence[str]
+) -> tuple[list[Message], int]: ...  # 恢復時用 history.cleared 記下的 id 重做
 
 
 def cut_point(
@@ -230,6 +236,11 @@ def cut_point(
 
 
 def compacted(history: Sequence[Message], summary: str, kept_from: int) -> list[Message]: ...
+
+
+def transcript(
+    messages: Sequence[Message], *, max_chars: int, focus: str | None = None
+) -> str: ...  # 摘要呼叫的文字稿（5.2）
 
 
 class Compactor:
