@@ -1,6 +1,6 @@
 # 記憶的分層：global、project、session
 
-狀態：實作中（S6，分支 `S6`）：第 2 到 5 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
+狀態：已實作（S6，分支 `S6`）。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。用法見 [RUNBOOK](../RUNBOOK.md#指示檔)。
 
 前提：一個 session 的 system prompt 由 `agent_setup.system_prompt` 每次重新組出來，不寫進 session 檔
 （`SessionSettings` 的說明：「made again from these, by the code of the day」）；工具都聲明 `effect`、`idempotent`、`subject`
@@ -348,7 +348,7 @@ def project_key(workspace: Path) -> str: ...
    到這一步，人寫的指示就會出現在 system prompt 裡；RUNBOOK 加「指示檔」一節。
 4. `MemoryLoaded` 事件、`resume.py` 認得它、`core/wire.py` 和 `protocol/events.py`；三個 client 顯示一行。
 5. `config.py` 的 `memory_dir`；`SubjectKind` 加 `memory`；`memory_read`、`memory_write` 和 5.3 的說明；`test_memory_tools.py`。
-6. RUNBOOK 的「指示檔」擴充成「指示與記憶」，README 更新；`make docs` 重新產生 `WIRE_PROTOCOL.md`。
+6. RUNBOOK 的「指示檔」之後加「模型的記憶」，README 加「指示與記憶」；`make docs` 重新產生 `WIRE_PROTOCOL.md`。
 
 ## 12. 實作時的決定
 
@@ -386,6 +386,8 @@ def project_key(workspace: Path) -> str: ...
 - **畫面上的名稱**：全域的指示檔顯示路徑，專案的顯示 `HARE.md`，記憶索引顯示 `global/MEMORY.md`、`project/MEMORY.md`；
   截斷的加 `(cut)`。原本設計的 `(12 lines)` 沒做：事件不帶行數，為了顯示多加一個欄位不划算。
 
+- **RUNBOOK 分成「指示檔」和「模型的記憶」兩節**，不合成一節「指示與記憶」：兩者的設定、誰寫、要不要核准都不同，
+  分開寫，`HARE_INSTRUCTIONS` 和 `HARE_MEMORY_DIR` 各自連到自己的一節。README 用一節「指示與記憶」把兩者一起介紹。
 - **`memory_read` 回傳原文，不加行號。** 和 `read_file` 不同：記憶檔最多 16 KiB，整個回傳就好；`str_replace` 要的 `old`
   是檔案裡的原文，加了行號，模型容易把行號一起抄進 `old`。
 - **`MEMORY.md` 是唯一不必小寫的名稱**，而且只能直接放在 `global/`、`project/` 底下；`project/notes/MEMORY.md` 不行。
