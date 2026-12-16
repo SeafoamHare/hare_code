@@ -45,6 +45,7 @@ session there, so they simply end it.
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import logging
 import os
@@ -429,13 +430,20 @@ def _run_local(
         if restored is None
         else SessionResumed(**settings.model_dump())
     )
+    memory = agent_setup.load_memory(
+        config.instructions, config.memory_dir, context.workspace, rules
+    )
+    context = dataclasses.replace(context, memory=memory)
     runner = AgentRunner(
         llm=llm,
         tools=ToolRegistry(session_tools(context, write=write != "off"), context),
-        system=system_prompt(tasks=tasks is not None, bash=shell is not None, write=write != "off"),
+        system=system_prompt(
+            tasks=tasks is not None, bash=shell is not None, write=write != "off", memory=memory
+        ),
         max_steps=settings.max_steps,
         recorder=recorder,
         opening=opening,
+        memory=memory.event(),
         restored=restored,
     )
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
@@ -444,7 +452,8 @@ def _run_local(
         prompt.break_line()
         renderer(wire_event(record.event))  # what a client of hare-core gets
 
-    runner.subscribe(show)
+    # From the opening on: what the session read (memory.loaded) is shown first.
+    runner.subscribe(show, since_seq=runner.opening_seq)
     if interactive:
         _enable_line_editing()
         print(

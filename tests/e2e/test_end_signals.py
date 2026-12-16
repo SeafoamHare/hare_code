@@ -326,6 +326,7 @@ def test_a_session_being_created_is_closed_too(open_terminal: OpenTerminal, app:
             "workspace": "/work",
             "llm_name": "fake LLM",
             "session_file": None,
+            "opened_seq": 1,
         },
         "session.subscribe": {"last_seq": 0, "turn_running": False, "replay_from": None},
     }

@@ -121,7 +121,7 @@ def _write(args: WriteFileInput, ctx: ToolContext, approved: Shown | None) -> st
         )
     plan.target.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IMODE(plan.target.stat().st_mode) if plan.old is not None else _NEW_FILE_MODE
-    _replace(plan.target, plan.new, mode)
+    replace_file(plan.target, plan.new, mode)
     log.info(
         "file write",
         extra={
@@ -199,7 +199,8 @@ def _diff(plan: _Plan) -> str:
     return text or f"(no change to {plan.shown})"
 
 
-def _replace(target: Path, text: str, mode: int) -> None:
+def replace_file(target: Path, text: str, mode: int) -> None:
+    """Write `text` to `target` atomically, with permissions `mode` (memory_write too)."""
     fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.hare-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as file:

@@ -7,7 +7,13 @@ from pydantic import JsonValue
 
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
 from hare_code.agent.policy import Subject
-from hare_code.agent.tools import READ_FILE, ToolContext, ToolRegistry, default_tools
+from hare_code.agent.tools import (
+    MAX_RESULT_CHARS,
+    READ_FILE,
+    ToolContext,
+    ToolRegistry,
+    default_tools,
+)
 from hare_code.agent.tools.read_file import MAX_LINE_CHARS
 
 
@@ -66,6 +72,48 @@ async def test_last_page_that_exactly_fits_has_no_hint(
     write_lines(workspace / "a.txt", 3)
     got = await read(registry, path="a.txt", limit=3)
     assert "more follow" not in got.content
+
+
+def write_wide(path: Path, count: int, width: int = 80) -> None:
+    """count lines of `width` characters, each ending in its own number."""
+    path.write_text("".join(f"{'x' * (width - 10)}{n:>10}\n" for n in range(1, count + 1)))
+
+
+async def test_a_page_stops_at_a_whole_line_within_the_registrys_cap(
+    registry: ToolRegistry, workspace: Path
+) -> None:
+    # 3000 lines of 80 characters: 2000 of them would be far past MAX_RESULT_CHARS, and the
+    # registry would cut the page mid-line and drop its hint. read_file stops first.
+    write_wide(workspace / "big.py", 3000)
+    got = await read(registry, path="big.py")
+    assert not got.is_error
+    assert len(got.content) <= MAX_RESULT_CHARS
+    assert "output truncated" not in got.content
+    *lines, hint = got.content.splitlines()
+    last = len(lines)
+    assert 1 < last < 2000
+    assert lines[-1] == f"{last:>6}\t{'x' * 70}{last:>10}"  # whole
+    assert hint == (
+        f"[lines 1-{last} shown; more follow. Call read_file with offset={last + 1} to continue.]"
+    )
+
+
+async def test_the_next_page_goes_on_from_the_hint(registry: ToolRegistry, workspace: Path) -> None:
+    write_wide(workspace / "big.py", 3000)
+    first = (await read(registry, path="big.py")).content
+    offset = int(first.rsplit("offset=", 1)[1].split()[0])
+    second = await read(registry, path="big.py", offset=offset)
+    assert second.content.startswith(f"{offset:>6}\t")
+
+
+async def test_even_the_widest_page_never_reaches_the_cap(
+    registry: ToolRegistry, workspace: Path
+) -> None:
+    write_wide(workspace / "wide.txt", 2000, width=MAX_LINE_CHARS)
+    got = await read(registry, path="wide.txt")
+    assert len(got.content) <= MAX_RESULT_CHARS
+    assert "output truncated" not in got.content
+    assert got.content.endswith("to continue.]")
 
 
 async def test_long_line_is_truncated(registry: ToolRegistry, workspace: Path) -> None:

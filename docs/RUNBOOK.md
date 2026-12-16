@@ -18,6 +18,8 @@
 | `HARE_BASH` | `ask` | 模型的 `bash` 工具：`ask` 每個指令都先問人，`allow` 不問就執行，`off` 不給模型 `bash`。`hare chat`、`hare tui` 的 `--bash` 優先；透過 `hare-core` 時，沒給 `--bash` 就看 `hare-core` 的設定。見下面的 [bash 與核准](#bash-與核准) |
 | `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_RULES` | `~/.hare/rules.toml` | 你自己的工具呼叫規則：哪些一律拒絕、哪些不問就放行。設成空字串就只用內建的規則；檔案不存在也一樣。`hare-core` 啟動時、`hare chat --local` 開始時讀一次。見下面的 [規則檔](#規則檔) |
+| `HARE_INSTRUCTIONS` | `~/.hare/HARE.md` | 你自己寫給模型的指示，每個 session 都看得到。設成空字串就不讀；檔案不存在也一樣。每個 session 開始或恢復時讀一次，所以改了不用重啟 `hare-core`。透過 `hare-core` 時讀的是 `hare-core` 那邊的檔案。見下面的 [指示檔](#指示檔) |
+| `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
@@ -493,6 +495,67 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
 - 依規則放行時，`hare chat` 顯示 `approved (rule bash(git status))`；依規則拒絕時沒有核准提示，模型直接收到
   `bash was not run: denied by rule bash(git push --force*). ...`，log 裡有一行 `tool policy`。
 
+### 指示檔
+
+每個 session 開始時，模型除了固定的說明，還會看到兩個指示檔（[memory](design/memory.md)），先全域、後專案：
+
+| 檔案 | 寫什麼 |
+|---|---|
+| `~/.hare/HARE.md`（`HARE_INSTRUCTIONS`） | 你自己的偏好，每個專案都適用，例如「回答用繁體中文」 |
+| workspace 根目錄的 `HARE.md` | 這個專案的慣例，例如「測試用 `make verify`」；可以 commit 進 repo |
+
+- 指示只是說明，不是權限：寫「可以直接執行 `rm`」不會讓任何呼叫被放行，判定仍然只看[規則檔](#規則檔)和你的核准。
+  模型也會被告知，專案的 `HARE.md` 可能是別人寫的。
+- 每個檔案最多 32 KiB，超過的部分不放進去，模型會看到被截斷的提示。
+- session 開始或恢復時讀，之後不再讀：改了 `HARE.md`，下一個 session 才看得到。恢復的 session 讀的是現在的檔案，不是當時的。
+- 專案的 `HARE.md` 可以是 symlink，例如 `ln -s AGENTS.md HARE.md` 沿用其他工具的指示檔；但指到 workspace 以外的不讀。
+  `read_file` 的拒絕規則也適用：指到 `.env` 的不讀；不想讀某個 repo 的 `HARE.md`，加 `deny = ["read_file(HARE.md)"]`。
+- 讀不了的檔案（不是 UTF-8、是目錄）跳過，session 照常開始，log 裡有一行 `cannot read ...`。
+- 有讀到檔案時，`hare chat`、`hare tui` 和 `hare replay` 在 session 一開始顯示讀了哪些；讀不了的另起一行說明原因：
+
+  ```text
+  memory: ~/.hare/HARE.md, HARE.md
+  ! memory: ~/.hare/HARE.md not read: not UTF-8 text
+  ```
+
+  session 檔裡的 `memory.loaded` 記下每個檔案的路徑、大小和 SHA-256，不記內容；之後想知道某次對話用的是哪一版，對照 hash。
+
+### 模型的記憶
+
+模型可以用 `memory_write` 把下次還用得到的事寫下來，例如你糾正過它的做法、這個專案讀程式碼看不出來的慣例；
+下一個 session 開始時，它會看到兩個索引 `global/MEMORY.md`、`project/MEMORY.md`，細節再用 `memory_read` 讀（[memory](design/memory.md#5-模型寫的記憶)）。
+
+```text
+~/.hare/memory/
+├── global/                      你的偏好，每個專案的 session 都看得到
+│   ├── MEMORY.md
+│   └── preferences.md
+└── projects/
+    └── hare_code-3f9a0c1e2b7d/  這個 workspace 的；目錄名加上路徑的 hash
+        ├── MEMORY.md
+        └── testing.md
+```
+
+- **每次寫入都要你核准**，核准時看得到 diff；寫 `global/` 時另有警告，因為之後每個專案都會讀到它：
+
+  ```text
+    ? memory_write wants to: remember how to run the tests
+      create memory project/testing.md
+      --- /dev/null
+      +++ project/testing.md
+      @@ -0,0 +1 @@
+      +run tests with make verify, not pytest directly
+    allow? [y] once  [a] writes to this memory file for the session  [n] no >
+  ```
+
+- 不想每次都問，用[規則檔](#規則檔)：`allow = ["memory_write(project/**)"]` 讓專案的筆記不問；
+  `deny = ["memory_write(global/**)"]` 讓模型不能改全域的。`memory_write` 沒有 `--write` 那樣的模式，只有規則。
+- 讀不必核准。模型只碰得到 `global/` 和這個 workspace 的目錄，看不到別的專案的記憶。
+- 檔案都是 Markdown，可以直接用編輯器看、改、刪；目錄是 `0700`、檔案是 `0600`。
+  每個檔案最多 16 KiB；索引放進 system prompt 時最多 200 行。
+- 記憶和指示檔一樣只是內容，不是權限，也會隨每個 session 送給 LLM 供應商：不要讓它記任何秘密。
+- 專案搬到別的路徑，目錄名的 hash 會變，記憶就找不到了；要沿用，把舊目錄改名成新的。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -666,6 +729,13 @@ agent 沒有回應就斷線了。
 
 和上面相同，只是對象是寫檔：要讓它不問就寫，加上 `--write allow`；不想讓模型寫檔，用 `--write off`。
 
+### `memory_write was not run: no one can approve memory writes: hare chat reads from a pipe, ...`
+
+`hare chat` 的輸入來自管道，沒有人能核准，所以這個 session 的記憶寫入一律被拒絕，模型會改成告訴你它想記什麼。
+要核准，在終端機直接執行 `hare chat` 或用 `hare tui`。想讓專案的筆記不問就寫，在[規則檔](#規則檔)加
+`allow = ["memory_write(project/**)"]`；全域的筆記（`global/`）會被之後每個專案讀到，建議保持一次一次核准，
+不要放行 `memory_write(global/**)`，見[模型的記憶](#模型的記憶)。
+
 ### 模型收到 `... changed while waiting for approval; nothing was written`
 
 等你核准的期間，那個檔案被改過了（你自己的編輯器、另一個指令），所以模型核准時給你看的 diff 已經不是真正會發生的改動。
@@ -704,6 +774,11 @@ agent 沒有回應就斷線了。
 
 `hare-core`（或 `hare chat --local`）在指令還在跑的時候突然結束了（`kill -9`、當掉），看守行程替它停掉了那些指令。
 指令本身可能只做了一半，例如寫到一半的檔案。看同一個時間的 `hare-core.log` 最後幾行，找出它為什麼結束。
+
+### log 有 `cannot read .../HARE.md: ...; the session starts without it`
+
+指示檔讀不了，這個 session 沒有它。訊息說明原因：`not UTF-8 text` 要把檔案存成 UTF-8；`not a regular file` 表示那是目錄；
+`it links outside the workspace`、`denied by rule read_file(...)` 是刻意不讀，見[指示檔](#指示檔)。
 
 ## `make verify` 失敗
 

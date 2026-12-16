@@ -20,9 +20,10 @@ hare_code.core.wire translates one into the other. Session files keep them, thou
 session is resumed from its file (docs/design/session-resume.md), so a change must still
 read the files recorded before it.
 
-Two events belong to no turn. session.started is the first record of every session and
+Three events belong to no turn. session.started is the first record of every session and
 holds what the session was built with; session.resumed is written each time it is resumed
-from its file, with the settings it goes on with.
+from its file, with the settings it goes on with. memory.loaded follows either one when
+the session found instruction or memory files: which, not what they said.
 """
 
 import logging
@@ -83,6 +84,31 @@ class SessionResumed(SessionSettings):
     """The session was resumed from its file; it goes on with these settings."""
 
     type: Literal["session.resumed"] = "session.resumed"
+
+
+class MemorySource(_Model):
+    """One file a session found as it started (agent/memory.py's Source, without its text).
+
+    path: the home directory written as ~. size and sha256: of the whole file, so the
+    version read can be found again; 0 and None when it could not be read (`error` says
+    why). truncated: only its first part went into the system prompt.
+    """
+
+    layer: Literal["global", "project"]
+    kind: Literal["instructions", "memory"]
+    path: str = Field(min_length=1)
+    size: NonNegativeInt
+    sha256: str | None
+    truncated: bool
+    error: str | None
+
+
+class MemoryLoaded(_Model):
+    """Right after session.started or session.resumed: the files the system prompt was made
+    with (docs/design/memory.md 6). Not written when none was found."""
+
+    type: Literal["memory.loaded"] = "memory.loaded"
+    sources: tuple[MemorySource, ...] = Field(min_length=1)
 
 
 class _Event(_Model):
@@ -192,6 +218,7 @@ type SessionEvent = SessionStarted | SessionResumed
 type AgentEvent = Annotated[
     SessionStarted
     | SessionResumed
+    | MemoryLoaded
     | TurnStarted
     | LLMRequested
     | LLMReplied

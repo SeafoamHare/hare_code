@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import hashlib
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from hare_code.agent.events import Record, SessionResumed, TurnStarted
+from hare_code.agent.events import MemoryLoaded, Record, SessionResumed, TurnStarted
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
 from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
 from hare_code.agent.recorder import read_records
@@ -917,6 +918,73 @@ async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
     assert llm.calls[0].system == system_prompt(tasks=False)
 
 
+async def test_a_session_starts_with_the_users_and_its_projects_instructions(
+    tmp_path: Path, workspace: Path
+) -> None:
+    mine = tmp_path / "HARE.md"
+    mine.write_text("answer in Traditional Chinese\n")
+    (workspace / "HARE.md").write_text("run tests with make verify\n")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off"),
+        make_llm=make_llm,
+        instructions=mine,
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    system = llm.calls[0].system
+    assert system.startswith(system_prompt(tasks=False) + "\n\n# Instructions")
+    assert system.index("Traditional Chinese") < system.index("make verify")
+
+
+async def test_a_session_with_a_memory_directory_gets_the_memory_tools(
+    tmp_path: Path, workspace: Path
+) -> None:
+    root = tmp_path / "memory"
+    (root / "global").mkdir(parents=True)
+    (root / "global" / "MEMORY.md").write_text("- preferences.md: short answers\n")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off"),
+        make_llm=make_llm,
+        memory_dir=root,
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    first = llm.calls[0]
+    assert [t.name for t in first.tools] == ["read_file", "list_dir", "memory_read", "memory_write"]
+    assert "## global/MEMORY.md\n- preferences.md: short answers" in first.system
+
+
+async def test_a_registry_reads_no_users_instructions_unless_told(
+    tmp_path: Path, workspace: Path
+) -> None:
+    # The config names a HARE.md that exists, but only hare-core passes it on (memory.md 12).
+    mine = tmp_path / "HARE.md"
+    mine.write_text("answer in Traditional Chinese\n")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        Config(
+            session_dir=None,
+            log_dir=None,
+            task_dir=None,
+            bash="off",
+            write="off",
+            instructions=mine,
+        ),
+        make_llm=make_llm,
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    assert llm.calls[0].system == system_prompt(tasks=False)
+
+
 # ---- session.resume ----
 
 
@@ -977,6 +1045,67 @@ async def test_a_closed_session_goes_on_from_its_file(sessions_dir: Path, worksp
     assert summary is not None
     assert (summary.turns, summary.last_outcome, summary.state) == (1, "finished", "idle")
     assert summary.usage == TokenUsage(input_tokens=5, output_tokens=1)
+
+
+async def test_a_resumed_session_reads_the_instructions_as_they_are_now(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(assistant("first answer"), assistant("second answer"))
+    (workspace / "HARE.md").write_text("old rule\n")
+    first = resuming(sessions_dir, llm)
+    session_id = await create(first, workspace)
+    await one_turn(first, session_id, "first")
+    await first.aclose()
+
+    (workspace / "HARE.md").write_text("new rule\n")
+    second = resuming(sessions_dir, llm)
+    await resume(second, session_id=session_id)
+    await one_turn(second, session_id, "second")
+    await second.aclose()
+
+    assert "old rule" in llm.llm.calls[0].system
+    assert "new rule" in llm.llm.calls[1].system
+    assert "old rule" not in llm.llm.calls[1].system
+    # Each opening is followed by what it read: the file as it was then (memory.md 6).
+    (path,) = sessions_dir.glob("*.jsonl")
+    events = [r.event for r in read_records(path)]
+    opened = [n for n, e in enumerate(events) if e.type in ("session.started", "session.resumed")]
+    loaded = [e for e in events if isinstance(e, MemoryLoaded)]
+    assert [events[n + 1].type for n in opened] == ["memory.loaded", "memory.loaded"]
+    assert [s.sha256 for e in loaded for s in e.sources] == [
+        hashlib.sha256(b"old rule\n").hexdigest(),
+        hashlib.sha256(b"new rule\n").hexdigest(),
+    ]
+
+
+async def test_create_and_resume_say_where_the_session_opened(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(assistant("answer"))
+    first = resuming(sessions_dir, llm)
+    created = await first.create(SessionCreateCommand(workspace=str(workspace)), CONNECTION)
+    assert created.opened_seq == 1  # session.started is the first record
+    await one_turn(first, created.session_id, "hi")
+    await first.aclose()
+
+    second = resuming(sessions_dir, llm)
+    resumed = await second.resume(SessionResumeCommand(session_id=created.session_id), CONNECTION)
+    await second.aclose()
+    (path,) = sessions_dir.glob("*.jsonl")
+    (opening,) = (r for r in read_records(path) if isinstance(r.event, SessionResumed))
+    assert resumed.opened_seq == opening.seq
+
+
+async def test_a_session_with_no_instructions_records_no_memory_loaded(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(assistant("answer"))
+    registry = resuming(sessions_dir, llm)
+    session_id = await create(registry, workspace)
+    await one_turn(registry, session_id, "hi")
+    await registry.aclose()
+    (path,) = sessions_dir.glob("*.jsonl")
+    assert "memory.loaded" not in [r.event.type for r in read_records(path)]
 
 
 async def test_without_an_id_the_newest_session_not_open_is_resumed(

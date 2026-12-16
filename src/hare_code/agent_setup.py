@@ -16,6 +16,7 @@ from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import LLMChoice as LLMChoice
 from hare_code.agent.events import SessionSettings
 from hare_code.agent.llm import LLM
+from hare_code.agent.memory import Memory
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, parse_rules
 from hare_code.agent.tasks import TaskStore
@@ -24,6 +25,7 @@ from hare_code.agent.tools import (
     ToolContext,
     bash_tools,
     default_tools,
+    memory_tools,
     task_tools,
     write_tools,
 )
@@ -48,6 +50,17 @@ BASH_PROMPT = (
     "so cd and export do not carry over. Give every command a short description of what it "
     "does and why: the user may have to approve it. If the user denies a command, do not "
     "run it in another form; ask them, or do something else."
+)
+
+# Added when the session has a memory directory, so memory_read and memory_write
+# (docs/design/memory.md 5.3).
+MEMORY_PROMPT = (
+    "You have a memory that lasts between sessions: memory_read and memory_write. Save a "
+    "note when the user corrects you or tells you something that will still be true next "
+    "time: global/ for the user's own preferences, project/ for facts about this project "
+    "that the code does not show. Do not save what this session is doing (that is the task "
+    "list), what you can read from the code, or any secret. Keep MEMORY.md as a short "
+    "index, one line per topic file. Every write is shown to the user, who may refuse it."
 )
 
 # Added when the session has write_file (docs/design/files.md 3, 4).
@@ -148,7 +161,8 @@ def policy(rules: Sequence[Rule], modes: Mapping[str, ToolMode]) -> Policy:
 
 def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[Any], ...]:
     """The built-in tools, the task tools when the session has a task list, bash when it
-    has a shell, and write_file when it may write (its write mode is not off)."""
+    has a shell, write_file when it may write (its write mode is not off), and the memory
+    tools when it has a memory directory."""
     tools = default_tools()
     if context.tasks is not None:
         tools += task_tools()
@@ -156,10 +170,16 @@ def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[An
         tools += bash_tools()
     if write:
         tools += write_tools()
+    if context.memory is not None and context.memory.root is not None:
+        tools += memory_tools()
     return tools
 
 
-def system_prompt(*, tasks: bool, bash: bool = False, write: bool = False) -> str:
+def system_prompt(
+    *, tasks: bool, bash: bool = False, write: bool = False, memory: Memory | None = None
+) -> str:
+    """The fixed parts for the tools the session has, then what `memory` adds
+    (docs/design/memory.md 4.2): the same for the whole session, so it caches well."""
     parts = [SYSTEM_PROMPT]
     if tasks:
         parts.append(TASKS_PROMPT)
@@ -167,7 +187,27 @@ def system_prompt(*, tasks: bool, bash: bool = False, write: bool = False) -> st
         parts.append(BASH_PROMPT)
     if write:
         parts.append(WRITE_PROMPT)
+    if memory is not None and memory.root is not None:
+        parts.append(MEMORY_PROMPT)
+    if memory is not None and (text := memory.render()):
+        parts.append(text)
     return "\n\n".join(parts)
+
+
+def load_memory(
+    instructions: Path | None, memory_dir: Path | None, workspace: Path, rules: Sequence[Rule]
+) -> Memory:
+    """What a session starts with besides the fixed prompt: the user's HARE.md
+    (config.instructions; None: none), the workspace's, and with a memory directory
+    (config.memory_dir; None: no memory) the two MEMORY.md indexes (docs/design/memory.md
+    4, 5). Read each time a session starts or is resumed, so a resumed session gets them as
+    they are now.
+
+    rules: the session's; a read_file deny rule keeps the workspace's HARE.md out too.
+    """
+    return Memory.load(
+        instructions=instructions, memory_dir=memory_dir, workspace=workspace, rules=rules
+    )
 
 
 def model_name(choice: LLMChoice, model: str | None, config: Config) -> str | None:

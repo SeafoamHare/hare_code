@@ -104,7 +104,10 @@ class RemoteSession:
         session._client = client
         try:
             session._created = await session._call(command.METHOD, command, SessionCreatedResult)
-            subscribe = SessionSubscribeCommand(session_id=session.session_id)
+            # From the opening on: what the session read (memory.loaded) is shown first.
+            subscribe = SessionSubscribeCommand(
+                session_id=session.session_id, since_seq=session.created.opened_seq
+            )
             await session._call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
         except BaseException:
             await client.close()

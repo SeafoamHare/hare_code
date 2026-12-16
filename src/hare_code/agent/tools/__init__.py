@@ -10,7 +10,8 @@ default_tools, and to the table in tests/unit/agent/tools/test_declarations.py.
 
 The task tools (tasks.py) are kept apart: a session offers them only when it has a task
 list, that is when its ToolContext has `tasks`. bash (bash.py) likewise needs `shell`, and
-write_file (write_file.py) a session whose --write is not off. Both ask for approval.
+write_file (write_file.py) a session whose --write is not off. Both ask for approval. The
+memory tools (memory.py) need a memory directory; memory_write asks too.
 """
 
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 from hare_code.agent.tools.base import ASK_FROM, Effect, Tool, ToolContext, ToolError, ToolSpec
 from hare_code.agent.tools.bash import BASH
 from hare_code.agent.tools.list_dir import LIST_DIR
+from hare_code.agent.tools.memory import MEMORY_READ, MEMORY_WRITE
 from hare_code.agent.tools.read_file import READ_FILE
 from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry, rerun_note
 from hare_code.agent.tools.tasks import TASK_CREATE, TASK_GET, TASK_LIST, TASK_UPDATE
@@ -44,9 +46,15 @@ def write_tools() -> tuple[Tool[Any], ...]:
     return (WRITE_FILE,)
 
 
+def memory_tools() -> tuple[Tool[Any], ...]:
+    """memory_read and memory_write, for a session that has a memory directory: its
+    ToolContext's memory has a root (docs/design/memory.md 5)."""
+    return (MEMORY_READ, MEMORY_WRITE)
+
+
 def built_in_tools() -> tuple[Tool[Any], ...]:
     """Every tool a session can be given: all a session file can hold calls to."""
-    return (*default_tools(), *task_tools(), *write_tools(), *bash_tools())
+    return (*default_tools(), *task_tools(), *write_tools(), *bash_tools(), *memory_tools())
 
 
 def is_idempotent(name: str) -> bool:
@@ -63,6 +71,8 @@ __all__ = [
     "BASH",
     "LIST_DIR",
     "MAX_RESULT_CHARS",
+    "MEMORY_READ",
+    "MEMORY_WRITE",
     "READ_FILE",
     "WRITE_FILE",
     "Effect",
@@ -75,6 +85,7 @@ __all__ = [
     "built_in_tools",
     "default_tools",
     "is_idempotent",
+    "memory_tools",
     "rerun_note",
     "task_tools",
     "write_tools",

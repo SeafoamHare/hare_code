@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 type Kind = Literal["allow", "deny"]
 type Verdict = Literal["allow", "deny", "ask"]
-type SubjectKind = Literal["path", "command"]
+type SubjectKind = Literal["path", "command", "memory"]
 
 # The tool-name rule of the Anthropic API, as Tool checks it.
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -53,7 +53,8 @@ class Subject:
     """What a call acts on, for rules and allow_session (Tool.subject).
 
     path: relative to the workspace, "/"-separated, after symlinks and ".." are resolved
-      ("." is the workspace itself). command: a bash command, as it will run.
+      ("." is the workspace itself). command: a bash command, as it will run. memory: a
+      memory file as the model names it (project/testing.md, docs/design/memory.md 5.5).
     """
 
     text: str
@@ -93,7 +94,7 @@ class Rule:
             return True
         if subject is None:
             return False
-        if subject.kind == "path":
+        if subject.kind in ("path", "memory"):  # memory paths match as file paths do
             return _path_glob(self.pattern).fullmatch(subject.text) is not None
         if self.kind == "allow":
             return _simple(subject.text) and _matches_command(self.pattern, subject.text)

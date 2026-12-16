@@ -51,8 +51,8 @@ from prompt_toolkit.patch_stdout import StdoutProxy
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import TextArea
 
-from hare_code.cli.approval_prompt import PROMPT, WRITE_PROMPT
-from hare_code.cli.render import mode_flag, visible
+from hare_code.cli.approval_prompt import prompt_for
+from hare_code.cli.render import visible
 from hare_code.cli.signals import end_signals, exit_code
 from hare_code.protocol.commands import SessionCreateCommand
 from hare_code.protocol.common import SessionSummary
@@ -276,7 +276,7 @@ class ScrollbackTui:
     def _prompt_text(self) -> str:
         if self._waiting is None:
             return PROMPT_TEXT
-        return (WRITE_PROMPT if mode_flag(self._waiting) == "--write" else PROMPT).lstrip()
+        return prompt_for(self._waiting).lstrip()
 
     def _status_text(self) -> str:
         return f" {self._status} │ {counts(self._controller.summaries.values())}"

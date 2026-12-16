@@ -46,6 +46,7 @@ from hare_code.agent.events import (
     ApprovalResolved,
     LLMReplied,
     LLMRequested,
+    MemoryLoaded,
     Record,
     SessionResumed,
     SessionSettings,
@@ -408,7 +409,7 @@ class SessionTrace:
                     session_id=self.session_id,
                     seq=record.seq,
                     type=event.type,
-                    turn=None if isinstance(event, SessionSettings) else event.turn,
+                    turn=None if isinstance(event, SessionSettings | MemoryLoaded) else event.turn,
                     step=self._step,
                     detail=_detail(event),
                 )
@@ -457,6 +458,13 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
     match event:
         case SessionStarted() | SessionResumed():
             return event.settings().model_dump(exclude={"session_id"})
+        case MemoryLoaded():
+            return {
+                "sources": [
+                    s.model_dump(include={"kind", "path", "size", "truncated", "error"})
+                    for s in event.sources
+                ]
+            }
         case TurnStarted():
             return {"text_chars": len(event.text)}
         case LLMRequested():

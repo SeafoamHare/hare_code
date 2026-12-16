@@ -21,6 +21,9 @@ DECLARED: dict[str, tuple[Effect, bool]] = {
     "task_update": (Effect.SESSION, True),
     "write_file": (Effect.WORKSPACE, False),
     "bash": (Effect.SYSTEM, False),
+    "memory_read": (Effect.READ, True),
+    # Files outside the workspace, read by every later session (memory.md 5.4).
+    "memory_write": (Effect.SYSTEM, False),
 }
 
 BUILT_IN: tuple[Tool[Any], ...] = built_in_tools()
@@ -41,8 +44,9 @@ def test_tool_has_a_params_model(tool: Tool[Any]) -> None:
     assert tool.params_model.model_config.get("extra") == "forbid"
 
 
-def test_only_write_file_and_bash_ask_first() -> None:
-    assert sorted(tool.name for tool in BUILT_IN if tool.needs_approval) == ["bash", "write_file"]
+def test_only_write_file_bash_and_memory_write_ask_first() -> None:
+    asking = sorted(tool.name for tool in BUILT_IN if tool.needs_approval)
+    assert asking == ["bash", "memory_write", "write_file"]
 
 
 @pytest.mark.parametrize("name", sorted(DECLARED))

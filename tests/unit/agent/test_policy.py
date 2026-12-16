@@ -172,6 +172,21 @@ def test_path_glob(pattern: str, subject: str, matches: bool) -> None:
     assert Rule("deny", "read_file", pattern).matches("read_file", path(subject)) is matches
 
 
+@pytest.mark.parametrize(
+    ("pattern", "subject", "matches"),
+    [
+        ("project/**", "project/testing.md", True),
+        ("project/**", "project/notes/ci.md", True),
+        ("project/**", "global/preferences.md", False),
+        ("global/*.md", "global/preferences.md", True),
+        ("global/*.md", "global/notes/a.md", False),
+    ],
+)
+def test_memory_paths_match_as_paths_do(pattern: str, subject: str, matches: bool) -> None:
+    rule = Rule("allow", "memory_write", pattern)
+    assert rule.matches("memory_write", Subject(subject, "memory")) is matches
+
+
 # ---- bash (3.3)
 
 

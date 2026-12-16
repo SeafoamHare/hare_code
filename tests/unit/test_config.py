@@ -123,6 +123,18 @@ def test_rules_default_empty_and_home() -> None:
     assert load_config({"HARE_RULES": "~/r.toml"}).rules == Path.home() / "r.toml"
 
 
+def test_instructions_default_empty_and_home() -> None:
+    assert Config().instructions == Path.home() / ".hare" / "HARE.md"
+    assert load_config({"HARE_INSTRUCTIONS": ""}).instructions is None
+    assert load_config({"HARE_INSTRUCTIONS": "~/me.md"}).instructions == Path.home() / "me.md"
+
+
+def test_memory_dir_default_empty_and_home() -> None:
+    assert Config().memory_dir == Path.home() / ".hare" / "memory"
+    assert load_config({"HARE_MEMORY_DIR": ""}).memory_dir is None
+    assert load_config({"HARE_MEMORY_DIR": "~/m"}).memory_dir == Path.home() / "m"
+
+
 def test_task_dir_default_empty_and_home() -> None:
     assert Config().task_dir == Path.home() / ".hare" / "tasks"
     assert load_config({"HARE_TASK_DIR": ""}).task_dir is None

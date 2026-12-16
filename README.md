@@ -2,7 +2,7 @@
 
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
-目前在 **S3**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+目前在 **S6**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
 工具有讀檔的 `read_file`、看目錄的 `list_dir`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
 AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
@@ -10,6 +10,9 @@ AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新�
 在 workspace 裡用全新的 shell 跑，逾時、取消、甚至 `hare-core` 被 `kill -9`，都不會留下還在跑的行程，見[設計](docs/design/bash.md)。
 寫檔的 `write_file` 也要核准（`--write ask`，預設），核准時看得到整段 diff；寫入是原子的，
 核准期間檔案被別人改過就不寫，見[設計](docs/design/files.md)。
+哪些呼叫一律拒絕、哪些不問就放行，可以寫在自己的規則檔裡（`~/.hare/rules.toml`），見[設計](docs/design/tool-policy.md)。
+每個 session 開始時，模型會讀你和專案寫的指示（`~/.hare/HARE.md`、workspace 的 `HARE.md`），
+也有自己的記憶：用 `memory_read`、`memory_write` 記下下次還用得到的事，每次寫入都要你核准，見[設計](docs/design/memory.md)。
 
 ## 快速開始
 
@@ -107,6 +110,20 @@ uv run hare replay
 uv run hare chat --resume
 ```
 
+### 指示與記憶
+
+想讓模型每次都知道的事，寫在 `HARE.md`：自己的偏好放 `~/.hare/HARE.md`，專案的慣例放 workspace 根目錄的 `HARE.md`
+（可以 commit）。session 開始時會先顯示讀了哪些：
+
+```text
+memory: ~/.hare/HARE.md, HARE.md, project/MEMORY.md
+> 我改完了，要怎麼確認沒弄壞東西？
+```
+
+模型也會自己記筆記：你糾正它、或告訴它下次還用得到的事，它會用 `memory_write` 寫進 `~/.hare/memory/`，
+寫之前先給你看 diff。專案的筆記只有這個專案的 session 看得到；全域的（`global/`）每個專案都看得到，所以每次都要你核准。
+指示和記憶只是說明，不會讓任何工具呼叫被放行。設定與規則見 [RUNBOOK](docs/RUNBOOK.md#指示檔)。
+
 ### 終端機介面
 
 `hare tui` 也連到 `hare-core`，可以看 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），
@@ -165,6 +182,7 @@ src/hare_code/
     events.py     agent 主動推送的事件
     transport.py  預設位址
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
+    memory.py     session 開始時讀的指示檔和記憶索引
     tasks/        任務清單：模型、依賴規則、一個任務一個 JSON 檔的 TaskStore
   core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
@@ -190,4 +208,7 @@ scripts/
 - [`list_dir` 與 `write_file`](docs/design/files.md)：看目錄、寫檔案，以及被截斷的工具呼叫
 - [`hare tui` 改成滾屏風格](docs/design/tui-scrollback.md)：對話印進終端機的捲動紀錄，只有底部幾行即時重畫
 - [從 session 檔恢復 session](docs/design/session-resume.md)：關閉或當機後，從 session 檔重建歷史，接著對話
+- [工具的安全鎖](docs/design/tool-safety.md)：每個工具聲明會影響什麼、重做一次安不安全
+- [工具呼叫的判定](docs/design/tool-policy.md)：一個 Policy 依使用者的規則放行、拒絕或問人
+- [記憶的分層](docs/design/memory.md)：global、project、session 三層；人寫的指示和模型寫的記憶
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

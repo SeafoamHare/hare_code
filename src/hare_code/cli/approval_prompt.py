@@ -9,7 +9,8 @@ for, any warning); this only reads the answer:
       allow? [y] once  [a] this command for the session  [n] no > n
       why not? (the model reads this; Enter to skip) > use uv instead
 
-For write_file, [a] says what it covers there: writes to this file for the session.
+For write_file, [a] says what it covers there: writes to this file for the session; for
+memory_write, writes to this memory file.
 
 `hare chat --local` uses TerminalApprover, an Approver (agent/approval.py) built on it;
 `hare chat` through hare-core sends the answer with tool.approve instead (cli/remote.py).
@@ -33,6 +34,7 @@ from hare_code.cli.render import mode_flag
 POLL_S = 0.1
 PROMPT = "  allow? [y] once  [a] this command for the session  [n] no > "
 WRITE_PROMPT = "  allow? [y] once  [a] writes to this file for the session  [n] no > "
+MEMORY_PROMPT = "  allow? [y] once  [a] writes to this memory file for the session  [n] no > "
 REASON_PROMPT = "  why not? (the model reads this; Enter to skip) > "
 AGAIN = "  answer y, a or n"
 NO_TERMINAL = (
@@ -44,15 +46,27 @@ NO_TERMINAL_WRITE = (
     "with --write allow to write files without asking"
 )
 
+# The model reads this too, and passes it on to the user: it must not make one more try
+# or ask the user to open up global/, whose notes reach every project (memory.md 12).
+NO_TERMINAL_MEMORY = (
+    "no one can approve memory writes: hare chat reads from a pipe, not a terminal, so "
+    "every memory_write in this session is refused; do not try another. Tell the user what "
+    "you wanted to note instead. To approve memory writes, run hare chat in a terminal or "
+    'use hare tui. A rule in HARE_RULES can allow project notes (allow = ["memory_write('
+    'project/**)"]); global notes reach every project, so they are approved one at a time'
+)
+
 
 def no_terminal(tool: str) -> str:
-    """Why a call is denied when nobody can answer: names the flag that allows `tool`."""
+    """Why a call is denied when nobody can answer: names what would allow `tool`."""
+    if tool == "memory_write":
+        return NO_TERMINAL_MEMORY  # it has no mode of its own: only a rule allows it
     return NO_TERMINAL_WRITE if mode_flag(tool) == "--write" else NO_TERMINAL
 
 
 def prompt_for(tool: str) -> str:
     """The y / a / n question, saying what [a] covers for `tool`."""
-    return WRITE_PROMPT if tool == "write_file" else PROMPT
+    return {"write_file": WRITE_PROMPT, "memory_write": MEMORY_PROMPT}.get(tool, PROMPT)
 
 
 ANSWERS: dict[str, Decision] = {
