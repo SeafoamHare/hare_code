@@ -31,6 +31,7 @@ from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
     HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -121,6 +122,17 @@ def wire_event(event: AgentEvent) -> Event:
             return wire.HistoryClearedEvent(
                 turn=event.turn, results=len(event.call_ids), chars_saved=event.chars_saved
             )
+        case HistoryCompacted():
+            return wire.HistoryCompactedEvent(
+                turn=event.turn,
+                summary_chars=None if event.summary is None else len(event.summary),
+                error=event.error,
+                turns_summarized=event.turns_summarized,
+                tokens_before=event.tokens_before,
+                tokens_after=event.tokens_after,
+                usage=wire_usage(event.usage),
+                focus=event.focus,
+            )
         case TurnFinished():
             return wire.TurnFinishedEvent(
                 turn=event.turn, steps=event.steps, usage=wire_usage(event.usage)
@@ -196,6 +208,11 @@ def _cut(params: EventParams, limit: int, *, drop_inputs: bool = False) -> Event
             update = {"call": cut_call(call)}
         case wire.TurnFailedEvent(error=error):
             update = {"error": error[:limit]}
+        case wire.HistoryCompactedEvent(error=error, focus=focus):
+            update = {
+                "error": None if error is None else error[:limit],
+                "focus": None if focus is None else focus[:limit],
+            }
         case wire.ApprovalRequestedEvent(command=command, description=description, diff=diff):
             update = {
                 "command": command[:limit],

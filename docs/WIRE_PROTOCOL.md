@@ -2575,6 +2575,203 @@ to make room in its context. The session file keeps them whole.
 
 </details>
 
+### `history.compacted`
+
+#### event: `HistoryCompactedEvent`
+
+Before the next LLM call, the earlier turns were summarized, to make room in the
+model's context; or the summary failed, and `error` says why. The summary itself is not
+sent: it is in the session file. Token counts are estimates.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `turn` | `integer` | 是 |  | > 0 |
+| `truncated` | `boolean` | 否 | `false` |  |
+| `type` | `"history.compacted"` | 是 | `"history.compacted"` |  |
+| `summary_chars` | `integer` \| `null` | 是 |  | ≥ 0 |
+| `error` | `string` \| `null` | 否 | `null` |  |
+| `turns_summarized` | `integer` | 是 |  | > 0 |
+| `tokens_before` | `integer` | 是 |  | ≥ 0 |
+| `tokens_after` | `integer` \| `null` | 否 | `null` | ≥ 0 |
+| `usage` | `TokenUsage` \| `null` | 否 | `null` |  |
+| `focus` | `string` \| `null` | 否 | `null` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "TokenUsage": {
+      "additionalProperties": false,
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Read Tokens"
+        },
+        "cache_write_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Write Tokens"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Tokens"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "TokenUsage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. The summary itself is not\nsent: it is in the session file. Token counts are estimates.",
+  "properties": {
+    "turn": {
+      "description": "1 for the first turn of a session",
+      "exclusiveMinimum": 0,
+      "title": "Turn",
+      "type": "integer"
+    },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "type": {
+      "const": "history.compacted",
+      "default": "history.compacted",
+      "title": "Type",
+      "type": "string"
+    },
+    "summary_chars": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Length of the summary; null when it failed",
+      "title": "Summary Chars"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "turns_summarized": {
+      "exclusiveMinimum": 0,
+      "title": "Turns Summarized",
+      "type": "integer"
+    },
+    "tokens_before": {
+      "minimum": 0,
+      "title": "Tokens Before",
+      "type": "integer"
+    },
+    "tokens_after": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null when it failed",
+      "title": "Tokens After"
+    },
+    "usage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the summary call cost"
+    },
+    "focus": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the user asked it to keep",
+      "title": "Focus"
+    }
+  },
+  "required": [
+    "turn",
+    "summary_chars",
+    "turns_summarized",
+    "tokens_before"
+  ],
+  "title": "HistoryCompactedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `turn.finished`
 
 #### event: `TurnFinishedEvent`
@@ -3513,6 +3710,112 @@ session.close, or hare-core shutting down, ended the session.
       "title": "HistoryClearedEvent",
       "type": "object"
     },
+    "HistoryCompactedEvent": {
+      "additionalProperties": false,
+      "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. The summary itself is not\nsent: it is in the session file. Token counts are estimates.",
+      "properties": {
+        "turn": {
+          "description": "1 for the first turn of a session",
+          "exclusiveMinimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "history.compacted",
+          "default": "history.compacted",
+          "title": "Type",
+          "type": "string"
+        },
+        "summary_chars": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Length of the summary; null when it failed",
+          "title": "Summary Chars"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "turns_summarized": {
+          "exclusiveMinimum": 0,
+          "title": "Turns Summarized",
+          "type": "integer"
+        },
+        "tokens_before": {
+          "minimum": 0,
+          "title": "Tokens Before",
+          "type": "integer"
+        },
+        "tokens_after": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null when it failed",
+          "title": "Tokens After"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the summary call cost"
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the user asked it to keep",
+          "title": "Focus"
+        }
+      },
+      "required": [
+        "turn",
+        "summary_chars",
+        "turns_summarized",
+        "tokens_before"
+      ],
+      "title": "HistoryCompactedEvent",
+      "type": "object"
+    },
     "JsonValue": {},
     "LLMRepliedEvent": {
       "additionalProperties": false,
@@ -4344,6 +4647,7 @@ session.close, or hare-core shutting down, ended the session.
       "approval.requested": "#/$defs/ApprovalRequestedEvent",
       "approval.resolved": "#/$defs/ApprovalResolvedEvent",
       "history.cleared": "#/$defs/HistoryClearedEvent",
+      "history.compacted": "#/$defs/HistoryCompactedEvent",
       "llm.replied": "#/$defs/LLMRepliedEvent",
       "llm.requested": "#/$defs/LLMRequestedEvent",
       "memory.loaded": "#/$defs/MemoryLoadedEvent",
@@ -4394,6 +4698,9 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/HistoryClearedEvent"
+    },
+    {
+      "$ref": "#/$defs/HistoryCompactedEvent"
     },
     {
       "$ref": "#/$defs/TurnFinishedEvent"

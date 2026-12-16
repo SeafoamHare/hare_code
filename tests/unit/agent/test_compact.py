@@ -1,7 +1,9 @@
 """The pure parts of compaction: budget, estimate, clearing, cut point, summary, transcript
 (docs/design/compaction.md)."""
 
+import asyncio
 import json
+from collections.abc import Sequence
 
 import pytest
 
@@ -12,6 +14,7 @@ from hare_code.agent.compact import (
     OMITTED,
     RESULT_TRANSCRIPT_CHARS,
     SUMMARY_MARK,
+    SUMMARY_PROMPT,
     Budget,
     Compactor,
     LastCall,
@@ -26,8 +29,8 @@ from hare_code.agent.compact import (
     transcript,
     turn_starts,
 )
-from hare_code.agent.events import HistoryCleared, RecordingSink
-from hare_code.agent.llm import Usage
+from hare_code.agent.events import HistoryCleared, HistoryCompacted, RecordingSink
+from hare_code.agent.llm import LLMReply, ScriptedLLM, Usage
 from hare_code.agent.messages import (
     Message,
     TextBlock,
@@ -40,6 +43,7 @@ from hare_code.agent.messages import (
 from hare_code.agent.tools import ToolSpec
 
 BIG = "x" * (CLEAR_MIN_CHARS + 100)
+SEEN = [assistant("seen"), user("next")]  # the model has seen the results before these
 
 
 def read(n: int) -> ToolUseBlock:
@@ -148,7 +152,7 @@ def test_short_results_are_not_worth_clearing() -> None:
 
 
 def test_an_error_stays_an_error() -> None:
-    history = [user("go"), assistant(read(1)), user(result(1, is_error=True))]
+    history = [user("go"), assistant(read(1)), user(result(1, is_error=True)), *SEEN]
     cleared, ids, _ = clear_old_results(history, keep=0)
     assert ids == ("t1",)
     assert cleared[2].tool_results[0].is_error
@@ -174,11 +178,20 @@ def test_an_unknown_id_is_passed_over() -> None:
 
 def test_results_in_one_message_are_cleared_one_by_one() -> None:
     calls = [read(1), read(2)]
-    history = [user("go"), assistant(*calls), user(result(1), result(2, "short"))]
+    history = [user("go"), assistant(*calls), user(result(1), result(2, "short")), *SEEN]
     cleared, ids, _ = clear_old_results(history, keep=0)
     assert ids == ("t1",)
     assert cleared[2].tool_results[0].content.startswith("[cleared to save context: read_file")
     assert cleared[2].tool_results[1].content == "short"
+
+
+def test_results_the_model_has_not_seen_are_never_cleared() -> None:
+    calls = [read(1), read(2), read(3)]
+    history = [user("go"), assistant(*calls), user(result(1), result(2), result(3))]
+    assert clear_old_results(history, keep=0) == (history, (), 0)
+    history += [assistant("seen"), user("next")]
+    _, ids, _ = clear_old_results(history, keep=0)
+    assert ids == ("t1", "t2", "t3")
 
 
 def test_keep_must_not_be_negative() -> None:
@@ -308,7 +321,7 @@ def test_long_results_are_cut_in_the_transcript() -> None:
 
 
 def test_cleared_results_read_as_their_note() -> None:
-    history, _, _ = clear_old_results(reads(1), keep=0)
+    history, _, _ = clear_old_results([*reads(1), *SEEN], keep=0)
     assert "[cleared to save context: read_file path=f1.py" in transcript(history, max_chars=10**6)
 
 
@@ -337,7 +350,11 @@ def test_a_transcript_that_fits_says_nothing_is_left_out() -> None:
 
 # ---- Compactor: what the loop calls
 
-TIGHT = Budget(context_tokens=200, reply_tokens=100)  # clear_at: 60 tokens, 120 characters
+NO_LLM = ScriptedLLM([])  # fails if called, and the failure would show in the events
+# reads(8) is about 2505 tokens: over clear_at (2100), and under compact_at (2800) once
+# t1 and t2 are cleared.
+CLEAR_ONLY = Budget(context_tokens=3600, reply_tokens=100)
+TIGHT = Budget(context_tokens=200, reply_tokens=100)  # clear_at 60 tokens, compact_at 80
 
 
 def test_base_chars_are_the_system_prompt_and_the_tool_specs() -> None:
@@ -348,7 +365,7 @@ def test_base_chars_are_the_system_prompt_and_the_tool_specs() -> None:
 async def test_below_clear_at_nothing_changes() -> None:
     compactor = Compactor(Budget(context_tokens=128_000, reply_tokens=4096))
     history, sink = reads(8), RecordingSink()
-    await compactor.before_call(history, turn=1, events=sink)
+    assert await compactor.before_call(history, turn=1, llm=NO_LLM, events=sink) == []
     assert history == reads(8)
     assert sink.events == []
 
@@ -356,7 +373,7 @@ async def test_below_clear_at_nothing_changes() -> None:
 async def test_over_it_old_results_are_cleared_in_place() -> None:
     history, sink = reads(8), RecordingSink()
     same = history
-    await Compactor(TIGHT).before_call(history, turn=3, events=sink)
+    await Compactor(CLEAR_ONLY).before_call(history, turn=3, llm=NO_LLM, events=sink)
     expected, ids, saved = clear_old_results(reads(8), KEEP_RESULTS)
     assert history is same
     assert history == expected
@@ -364,30 +381,44 @@ async def test_over_it_old_results_are_cleared_in_place() -> None:
 
 
 async def test_nothing_old_enough_to_clear_says_nothing() -> None:
-    history, sink = reads(KEEP_RESULTS), RecordingSink()
-    await Compactor(TIGHT).before_call(history, turn=1, events=sink)
+    budget = Budget(context_tokens=3000, reply_tokens=100)  # clear_at 1740, compact_at 2320
+    history, sink = reads(KEEP_RESULTS), RecordingSink()  # about 1879 tokens
+    await Compactor(budget).before_call(history, turn=1, llm=NO_LLM, events=sink)
     assert history == reads(KEEP_RESULTS)
     assert sink.events == []
 
 
 async def test_after_a_call_the_providers_count_decides() -> None:
-    compactor = Compactor(TIGHT)
+    compactor = Compactor(CLEAR_ONLY)
     history, sink = reads(8), RecordingSink()
-    compactor.replied(history, Usage(input_tokens=30, output_tokens=5))
-    await compactor.before_call(history, turn=1, events=sink)
-    assert sink.events == []  # 35 tokens, however many characters
-    history += [assistant(read(9)), user(result(9))]
-    await compactor.before_call(history, turn=1, events=sink)
-    assert [e.call_ids for e in sink.events if isinstance(e, HistoryCleared)] == [
-        ("t1", "t2", "t3")
-    ]
+    compactor.replied(history, Usage(input_tokens=1990, output_tokens=10))
+    await compactor.before_call(history, turn=1, llm=NO_LLM, events=sink)
+    assert sink.events == []  # 2000 tokens, however many characters
+    history += [assistant(read(9)), user(result(9))]  # about 313 tokens more
+    await compactor.before_call(history, turn=1, llm=NO_LLM, events=sink)
+    # By characters, what is left after clearing (about 2250 tokens of characters, plus)
+    # would not matter here; the provider's count less what was cleared is about 1940.
+    assert [e.call_ids for e in sink.events] == [("t1", "t2", "t3")]  # type: ignore[union-attr]
+
+
+async def test_what_clearing_saved_comes_off_the_providers_count() -> None:
+    # English-like text the provider counts at 4 characters a token, not 2. Recounted by
+    # characters after clearing, it would look over compact_at and a summary be tried.
+    history = [*turns("one", "two")[:-1], *reads(9, content="e" * 2000)]
+    budget = Budget(context_tokens=7100, reply_tokens=100)  # clear_at 4200, compact_at 5600
+    compactor, sink = Compactor(budget), RecordingSink()
+    compactor.replied(history, Usage(input_tokens=5000, output_tokens=0))
+    await compactor.before_call(history, turn=2, llm=NO_LLM, events=sink)
+    assert estimate(history, None) >= budget.compact_at
+    # t1-t3 saved about 5700 characters: at 4 a token, about 1420 off 5000.
+    assert [type(e).__name__ for e in sink.events] == ["HistoryCleared"]
 
 
 async def test_a_call_that_counted_nothing_leaves_the_characters_to_decide() -> None:
-    compactor = Compactor(TIGHT)
+    compactor = Compactor(CLEAR_ONLY)
     history, sink = reads(8), RecordingSink()
     compactor.replied(history, None)
-    await compactor.before_call(history, turn=1, events=sink)
+    await compactor.before_call(history, turn=1, llm=NO_LLM, events=sink)
     assert len(sink.events) == 1
 
 
@@ -396,7 +427,120 @@ async def test_before_any_call_the_system_prompt_and_tools_count_too() -> None:
     history = reads(7, content="y" * (CLEAR_MIN_CHARS + 1))
     assert estimate(history, None) < budget.clear_at
     quiet, loud = RecordingSink(), RecordingSink()
-    await Compactor(budget).before_call(list(history), turn=1, events=quiet)
-    await Compactor(budget).before_call(history, turn=1, events=loud, base_chars=10_000)
+    await Compactor(budget).before_call(list(history), turn=1, llm=NO_LLM, events=quiet)
+    await Compactor(budget).before_call(history, turn=1, llm=NO_LLM, events=loud, base_chars=10_000)
     assert quiet.events == []
     assert [e.call_ids for e in loud.events if isinstance(e, HistoryCleared)] == [("t1",)]
+
+
+# ---- Compactor: summarizing
+
+STEP = Usage(input_tokens=500, output_tokens=40)
+LONG = "a" * 300  # 150 tokens: over TIGHT's compact_at by itself
+
+
+def three_turns() -> list[Message]:
+    return turns(LONG, "b", "c")
+
+
+async def test_a_summary_replaces_the_earlier_turns() -> None:
+    history, sink = three_turns(), RecordingSink()
+    llm = ScriptedLLM([assistant("## Goal\nsay hi")], usage=STEP)
+    spent = await Compactor(TIGHT).before_call(history, turn=3, llm=llm, events=sink)
+
+    assert history == compacted(three_turns(), "## Goal\nsay hi", 2)
+    assert spent == [STEP]
+    [call] = llm.calls
+    assert call.system == SUMMARY_PROMPT
+    assert call.tools == ()
+    assert call.messages == (user(transcript(three_turns()[:2], max_chars=TIGHT.transcript_chars)),)
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert (event.summary, event.error, event.kept_from, event.turns_summarized) == (
+        "## Goal\nsay hi",
+        None,
+        2,
+        1,
+    )
+    assert event.tokens_before == estimate(three_turns(), None)
+    assert event.tokens_after == estimate(history, None)
+    assert event.usage == STEP
+
+
+async def test_with_only_two_turns_the_running_one_alone_is_kept() -> None:
+    history, sink = turns(LONG, "b"), RecordingSink()
+    await Compactor(TIGHT).before_call(
+        history, turn=2, llm=ScriptedLLM([assistant("S")]), events=sink
+    )
+    assert history == compacted(turns(LONG, "b"), "S", 2)
+
+
+async def test_alone_in_its_turn_the_results_are_cleared_harder_instead() -> None:
+    history, sink = reads(8), RecordingSink()
+    assert await Compactor(TIGHT).before_call(history, turn=1, llm=NO_LLM, events=sink) == []
+    assert [e.call_ids for e in sink.events] == [  # type: ignore[union-attr]
+        ("t1", "t2"),
+        ("t3", "t4", "t5", "t6"),
+    ]
+
+
+async def test_a_failed_summary_leaves_the_history_as_it_was() -> None:
+    history, sink = three_turns(), RecordingSink()
+    spent = await Compactor(TIGHT).before_call(history, turn=3, llm=NO_LLM, events=sink)
+    assert history == three_turns()
+    assert spent == []
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert event.summary is None
+    assert event.error is not None and event.error.startswith("ScriptExhaustedError: ")
+    assert (event.tokens_after, event.usage) == (None, None)
+
+
+async def test_an_empty_summary_is_a_failure_but_still_cost_something() -> None:
+    history, sink = three_turns(), RecordingSink()
+    llm = ScriptedLLM([assistant("  \n")], usage=STEP)
+    spent = await Compactor(TIGHT).before_call(history, turn=3, llm=llm, events=sink)
+    assert history == three_turns()
+    assert spent == [STEP]
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert (event.error, event.usage) == ("the LLM wrote no summary", STEP)
+
+
+async def test_after_two_failures_in_a_row_it_stops_trying() -> None:
+    compactor, llm = Compactor(TIGHT), ScriptedLLM([])
+    for _ in range(4):
+        await compactor.before_call(three_turns(), turn=3, llm=llm, events=RecordingSink())
+    assert len(llm.calls) == 2
+
+
+async def test_a_success_starts_the_count_again() -> None:
+    compactor = Compactor(TIGHT)
+    script = [assistant(" "), assistant("S"), assistant(" "), assistant(" "), assistant("S")]
+    llm = ScriptedLLM(script)
+    for _ in range(5):
+        await compactor.before_call(three_turns(), turn=3, llm=llm, events=RecordingSink())
+    assert len(llm.calls) == 4  # fail, succeed, fail, fail, then no more
+
+
+async def test_a_cancel_while_summarizing_leaves_the_history_as_it_was() -> None:
+    asked = asyncio.Event()
+
+    class Hangs:
+        async def complete(
+            self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+        ) -> LLMReply:
+            asked.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    history, sink = three_turns(), RecordingSink()
+    task = asyncio.create_task(
+        Compactor(TIGHT).before_call(history, turn=3, llm=Hangs(), events=sink)
+    )
+    await asked.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert history == three_turns()
+    assert sink.events == []

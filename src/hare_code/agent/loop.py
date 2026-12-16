@@ -29,12 +29,14 @@ partial answer; its llm.replied carries stop_reason "max_tokens" for the display
 
 Progress goes to `events` (see hare_code.agent.events); the loop never prints or writes.
 With a Compactor, the history may be made smaller before each LLM call, once it nears
-the context window (agent/compact.py); history.cleared says so.
+the context window (agent/compact.py): history.cleared and history.compacted say so. The
+summary call history.compacted makes counts in the turn's usage, and a cancel while it
+runs cancels the turn, the history left as it was.
 
 A turn emits, in order:
 
     turn.started
-    history.cleared                                before a step's llm.requested, when it clears
+    history.cleared, history.compacted             before a step's llm.requested, when it does
     llm.requested, llm.replied                     once per step
     tool.started, tool.finished                    per tool, after an llm.replied with tool_use
     approval.requested, approval.resolved          between them, for a tool that needs approval
@@ -141,7 +143,9 @@ async def run_turn(
     try:
         for step in range(1, max_steps + 1):
             if compactor is not None:
-                await compactor.before_call(history, turn=turn, events=events, base_chars=sent_with)
+                usages += await compactor.before_call(
+                    history, turn=turn, llm=llm, events=events, base_chars=sent_with
+                )
             events.emit(LLMRequested(turn=turn, step=step))
             # A tuple: no LLM implementation can change or keep a live reference to our list.
             reply = await llm.complete(system=system, messages=tuple(history), tools=specs)

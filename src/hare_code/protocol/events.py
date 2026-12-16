@@ -236,6 +236,23 @@ class HistoryClearedEvent(_TurnEvent):
     chars_saved: NonNegativeInt
 
 
+class HistoryCompactedEvent(_CuttableEvent):
+    """Before the next LLM call, the earlier turns were summarized, to make room in the
+    model's context; or the summary failed, and `error` says why. The summary itself is not
+    sent: it is in the session file. Token counts are estimates."""
+
+    type: Literal["history.compacted"] = "history.compacted"
+    summary_chars: NonNegativeInt | None = Field(
+        description="Length of the summary; null when it failed"
+    )
+    error: str | None = None
+    turns_summarized: PositiveInt
+    tokens_before: NonNegativeInt
+    tokens_after: NonNegativeInt | None = Field(default=None, description="null when it failed")
+    usage: TokenUsage | None = Field(default=None, description="What the summary call cost")
+    focus: str | None = Field(default=None, description="What the user asked it to keep")
+
+
 class TurnFinishedEvent(_TurnEvent):
     """The LLM gave its final answer after `steps` calls. usage sums the turn's replies."""
 
@@ -294,6 +311,7 @@ type Event = Annotated[
     | ApprovalResolvedEvent
     | ToolFinishedEvent
     | HistoryClearedEvent
+    | HistoryCompactedEvent
     | TurnFinishedEvent
     | TurnFailedEvent
     | TurnCancelledEvent

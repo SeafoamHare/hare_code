@@ -29,9 +29,17 @@ the session found instruction or memory files: which, not what they said.
 import logging
 from collections.abc import Callable
 from datetime import datetime
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Protocol, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    model_validator,
+)
 
 from hare_code.agent.approval import Decision
 from hare_code.agent.llm import StopReason, Usage
@@ -200,12 +208,43 @@ class HistoryCleared(_Event):
     chars_saved: NonNegativeInt
 
 
+class HistoryCompacted(_Event):
+    """Before an LLM call, the turns before kept_from were summarized to make room in the
+    context (docs/design/compaction.md 5); the history changed first.
+
+    The summary replaced them: resume puts it in again with compact.compacted, at
+    kept_from, the index of the first kept message in the history as it was. With no
+    summary, the summary call failed, `error` says why, and the history is as it was.
+    tokens_before and tokens_after are estimates (compact.estimate). usage is what the
+    summary call cost, also in the turn's total.
+    """
+
+    type: Literal["history.compacted"] = "history.compacted"
+    summary: str | None
+    error: str | None = None
+    kept_from: PositiveInt
+    turns_summarized: PositiveInt
+    tokens_before: NonNegativeInt
+    tokens_after: NonNegativeInt | None = None
+    usage: Usage | None = None
+    focus: str | None = None  # what the user asked the summary to keep
+
+    @model_validator(mode="after")
+    def _summary_or_error(self) -> Self:
+        if (self.summary is None) == (self.error is None):
+            raise ValueError("history.compacted has a summary or an error, not both")
+        if (self.summary is None) != (self.tokens_after is None):
+            raise ValueError("tokens_after comes with a summary, and only with one")
+        return self
+
+
 class TurnFinished(_Event):
     """The LLM gave a final answer (the last llm.replied) after `steps` calls.
 
     usage, here and on turn.failed and turn.cancelled, is the sum of the turn's
-    llm.replied usages (llm.total_usage): None when the LLM does not count tokens. A call
-    cut short by an error or a cancel never replied, so whatever it cost is not in it.
+    llm.replied usages and history.compacted's (llm.total_usage): None when the LLM does
+    not count tokens. A call cut short by an error or a cancel never replied, so whatever
+    it cost is not in it.
     """
 
     type: Literal["turn.finished"] = "turn.finished"
@@ -240,6 +279,7 @@ type AgentEvent = Annotated[
     | ApprovalResolved
     | ToolFinished
     | HistoryCleared
+    | HistoryCompacted
     | TurnFinished
     | TurnFailed
     | TurnCancelled,

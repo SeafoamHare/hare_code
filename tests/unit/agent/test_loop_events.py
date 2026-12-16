@@ -7,7 +7,14 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from hare_code.agent.compact import CLEARED_PREFIX, Budget, Compactor
+from hare_code.agent.compact import (
+    CLEARED_PREFIX,
+    SUMMARY_MARK,
+    SUMMARY_PROMPT,
+    Budget,
+    Compactor,
+    compacted,
+)
 from hare_code.agent.events import (
     AgentEvent,
     EventBus,
@@ -32,6 +39,7 @@ from hare_code.agent.messages import (
     ToolResultBlock,
     ToolUseBlock,
     assistant,
+    user,
 )
 from hare_code.agent.tools import Effect, Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
 
@@ -432,10 +440,14 @@ def big_tools(tmp_path: Path) -> ToolRegistry:
 
 
 async def test_old_results_are_cleared_right_before_the_call(big_tools: ToolRegistry) -> None:
-    llm = ScriptedLLM([*big_reads(8), assistant("done")])
+    # Each call after a result is about 12 + 1100 tokens: over clear_at (960), and under
+    # compact_at (1280) even before anything is cleared.
+    llm = ScriptedLLM(
+        [*big_reads(8), assistant("done")], usage=Usage(input_tokens=10, output_tokens=2)
+    )
     sink = RecordingSink()
     history: list[Message] = []
-    compactor = Compactor(Budget(context_tokens=200, reply_tokens=100))
+    compactor = Compactor(Budget(context_tokens=1700, reply_tokens=100))
     await run_turn(
         history,
         "read",
@@ -477,3 +489,70 @@ async def test_below_the_threshold_the_llm_gets_what_it_got_without(
         compactor=Compactor(Budget(context_tokens=128_000, reply_tokens=4096)),
     )
     assert roomy.calls == plain.calls
+
+
+async def test_a_summary_comes_before_the_call_and_counts_in_the_turn(tmp_path: Path) -> None:
+    no_tools = ToolRegistry([], ToolContext(tmp_path))
+    llm = ScriptedLLM([assistant("one"), assistant("SUMMARY"), assistant("two")], usage=STEP)
+    compactor = Compactor(Budget(context_tokens=200, reply_tokens=100))  # compact_at 80
+    history: list[Message] = []
+    first, second = RecordingSink(), RecordingSink()
+    common = dict(llm=llm, tools=no_tools, system=SYSTEM, compactor=compactor)
+    await run_turn(history, "a" * 300, turn=1, events=first, **common)  # type: ignore[arg-type]
+    await run_turn(history, "b", turn=2, events=second, **common)  # type: ignore[arg-type]
+
+    assert kinds(first) == ["turn.started", "llm.requested", "llm.replied", "turn.finished"]
+    assert kinds(second) == [
+        "turn.started",
+        "history.compacted",
+        "llm.requested",
+        "llm.replied",
+        "turn.finished",
+    ]
+    assert llm.calls[1].system == SUMMARY_PROMPT
+    assert history[0].text.startswith(SUMMARY_MARK)
+    assert list(llm.calls[2].messages) == [
+        compacted([user("a" * 300), assistant("one"), user("b")], "SUMMARY", 2)[0]
+    ]
+    assert second.events[-1] == TurnFinished(turn=2, steps=1, usage=STEP + STEP)
+
+
+async def test_a_cancel_while_summarizing_cancels_the_turn(tmp_path: Path) -> None:
+    asked = asyncio.Event()
+
+    class HangsOnSummary:
+        async def complete(
+            self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+        ) -> LLMReply:
+            if system == SUMMARY_PROMPT:
+                asked.set()
+                await asyncio.Event().wait()
+            return LLMReply(assistant("one"), "end_turn", usage=STEP)
+
+    no_tools = ToolRegistry([], ToolContext(tmp_path))
+    compactor = Compactor(Budget(context_tokens=200, reply_tokens=100))
+    history: list[Message] = []
+    llm = HangsOnSummary()
+    await run_turn(
+        history, "a" * 300, turn=1, llm=llm, tools=no_tools, system=SYSTEM, compactor=compactor
+    )
+    before = list(history)
+    sink = RecordingSink()
+    task = asyncio.create_task(
+        run_turn(
+            history,
+            "b",
+            turn=2,
+            llm=llm,
+            tools=no_tools,
+            system=SYSTEM,
+            events=sink,
+            compactor=compactor,
+        )
+    )
+    await asked.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert kinds(sink) == ["turn.started", "turn.cancelled"]
+    assert history == [*before, user("b")]

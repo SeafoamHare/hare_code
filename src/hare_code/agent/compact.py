@@ -19,13 +19,14 @@ says what it did with an event.
     history = compacted(history, summary, kept_from)    # summary: the LLM's answer to text
 """
 
+import asyncio
 import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from hare_code.agent.events import EventSink, HistoryCleared
-from hare_code.agent.llm import Usage
+from hare_code.agent.events import EventSink, HistoryCleared, HistoryCompacted
+from hare_code.agent.llm import LLM, Usage
 from hare_code.agent.messages import Message, TextBlock, ToolResultBlock, ToolUseBlock, user
 from hare_code.agent.tools import ToolSpec
 
@@ -38,8 +39,13 @@ CLEAR_AT_PERCENT = 60
 COMPACT_AT_PERCENT = 80
 
 KEEP_RESULTS = 6  # the newest tool results are never cleared
+KEEP_RESULTS_ALONE = 2  # ... unless no earlier turn is left to summarize
 CLEAR_MIN_CHARS = 500  # a result this short is not worth clearing
 KEEP_TURNS = 2  # turns kept word for word when summarizing, the running one included
+MAX_FAILURES = 2  # summaries failed in a row before the automatic ones stop
+# What clearing saves comes off the provider's count at this many characters a token: the
+# fewest tokens it can have saved (English runs about 4), so the estimate stays high.
+SAVED_CHARS_PER_TOKEN = 4
 
 RESULT_TRANSCRIPT_CHARS = 2000  # of a tool result not cleared, what the summarizer sees
 CALL_DESCRIPTION_CHARS = 200
@@ -182,15 +188,22 @@ def is_cleared(result: ToolResultBlock) -> bool:
 
 def results_to_clear(history: Sequence[Message], keep: int) -> tuple[str, ...]:
     """The tool_use ids of the results to clear, oldest first: all but the newest `keep`,
-    and only those longer than CLEAR_MIN_CHARS and not cleared already."""
+    and only those longer than CLEAR_MIN_CHARS and not cleared already.
+
+    Results in the last message are never cleared, however few are kept: they answer the
+    latest reply, and the model has not seen them yet.
+    """
     if keep < 0:
         raise ValueError("keep must not be negative")
     results = [result for message in history for result in message.tool_results]
+    unseen = {r.tool_use_id for r in history[-1].tool_results} if history else set()
     older = results[: max(len(results) - keep, 0)]
     return tuple(
         result.tool_use_id
         for result in older
-        if len(result.content) > CLEAR_MIN_CHARS and not is_cleared(result)
+        if len(result.content) > CLEAR_MIN_CHARS
+        and not is_cleared(result)
+        and result.tool_use_id not in unseen
     )
 
 
@@ -340,16 +353,17 @@ def transcript(messages: Sequence[Message], *, max_chars: int, focus: str | None
 
 
 class Compactor:
-    """One session's compaction: its budget, and what the latest LLM call measured.
+    """One session's compaction: its budget, what the latest LLM call measured, and how
+    many summaries in a row have failed.
 
     The loop awaits before_call ahead of every LLM call, and calls replied with every
-    reply that joins the history. Only tier 1 so far: old tool results are cleared once
-    the next call would reach budget.clear_at.
+    reply that joins the history.
     """
 
     def __init__(self, budget: Budget) -> None:
         self.budget = budget
         self._last: LastCall | None = None
+        self._failures = 0
 
     def replied(self, history: Sequence[Message], usage: Usage | None) -> None:
         """The reply is the last message of `history`; usage is what the call cost."""
@@ -360,23 +374,152 @@ class Compactor:
         )
 
     async def before_call(
-        self, history: list[Message], *, turn: int, events: EventSink, base_chars: int = 0
-    ) -> None:
+        self,
+        history: list[Message],
+        *,
+        turn: int,
+        llm: LLM,
+        events: EventSink,
+        base_chars: int = 0,
+    ) -> list[Usage]:
         """Make room in `history`, in place, when the next call needs it; emit what was done.
 
+        Clears old tool results at budget.clear_at; still at budget.compact_at, summarizes
+        the turns before the last KEEP_TURNS with `llm`. With no earlier turn to summarize,
+        clears harder instead. After MAX_FAILURES failed summaries in a row it stops trying.
+
         base_chars: the system prompt and the tool specs (base_chars()), for an estimate
-        made before any call has been measured.
+        made before any call has been measured. Returns what the summary call cost, when
+        one was made and the LLM counted it, for the turn's total.
         """
         size = estimate(history, self._last, base_chars=base_chars)
         if size < self.budget.clear_at:
-            return
-        cleared, ids, saved = clear_old_results(history, KEEP_RESULTS)
+            return []
+        size = self._clear(
+            history, KEEP_RESULTS, turn=turn, events=events, size=size, base_chars=base_chars
+        )
+        if size < self.budget.compact_at:
+            return []
+        kept_from = cut_point(history, KEEP_TURNS) or cut_point(history, 1)
+        if kept_from is None:
+            size = self._clear(
+                history,
+                KEEP_RESULTS_ALONE,
+                turn=turn,
+                events=events,
+                size=size,
+                base_chars=base_chars,
+            )
+            if size >= self.budget.compact_at:
+                log.warning(
+                    "this turn alone nearly fills the context; nothing earlier to summarize",
+                    extra={"turn": turn, "estimate": size, "compact_at": self.budget.compact_at},
+                )
+            return []
+        if self._failures >= MAX_FAILURES:
+            return []
+        return await self._summarize(
+            history, kept_from, turn=turn, llm=llm, events=events, size=size, base_chars=base_chars
+        )
+
+    def _clear(
+        self,
+        history: list[Message],
+        keep: int,
+        *,
+        turn: int,
+        events: EventSink,
+        size: int,
+        base_chars: int,
+    ) -> int:
+        """Clear all but the newest `keep` results; the estimate once that is done."""
+        last = self._last
+        counted = last.length if last is not None and last.length <= len(history) else 0
+        before = sum(message_chars(m) for m in history[:counted])
+        cleared, ids, saved = clear_old_results(history, keep)
         if not ids:
-            return
+            return size
         history[:] = cleared
-        self._last = None  # it counted the results that are gone
+        if last is not None:
+            # The provider counted results that are gone. Take off what they cost, at its
+            # least, so the estimate stays on the high side; what came after the call is
+            # estimated from what is there now anyway.
+            gone = before - sum(message_chars(m) for m in history[:counted])
+            self._last = LastCall(
+                tokens=max(last.tokens - gone // SAVED_CHARS_PER_TOKEN, 0), length=last.length
+            )
         log.info(
             "cleared old tool results",
             extra={"turn": turn, "results": len(ids), "chars_saved": saved, "estimate": size},
         )
         events.emit(HistoryCleared(turn=turn, call_ids=ids, chars_saved=saved))
+        return estimate(history, self._last, base_chars=base_chars)
+
+    async def _summarize(
+        self,
+        history: list[Message],
+        kept_from: int,
+        *,
+        turn: int,
+        llm: LLM,
+        events: EventSink,
+        size: int,
+        base_chars: int,
+        focus: str | None = None,
+    ) -> list[Usage]:
+        text = transcript(history[:kept_from], max_chars=self.budget.transcript_chars, focus=focus)
+        summarized = sum(1 for start in turn_starts(history) if start < kept_from)
+        summary: str | None = None
+        error: str | None = None
+        usage: Usage | None = None
+        try:
+            reply = await llm.complete(system=SUMMARY_PROMPT, messages=(user(text),), tools=())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        else:
+            usage = reply.usage
+            summary = reply.message.text.strip() or None
+            if summary is None:
+                error = "the LLM wrote no summary"
+        if summary is None:
+            self._failures += 1
+            log.warning(
+                "compaction failed",
+                extra={"turn": turn, "error": error, "failures": self._failures},
+            )
+            events.emit(
+                HistoryCompacted(
+                    turn=turn,
+                    summary=None,
+                    error=error,
+                    kept_from=kept_from,
+                    turns_summarized=summarized,
+                    tokens_before=size,
+                    usage=usage,
+                    focus=focus,
+                )
+            )
+        else:
+            history[:] = compacted(history, summary, kept_from)
+            self._failures = 0
+            self._last = None  # what it counted is gone
+            after = estimate(history, None, base_chars=base_chars)
+            log.info(
+                "compacted the history",
+                extra={"turn": turn, "turns": summarized, "before": size, "after": after},
+            )
+            events.emit(
+                HistoryCompacted(
+                    turn=turn,
+                    summary=summary,
+                    kept_from=kept_from,
+                    turns_summarized=summarized,
+                    tokens_before=size,
+                    tokens_after=after,
+                    usage=usage,
+                    focus=focus,
+                )
+            )
+        return [] if usage is None else [usage]

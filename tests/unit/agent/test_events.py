@@ -13,6 +13,7 @@ from hare_code.agent.events import (
     ApprovalResolved,
     EventBus,
     HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -63,6 +64,14 @@ ONE_OF_EACH: list[AgentEvent] = [
     TurnFailed(turn=1, error="MaxStepsExceededError: no final answer after 20 LLM calls"),
     TurnCancelled(turn=1),
     HistoryCleared(turn=2, call_ids=("t1", "t2"), chars_saved=96000),
+    HistoryCompacted(
+        turn=2,
+        summary="## Goal\ncount lines",
+        kept_from=4,
+        turns_summarized=1,
+        tokens_before=99000,
+        tokens_after=9000,
+    ),
     MemoryLoaded(
         sources=(
             MemorySource(
@@ -258,3 +267,14 @@ def test_tool_mode_is_the_config_one() -> None:
     from hare_code.agent import events
 
     assert get_args(events.ToolMode.__value__) == get_args(config.ToolMode)
+
+
+def test_history_compacted_has_a_summary_or_an_error() -> None:
+    ok = dict(turn=1, kept_from=2, turns_summarized=1, tokens_before=900)
+    HistoryCompacted(summary=None, error="503", **ok)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="summary or an error"):
+        HistoryCompacted(summary="s", error="503", tokens_after=9, **ok)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="summary or an error"):
+        HistoryCompacted(summary=None, **ok)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="tokens_after"):
+        HistoryCompacted(summary="s", **ok)  # type: ignore[arg-type]

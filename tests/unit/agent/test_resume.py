@@ -16,9 +16,10 @@ import pytest
 from pydantic import BaseModel
 
 from hare_code.agent.approval import Approval, ApprovalRequest
-from hare_code.agent.compact import Budget, Compactor
+from hare_code.agent.compact import SUMMARY_MARK, Budget, Compactor
 from hare_code.agent.events import (
     HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     Record,
     SessionResumed,
@@ -241,8 +242,19 @@ async def old_results_cleared(s: Session) -> None:
 
 MISSING = call("m", "read_file", path="missing.md")
 BIG_CHARS = 600  # over compact.CLEAR_MIN_CHARS
-# A context so small that every call after a big result is over clear_at.
+# A call after a big result is about 312 tokens: over clear_at (288), under compact_at (384).
+CLEAR_ONLY = Budget(context_tokens=580, reply_tokens=100)
+# So small that any turn of LONG text is summarized: clear_at 60 tokens, compact_at 80.
 TIGHT = Budget(context_tokens=200, reply_tokens=100)
+LONG = 300  # characters of a turn's text
+
+
+async def earlier_turns_summarized(s: Session) -> None:
+    for letter in "abcd":
+        await s.turn(letter * LONG)
+    await s.cancelled_turn("e" * LONG, s.llm.waiting.wait)  # while summarizing
+    await s.turn("f" * LONG)
+
 
 # name -> (what it does, the LLM's steps, max_steps, how each turn ends)
 SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int, list[str]]] = {
@@ -334,6 +346,23 @@ SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int
         20,
         ["finished", "finished"],
     ),
+    "earlier turns summarized": (
+        earlier_turns_summarized,
+        [
+            assistant("one"),
+            assistant("SUMMARY 1"),
+            assistant("two"),
+            assistant("SUMMARY 2"),
+            assistant("three"),
+            RuntimeError("503"),  # the summary fails; the turn goes on
+            assistant("four"),
+            HANG,
+            assistant("SUMMARY 3"),
+            assistant("six"),
+        ],
+        20,
+        ["finished", "finished", "finished", "finished", "cancelled", "finished"],
+    ),
     "a reused tool_use id": (
         a_reused_tool_use_id,
         [
@@ -349,7 +378,10 @@ SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int
 
 async def run_scenario(name: str, tmp_path: Path) -> Session:
     scenario, steps, max_steps, ends = SCENARIOS[name]
-    compactor = Compactor(TIGHT) if name == "old results cleared" else None
+    compactor = {
+        "old results cleared": Compactor(CLEAR_ONLY),
+        "earlier turns summarized": Compactor(TIGHT),
+    }.get(name)
     session = Session(tmp_path, steps, max_steps=max_steps, compactor=compactor)
     await scenario(session)
     await session.runner.aclose()
@@ -404,6 +436,16 @@ async def test_clearing_is_rebuilt_from_the_ids_alone(tmp_path: Path) -> None:
     notes = [r.content for m in history for r in m.tool_results if r.content.startswith("[")]
     assert len(notes) == 3
     assert rebuild_history(session.records) == list(history)
+
+
+async def test_a_summary_is_rebuilt_from_its_text_and_where_it_cut(tmp_path: Path) -> None:
+    session = await run_scenario("earlier turns summarized", tmp_path)
+    compactions = [r.event for r in session.records if isinstance(r.event, HistoryCompacted)]
+    assert [e.summary for e in compactions] == ["SUMMARY 1", "SUMMARY 2", None, "SUMMARY 3"]
+    first = session.runner.history[0]
+    assert first.text.startswith(SUMMARY_MARK)
+    assert "SUMMARY 3" in first.text
+    assert rebuild_history(session.records) == list(session.runner.history)
 
 
 # ---- the rules, one at a time ----

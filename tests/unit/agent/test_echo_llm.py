@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from hare_code.agent.approval import allow_all
+from hare_code.agent.compact import SUMMARY_PROMPT, compacted
 from hare_code.agent.echo_llm import (
     COMMAND_DESCRIPTION,
     MAX_READS,
@@ -67,6 +68,31 @@ async def test_asks_read_file_for_each_named_file() -> None:
         ToolUseBlock(id="toolu_002", name="read_file", input={"path": "b.md"}),
     )
     assert reply.stop_reason == "tool_use"
+
+
+async def test_a_summary_call_gets_a_one_line_summary() -> None:
+    reply = await EchoLLM().complete(
+        system=SUMMARY_PROMPT, messages=[user("User: read README.md")], tools=[]
+    )
+    assert reply.message == assistant(f"{PREFIX}summary of 20 characters")
+
+
+async def test_the_summary_at_the_start_of_a_message_is_not_what_the_user_said() -> None:
+    history = compacted([user("one"), assistant("1"), user("hello")], "S", 2)
+    reply = await EchoLLM().complete(system="", messages=history, tools=SPECS)
+    assert reply.message == assistant(f"{PREFIX}You said: hello")
+
+
+async def test_ids_go_on_from_the_newest_after_a_summary() -> None:
+    kept = [
+        user("Read a.md"),
+        assistant(ToolUseBlock(id="toolu_007", name="read_file", input={"path": "a.md"})),
+        user(ToolResultBlock(tool_use_id="toolu_007", content="     1\ta")),
+        assistant("a.md: 1 lines"),
+        user("Read b.md"),
+    ]
+    reply = await EchoLLM().complete(system="", messages=kept, tools=SPECS)
+    assert [call.id for call in reply.message.tool_uses] == ["toolu_008"]
 
 
 async def test_echoes_when_read_file_is_not_offered() -> None:

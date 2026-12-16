@@ -16,6 +16,7 @@ from hare_code.agent.events import (
     ApprovalResolved,
     EventBus,
     HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -509,3 +510,35 @@ def test_cleared_results_show_as_one_line() -> None:
     assert render(event) == "── cleared 2 old tool results (182000 characters) to save context ──\n"
     one = HistoryCleared(turn=3, call_ids=("t1",), chars_saved=900)
     assert render(one) == "── cleared 1 old tool result (900 characters) to save context ──\n"
+
+
+def test_a_compaction_shows_as_one_line_and_what_it_cost() -> None:
+    event = HistoryCompacted(
+        turn=15,
+        summary="s",
+        kept_from=40,
+        turns_summarized=14,
+        tokens_before=96_400,
+        tokens_after=8_600,
+        usage=Usage(input_tokens=48000, output_tokens=900),
+    )
+    assert render(event) == (
+        "── compacted: 14 earlier turns summarized, ~96k -> ~9k tokens ──\n"
+        "  summary  in 48000  out 900  cache read n/a  cache write n/a\n"
+    )
+    one = event.model_copy(update={"turns_summarized": 1, "tokens_after": 800, "usage": None})
+    assert render(one) == "── compacted: 1 earlier turn summarized, ~96k -> ~800 tokens ──\n"
+
+
+def test_a_failed_compaction_says_why_and_that_the_turn_goes_on() -> None:
+    event = HistoryCompacted(
+        turn=3,
+        summary=None,
+        error="RuntimeError: 503 Service Unavailable\nmore detail",
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=900,
+    )
+    assert render(event) == (
+        "── compaction failed: RuntimeError: 503 Service Unavailable...; going on without it ──\n"
+    )

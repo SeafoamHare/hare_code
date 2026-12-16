@@ -97,7 +97,10 @@ estimate = 上一次回覆的 input_tokens + output_tokens        （供應商�
 - 說出工具和輸入（和 `hare chat` 畫面上 `-> read_file path=...` 一樣的寫法，輸入太長就截短）、原本多長，以及要的話怎麼拿回來。
 - `is_error` 不變；`tool_use` 那一邊完全不動：模型知道自己呼叫過什麼。
 - 不用呼叫 LLM，可以在一輪的任何一次呼叫之前做，包括只有一輪的 session。
-- 清過的不再清。清過之後忘掉上一次呼叫的用量（它算的是清掉之前的 history），下一次估算用字元數，直到下一個回覆再量一次。
+- 清過的不再清。**模型還沒看過的結果不清**：最後一則訊息裡的結果回答的是最新的回覆，模型還沒讀到；`KEEP_RESULTS` 再小也一樣。
+- 清過之後，上一次呼叫的用量扣掉它算過、現在被清掉的部分，以 `SAVED_CHARS_PER_TOKEN = 4` 個字元一個 token 扣：
+  這是清掉的內容最少可能占的 token 數，估算只會偏高不會偏低。不改用字元數重估：英文的內容用 2 個字元一個 token 算，
+  會高估一倍，清完之後明明夠了，還是會去摘要。
 
 發一個 `history.cleared` 事件（[7](#7-事件與恢復)），畫面上一行：
 
@@ -116,12 +119,12 @@ history:  [turn 1 ...][turn 2 ...] ... [turn k ...][turn k+1 ...][這一輪 ...]
            \______________ 摘要 _______________/  \_____ 原文保留 _____/
 ```
 
-- 保留最近 `KEEP_TURNS = 2` 個 turn 的原文（包括正在跑的這一輪）；之前的全部摘要。
+- 保留最近 `KEEP_TURNS = 2` 個 turn 的原文（包括正在跑的這一輪）；之前的全部摘要。只有兩個 turn 時，只保留正在跑的這一輪。
 - 切點一定在某個 turn 的使用者文字之前。上一輪沒有正常結束時（失敗、取消），新的文字會和它的工具結果併在同一則 user 訊息裡
   （`add_user_text`）；切在那裡時，那些 `tool_result` 的 `tool_use` 在被摘要的那一邊，所以**從保留的那則訊息裡拿掉**，
   否則 history 不合法。它們的內容反正已經是摘要的一部分。
-- 只有一輪（這一輪本身就很大）時沒有可以摘要的：只能靠第一層，而且這時第一層更積極（`KEEP_RESULTS` 降到 2）。還是不夠，
-  就照現在一樣讓供應商回錯誤、這一輪失敗；log 說明「這一輪本身就超過 context，請縮小工作」。
+- 只有一輪（這一輪本身就很大）時沒有可以摘要的：只能靠第一層，而且這時第一層更積極（`KEEP_RESULTS_ALONE = 2`）。還是不夠，
+  就照現在一樣讓供應商回錯誤、這一輪失敗；log 一筆 warning：「this turn alone nearly fills the context」。
 
 ### 5.2 摘要的呼叫
 
@@ -248,8 +251,8 @@ class Compactor:
     """一個 session 的壓縮：預算、上一次呼叫的用量、連續失敗的次數。"""
 
     async def before_call(
-        self, history: list[Message], turn: int, llm: LLM, events: EventSink
-    ) -> None: ...  # 就地換掉 history 的內容
+        self, history: list[Message], *, turn: int, llm: LLM, events: EventSink, base_chars: int = 0
+    ) -> list[Usage]: ...  # 就地換掉 history 的內容；回傳摘要呼叫的用量，loop 把它算進這一輪
 
     async def compact(
         self, history: list[Message], llm: LLM, events: EventSink, focus: str | None
