@@ -1,6 +1,6 @@
 # 記憶的分層：global、project、session
 
-狀態：設計中（S6）。
+狀態：實作中（S6，分支 `S6`）：第 2 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
 
 前提：一個 session 的 system prompt 由 `agent_setup.system_prompt` 每次重新組出來，不寫進 session 檔
 （`SessionSettings` 的說明：「made again from these, by the code of the day」）；工具都聲明 `effect`、`idempotent`、`subject`
@@ -223,11 +223,11 @@ deny  = ["memory_write(global/**)"]    # 不讓模型改全域的記憶
 class MemorySource(_Model):
     layer: Literal["global", "project"]
     kind: Literal["instructions", "memory"]
-    path: str            # 實際的路徑；家目錄寫成 ~，session 檔裡不留使用者名稱
-    bytes: NonNegativeInt
-    sha256: str | None   # None：不存在或讀不了
+    path: str  # 實際的路徑；家目錄寫成 ~，session 檔裡不留使用者名稱
+    size: NonNegativeInt  # 整個檔案的位元組數
+    sha256: str | None  # None：不存在或讀不了
     truncated: bool
-    error: str | None    # 讀不了的原因
+    error: str | None  # 讀不了的原因
 
 
 class MemoryLoaded(_Model):
@@ -251,9 +251,11 @@ class Source:
     layer: Literal["global", "project"]
     kind: Literal["instructions", "memory"]
     path: Path
-    text: str | None          # None：不存在或讀不了
-    truncated: bool
-    error: str | None = None
+    text: str | None  # 已截到上限；None：不存在或讀不了
+    size: int = 0  # 整個檔案的，給 memory.loaded
+    sha256: str | None = None
+    truncated: bool = False
+    error: str | None = None  # 讀不了的原因；不存在不算錯
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,14 +263,19 @@ class Memory:
     """一個 session 開始時讀到的指示和記憶索引。"""
 
     sources: tuple[Source, ...]
-    root: Path | None         # 模型的記憶目錄；None：沒有記憶工具
+    root: Path | None  # 模型的記憶目錄；None：沒有記憶工具
     project_key: str
 
-    @classmethod
-    def load(cls, *, instructions: Path | None, memory_dir: Path | None, workspace: Path) -> "Memory": ...
+    @property
+    def project_dir(self) -> Path | None: ...  # root / "projects" / project_key
 
-    def render(self) -> str: ...            # 4.2 和 5.2 的文字；什麼都沒有時是 ""
-    def event(self) -> MemoryLoaded: ...
+    @classmethod
+    def load(
+        cls, *, instructions: Path | None, memory_dir: Path | None, workspace: Path
+    ) -> "Memory": ...
+
+    def render(self) -> str: ...  # 4.2 和 5.2 的文字；什麼都沒有時是 ""
+    def event(self) -> MemoryLoaded: ...  # 第 4 步
 
 
 def project_key(workspace: Path) -> str: ...
@@ -336,6 +343,23 @@ def project_key(workspace: Path) -> str: ...
 4. `MemoryLoaded` 事件、`resume.py` 認得它、`core/wire.py` 和 `protocol/events.py`；三個 client 顯示一行。
 5. `SubjectKind` 加 `memory`；`memory_read`、`memory_write` 和 5.3 的說明；`test_memory_tools.py`。
 6. RUNBOOK 加一節「指示與記憶」，README 更新；`make docs` 重新產生 `WIRE_PROTOCOL.md`。
+
+## 12. 實作時的決定
+
+- **連到 workspace 外面的 project `HARE.md` 不讀。** `HARE.md` 是符號連結、指到 workspace 以外時，記成 `error="it links outside the workspace"`：
+  否則一個 repo 可以用 `HARE.md -> ~/.ssh/id_rsa` 把那個檔案放進 system prompt，送給 LLM 供應商。連到 workspace 裡面的照讀，
+  所以 `ln -s AGENTS.md HARE.md` 就能沿用別的工具的指示檔。
+- **不是一般檔案就不讀**（目錄、FIFO），`error="not a regular file"`：FIFO 會讓讀取卡住，session 就開不起來。
+- **`Source` 帶著整個檔案的 `size` 和 `sha256`。** 讀的時候一次算好，第 4 步的 `memory.loaded` 直接用，不用再讀一次；
+  檔案再大也只留前面上限內的位元組在記憶體裡。第 6 節的欄位也從 `bytes` 改名成 `size`，兩邊同名。
+- **截斷停在完整的一行，也不切斷字元。** 先取上限內的位元組，被切到一半的 UTF-8 字元丟掉；有換行時再退回最後一個換行。
+  索引先看位元組、再看行數，提示寫的是實際碰到的那個上限（`200 lines` 或 `16 KiB`）。
+- **空白的指示檔等於沒有**：不出現標題，`render()` 仍然可以是 `""`。空白的索引寫 `(empty)`，和不存在相同。
+- **讀不了的索引寫 `(could not be read: <原因>)`**，不寫 `(empty)`：模型不該以為那裡是空的，然後建立一個新的蓋掉它。
+- **路徑的 `~`** 用 `Path.home()` 判斷，只用在顯示；`Source.path` 留著原本的路徑。
+- **還沒判斷規則。** project 的 `HARE.md` 可以連到 workspace 裡的 `.env`；內建的 `read_file(**/.env)` 拒絕規則不會擋它，
+  因為 `agent/memory.py` 不知道 `Policy`。第 3 步在 `agent_setup.load_memory` 用 session 的規則檢查 project `HARE.md` 解析後的路徑，
+  被 `read_file` 的拒絕規則擋下的就不讀。
 
 ## 參考
 
