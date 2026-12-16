@@ -298,7 +298,7 @@ def project_key(workspace: Path) -> str: ...
 
 ## 8. 不涵蓋的部分
 
-- **history 的壓縮（compaction）。** history 接近 context 上限時摘要舊的部分。這是 session 層的另一件事，留到下一個階段。
+- **history 的壓縮（compaction）。** history 接近 context 上限時摘要舊的部分。這是 session 層的另一件事，留到下一個階段：見 [compaction](compaction.md)。
 - **子目錄的 `HARE.md`**，以及從 workspace 往上找。等真的有 monorepo 的需要再做。
 - **讀 `AGENTS.md`、`CLAUDE.md`。** 只認 `HARE.md`；要沿用，`HARE.md` 裡寫一行「see AGENTS.md」讓模型自己去讀。
 - **關掉 project 的 `HARE.md` 的開關。** 有需要再加 `HARE_PROJECT_INSTRUCTIONS=off`。

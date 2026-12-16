@@ -1,0 +1,311 @@
+# 對話紀錄的壓縮：context 接近上限時
+
+狀態：設計中（S7）。
+
+前提：history 是只會變長的 `list[Message]`，每次呼叫 LLM 都整份送出（`agent/messages.py`、`agent/loop.py`）；
+`AgentRunner` 擁有它（`agent/runner.py`）。session 檔記下每個事件，恢復時由 `agent/resume.py` 從事件重建 history。
+system prompt（含 `HARE.md` 和記憶索引）不在 history 裡，每次另外送（[memory](memory.md)）。
+每次回覆帶著 `Usage.input_tokens`：這次 LLM 讀了多少 token，快取的也算在內（`agent/llm.py`）。
+
+對應程式碼：新增 `agent/compact.py`（`Budget`、`estimate`、`clear_old_results`、`cut_point`、`compacted`、`Compactor`）；
+修改 `agent/loop.py`（每次呼叫 LLM 前交給 `Compactor`；turn 的編號改由呼叫的人給）、`agent/runner.py`（擁有 `Compactor`、`compact()`）、
+`agent/events.py`（`HistoryCleared`、`HistoryCompacted`）、`agent/resume.py`、`config.py`（`context_tokens`）、`agent_setup.py`、
+`protocol/commands.py`（`session.compact`）、`protocol/events.py`、`core/wire.py`、`core/sessions.py`、`core/trace.py`、
+`cli/render.py`、`tui/controller.py`（`/compact`）。
+
+這份文件實現 [session-resume 8](session-resume.md#8-不涵蓋的部分) 和 [memory 8](memory.md#8-不涵蓋的部分) 留下的「之後做壓縮」。
+
+## 0. 為什麼需要
+
+| 現況 | 問題 |
+|---|---|
+| history 只會變長，每次呼叫 LLM 都整份送出 | 一個長的 session 遲早超過模型的 context window |
+| 超過時供應商回錯誤，這一輪 `turn.failed` | 下一輪的 history 更長，一樣失敗：**這個 session 從此不能用**。恢復也沒用，重建出來的是同一份 history |
+| 大的工具結果（一頁 `read_file`、`bash` 的輸出）留在 history 裡 | 讀過一次的 5 萬字元，之後每一次呼叫都再送一次：貴、慢，也擠掉後面的空間 |
+| 不知道還剩多少 | 使用者看不到快滿了，模型也不知道 |
+
+目標：
+
+1. **session 不會因為 context 滿了而死掉**：接近上限時自動騰出空間，必要時把舊的對話摘要起來。
+2. **先便宜的，再貴的**：先把舊的大型工具結果清掉（不用呼叫 LLM）；不夠，才摘要（多一次 LLM 呼叫）。
+3. **只動 context，不動紀錄**：session 檔照常保有每一筆原文；壓縮本身也是一筆事件，恢復時重建出壓縮後的 history。
+4. **看得到**：清了什麼、摘要了什麼，三個 client 都顯示一行；使用者也可以手動 `/compact`。
+5. 沒接近上限時，行為和現在完全相同。
+
+## 1. 常見做法
+
+| 做法 | 怎麼量 | 先做什麼 | 摘要 | 摘要之後 |
+|---|---|---|---|---|
+| Claude Code | 每次回覆的 token 數；剩約 13k 時觸發（第三方分析） | microcompact：清掉舊的工具結果 | 另一次呼叫，固定大綱；`/compact <重點>` 可指定保留什麼 | 重新載入 `CLAUDE.md`、記憶，重讀最近的檔案；連續失敗三次就停 |
+| Anthropic API | 伺服器端，達到設定的 token 數 | context editing：清掉舊的工具結果、thinking | `compact_20260112`：回覆裡多一個 compaction block，之後的請求帶著它，它之前的內容不再送 | client 只需要把 block 傳回去 |
+| Codex CLI | 預設約 context window 的 90% | — | 本地呼叫模型，或供應商的遠端 API；摘要前加上 `summary_prefix` 標記 | 有人回報在工作途中壓縮造成品質下降（openai/codex#4106） |
+| LangChain `SummarizationMiddleware` | 訊息數、token 數或比例 | — | 保留最近的訊息，其餘摘要 | 移動切點，不把 AI 呼叫和它的工具結果拆開 |
+
+共通點，也是這份設計照著做的：先清工具結果、再摘要；保留最近的原文；切點不拆開呼叫和結果；摘要要標記清楚；完整的紀錄留在別處。
+
+## 2. 原則
+
+- **先清，再摘要。** 清工具結果是確定的、免費的、可以預測的；摘要要多一次 LLM 呼叫，而且會遺失細節。
+- **只動 context，不動紀錄。** 壓縮是一筆事件，不是改寫 session 檔。`hare replay` 照樣看得到完整的對話。
+- **切在 turn 的開頭。** 不把 `tool_use` 和它的 `tool_result` 拆開；正在跑的這一輪永遠保留原文。
+- **模型要知道細節沒了。** 被清掉的工具結果說出是哪個工具、原本多長、要的話再呼叫一次；摘要開頭標明它是摘要。
+- **失敗不比不壓縮更糟。** 摘要失敗時，history 保持原樣，這一輪照常繼續（可能還是撞到上限），不重試。
+- **不自動寫記憶。** 記憶寫入要使用者核准（[memory](memory.md)），壓縮前不自動要模型「先記下來」；摘要本身會保留使用者的糾正。
+
+## 3. 多大算滿
+
+### 3.1 設定
+
+| 設定 | 預設 | 意思 |
+|---|---|---|
+| `HARE_CONTEXT_TOKENS` | `128000` | 模型的 context window。hare 不知道每個 NIM 模型有多大，所以由使用者說；`0`：不壓縮 |
+
+預算從它扣掉回覆要用的空間（`HARE_NIM_MAX_TOKENS`）：
+
+```text
+usable      = context_tokens - nim_max_tokens
+clear_at    = 60% of usable     先清舊的工具結果
+compact_at  = 80% of usable     清了還超過，就摘要
+```
+
+`compact_at` 之上留下的 20% 給摘要呼叫本身，和這一輪接下來的工具結果。
+
+### 3.2 估算下一次呼叫有多大
+
+每次呼叫 LLM 之前估一次：
+
+```text
+estimate = 上一次回覆的 input_tokens + output_tokens        （供應商算的，最準）
+         + 之後加進 history 的字元數 / CHARS_PER_TOKEN       （工具結果、使用者的新訊息）
+```
+
+- 沒有上一次回覆（session 的第一次呼叫、剛恢復、剛壓縮過）或供應商沒回報用量（假 LLM）時，整份 history 都用字元數估。
+- `CHARS_PER_TOKEN = 2`：刻意保守。英文大約 4 個字元一個 token，中文大約 1 到 1.5 個；寧可早一點清，不要撞到上限。
+- 不用 tokenizer：每個模型不同，而且只是為了決定要不要清，估得保守就夠。
+
+## 4. 第一層：清掉舊的工具結果
+
+在呼叫 LLM 之前，`estimate >= clear_at` 時：
+
+- 由新到舊數工具結果，**最近 `KEEP_RESULTS = 6` 個不動**；更舊、而且超過 `CLEAR_MIN_CHARS = 500` 字元的，內容換成一句話：
+
+```text
+[cleared to save context: read_file path=src/app.py returned 48213 characters. Call it again if you need it.]
+```
+
+- 說出工具和輸入（和 `hare chat` 畫面上 `-> read_file path=...` 一樣的寫法，輸入太長就截短）、原本多長，以及要的話怎麼拿回來。
+- `is_error` 不變；`tool_use` 那一邊完全不動：模型知道自己呼叫過什麼。
+- 不用呼叫 LLM，可以在一輪的任何一次呼叫之前做，包括只有一輪的 session。
+- 清過的不再清；`estimate` 扣掉省下的字元數後重新算。
+
+發一個 `history.cleared` 事件（[7](#7-事件與恢復)），畫面上一行：
+
+```text
+── cleared 9 old tool results (182000 characters) to save context ──
+```
+
+## 5. 第二層：摘要
+
+清完之後 `estimate` 仍然 `>= compact_at`，而且 history 裡至少有一個**已經結束的 turn** 可以摘要時，在呼叫 LLM 之前摘要。
+
+### 5.1 切在哪裡
+
+```text
+history:  [turn 1 ...][turn 2 ...] ... [turn k ...][turn k+1 ...][這一輪 ...]
+           \______________ 摘要 _______________/  \_____ 原文保留 _____/
+```
+
+- 保留最近 `KEEP_TURNS = 2` 個 turn 的原文（包括正在跑的這一輪）；之前的全部摘要。
+- 切點一定在某個 turn 的使用者文字之前。上一輪沒有正常結束時（失敗、取消），新的文字會和它的工具結果併在同一則 user 訊息裡
+  （`add_user_text`）；切在那裡時，那些 `tool_result` 的 `tool_use` 在被摘要的那一邊，所以**從保留的那則訊息裡拿掉**，
+  否則 history 不合法。它們的內容反正已經是摘要的一部分。
+- 只有一輪（這一輪本身就很大）時沒有可以摘要的：只能靠第一層，而且這時第一層更積極（`KEEP_RESULTS` 降到 2）。還是不夠，
+  就照現在一樣讓供應商回錯誤、這一輪失敗；log 說明「這一輪本身就超過 context，請縮小工作」。
+
+### 5.2 摘要的呼叫
+
+另一次 LLM 呼叫，用同一個 LLM，不帶工具：
+
+- system：`SUMMARY_PROMPT`（下面）。
+- 一則 user 訊息：被摘要的部分寫成文字稿。工具結果已經被第一層清過的就是那一句話，沒清過的最多留 2000 字元。
+  文字稿超過 `usable` 的一半時，從**最舊的**開始丟，前面標明「更早的部分已省略」：最近的事比較重要。
+- 前一次的摘要（如果有）就在被摘要的部分最前面，所以摘要會**累積**：第二次摘要包含第一次的內容。
+- 手動 `/compact <重點>` 給的重點，加在 user 訊息最後：`Keep in particular: <重點>`。
+
+```text
+Summarize the conversation below for yourself, so you can go on with the work without it.
+Write in the language the user writes in. Use these headings, and leave out one with nothing under it:
+
+## Goal          what the user wants, in their words where possible
+## Decisions     what was decided, and why
+## Corrections   what the user corrected or asked you to do differently
+## Files         files read, written or discussed, and what matters about each
+## State         where the work is now; what was last done
+## Next          what is left to do, in order
+
+Keep names, paths, commands and numbers exact. Do not invent anything that is not below.
+The task list, if there is one, is kept apart: say "see task_list" instead of copying it.
+```
+
+### 5.3 換上摘要
+
+```text
+新的 history = [user: SUMMARY_MARK + 摘要 + 保留的第一則 user 訊息的內容]
+             + 保留的其餘訊息
+```
+
+- 摘要和保留的第一則 user 訊息**併成一則**：history 必須以 user 開頭、角色交替，兩則 user 不能相鄰。
+- `SUMMARY_MARK`：`[Summary of the earlier conversation, written by you when the context grew too long. Details not in it are gone; read files again if you need them.]`
+- 摘要之後，下一次呼叫的 `estimate` 用字元數重算（[3.2](#32-估算下一次呼叫有多大)）。
+- 摘要呼叫的用量計入這一輪的 `usage`（使用者付了這筆錢），也記在 `history.compacted` 裡。
+
+### 5.4 摘要失敗時
+
+- LLM 回錯誤、逾時、回覆是空的：history 不變，log 一筆 `compaction failed`，發 `history.compacted` 的失敗版（`summary=None`、`error=...`），
+  這一輪照常呼叫 LLM。同一個 session 連續失敗 2 次，就不再自動摘要，直到手動 `/compact` 成功。
+- 摘要時取消（Ctrl+C、`turn.cancel`）：和取消一個工具一樣，這一輪 `turn.cancelled`，history 不變。
+
+## 6. 手動壓縮：`/compact`
+
+- `hare tui` 的 `/compact [重點]`，送新的 RPC `session.compact`（`session_id`、`focus`）。
+- 只在沒有 turn 在跑時可以：在跑時回錯誤，和 `turn.start` 相同。
+- 不看門檻：直接做第一層（`KEEP_RESULTS = 6`），再摘要到只剩最近 1 個 turn 的原文。沒有已結束的 turn 時回錯誤 `nothing to compact yet`。
+- 結果和自動壓縮一樣，發同樣的事件；回覆 `{"compacted": true, "tokens_before": ..., "tokens_after": ...}`（估算值）。
+
+## 7. 事件與恢復
+
+| 事件 | 欄位 | 什麼時候 |
+|---|---|---|
+| `history.cleared` | `turn`、`call_ids`（被清掉的 `tool_use` id）、`chars_saved` | 第一層做了事 |
+| `history.compacted` | `turn`（手動時是 `null`）、`summary`（失敗時 `null`）、`error`、`kept_from`、`turns_summarized`、`tokens_before`、`tokens_after`、`usage`、`focus` | 第二層做了或失敗了 |
+
+- `kept_from`：保留的第一則訊息在**壓縮前** history 裡的位置。恢復時，`_Rebuild` 到這筆事件時先 `settle()`（把還沒補的工具結果補上，
+  和執行時一樣），再用同一個 `compacted(history, summary, kept_from)` 換掉 history，所以重建出來的和執行時相同。
+  [session-resume 8](session-resume.md#8-不涵蓋的部分) 原本設想事件帶著整份壓縮後的 history；只帶摘要和位置就夠了，session 檔不會每次壓縮都多一份完整的 history。
+- `history.cleared` 只記 id，不記換上去的文字：恢復時用同一個函式，從 history 裡的 `tool_use` 和 `tool_result` 重新算出來。
+  和 system prompt 一樣，是「當天的程式」做的。
+- 摘要全文記在 session 檔裡（它就是模型之後看到的東西），但**不推給 client**：wire 上的 `history.compacted` 只帶長度和數字，
+  畫面顯示一行；要看摘要，讀 session 檔。
+
+```text
+── compacted: 14 earlier turns summarized, ~96k -> ~9k tokens ──
+── compaction failed: the LLM returned an error; going on without it ──
+```
+
+- `turn` 的編號不再從 history 數：`_turn_number` 數的是 user 訊息裡的文字區塊，摘要會多一塊、被摘要的 turn 又少了。
+  `run_turn` 改成由呼叫它的人給 `turn`（`AgentRunner` 本來就記著 `_turns`；`resume` 從 `turn.started` 事件數）。
+
+## 8. 程式結構
+
+```python
+# agent/compact.py
+CHARS_PER_TOKEN = 2
+KEEP_RESULTS = 6
+CLEAR_MIN_CHARS = 500
+KEEP_TURNS = 2
+
+
+@dataclass(frozen=True, slots=True)
+class Budget:
+    context_tokens: int
+    reply_tokens: int
+
+    @property
+    def clear_at(self) -> int: ...
+    @property
+    def compact_at(self) -> int: ...
+
+
+def estimate(history: Sequence[Message], last: LastCall | None) -> int: ...
+
+
+def clear_old_results(
+    history: Sequence[Message], keep: int
+) -> tuple[list[Message], tuple[str, ...], int]: ...  # 新的 history、清掉的 call id、省下的字元數
+
+
+def cut_point(
+    history: Sequence[Message], keep_turns: int
+) -> int | None: ...  # None：沒有可以摘要的
+
+
+def compacted(history: Sequence[Message], summary: str, kept_from: int) -> list[Message]: ...
+
+
+class Compactor:
+    """一個 session 的壓縮：預算、上一次呼叫的用量、連續失敗的次數。"""
+
+    async def before_call(
+        self, history: list[Message], turn: int, llm: LLM, events: EventSink
+    ) -> None: ...  # 就地換掉 history 的內容
+
+    async def compact(
+        self, history: list[Message], llm: LLM, events: EventSink, focus: str | None
+    ) -> CompactResult: ...  # 手動
+```
+
+- `run_turn(..., turn: int, compactor: Compactor | None = None)`：每次 `llm.complete` 之前 `await compactor.before_call(...)`；
+  回覆後把 `usage` 交給 `compactor`。沒有 `compactor`（測試、`HARE_CONTEXT_TOKENS=0`）時和現在相同。
+- `AgentRunner` 建立並擁有 `Compactor`；`AgentRunner.compact(focus)` 在沒有 turn 在跑時呼叫 `compactor.compact`，
+  和 `start_turn` 一樣用一個 task，可以取消。
+- `agent_setup.compactor(config)`：`context_tokens` 是 0 時回 `None`。
+- `config.py`：`context_tokens: int = Field(default=128000, ge=0)`（`HARE_CONTEXT_TOKENS`）；比 `nim_max_tokens` 小又不是 0 時，啟動失敗。
+
+## 9. 不涵蓋的部分
+
+- **供應商的伺服器端壓縮**（Anthropic 的 `compact_20260112`、OpenAI 的遠端壓縮）。現在只接 NIM 的 OpenAI 相容 API；
+  之後接 Anthropic 時，`Compactor` 可以換成用它的。
+- **撞到上限後才壓縮**：從供應商的錯誤訊息判斷「是 context 太長」再壓縮重試。各家的錯誤格式不同，判斷不可靠；先用估算提早做。
+- **`hare chat` 的 `/compact`**：`hare chat` 現在沒有任何斜線指令，加上去要先決定怎麼送出以 `/` 開頭的一般訊息。只做 `hare tui`。
+- **壓縮後重讀檔案**（Claude Code 會重讀最近的檔案）：模型知道細節沒了（`SUMMARY_MARK`），需要時自己讀。
+- **精確的 token 數**（tokenizer）。
+- **顯示剩多少 context**（例如狀態列上的百分比）：估算已經有了，顯示留到之後。
+
+## 10. 考慮過但沒採用
+
+| 做法 | 沒採用的原因 |
+|---|---|
+| 只摘要，不先清工具結果 | 多數的量來自少數幾個大的工具結果；清掉它們免費、不失真，常常就夠了 |
+| 改寫 session 檔，把舊的部分換成摘要 | 失去原文；`hare replay` 和稽核都需要完整的紀錄。壓縮應該只是 context 的事 |
+| 摘要放在 system prompt | system prompt 在 session 開始時就固定，放在裡面會讓它在 session 中改變，prompt cache 全部失效；也讓「指示」和「摘要」混在一起 |
+| 摘要是一則獨立的 user 訊息，後面接保留的部分 | 保留的部分以 user 訊息開頭，兩則 user 相鄰，`validate_history` 不接受；併成一則就好 |
+| 切在任何一則訊息，不限 turn 的開頭 | 容易拆開 `tool_use` 和 `tool_result`；在一輪中間切，模型會看不到自己這一輪剛做了什麼 |
+| 壓縮前先讓模型把重要的事寫進記憶 | 記憶寫入要使用者核准，自動觸發會在使用者沒預期時跳出核准；摘要的 `Corrections` 已經保留使用者的糾正 |
+| 摘要失敗就重試到成功 | 每次都要錢，而且常常是同一個原因（例如被摘要的部分本身太大）；照常繼續，下一次再試，連續失敗就停 |
+| `history.compacted` 帶整份壓縮後的 history（[session-resume 8](session-resume.md#8-不涵蓋的部分) 的設想） | 摘要加上 `kept_from` 就能重建出同一份；帶整份會讓 session 檔每次壓縮都多一份 history |
+| `CHARS_PER_TOKEN = 4` | 英文大約如此，但這個專案的使用者常用中文，中文一個字元常常就是一個 token；估太少會撞到上限 |
+
+## 11. 測試
+
+- `test_compact.py`：
+  - `Budget`：門檻的計算；`context_tokens` 比 `reply_tokens` 小時的錯誤。
+  - `estimate`：有上一次用量時只估新加的部分；沒有時整份估。
+  - `clear_old_results`：最近 6 個不動；小於 500 字元的不動；清掉的文字說出工具、輸入和原本的長度；`is_error` 不變；清過的不再清；history 仍然合法。
+  - `cut_point`：切在 turn 開頭；保留 2 個 turn；只有一輪時是 `None`；保留的第一則訊息裡有前一輪留下的 `tool_result` 時拿掉。
+  - `compacted`：摘要和保留的第一則 user 訊息併成一則，開頭是 `SUMMARY_MARK`；結果通過 `validate_history`。
+  - 文字稿：超過上限時從最舊的丟；前一次的摘要在最前面；`focus` 在最後。
+- `test_loop.py`：沒到門檻時 LLM 收到的 history 和現在完全相同；到 `clear_at` 時先清；到 `compact_at` 時多一次摘要呼叫，
+  之後的呼叫收到摘要；摘要失敗時照常呼叫、history 不變；連續失敗兩次就不再自動摘要；摘要時取消，這一輪 `turn.cancelled`；
+  turn 編號由呼叫的人給，壓縮之後仍然正確。
+- `test_resume.py`：有 `history.cleared` 和 `history.compacted` 的 session 檔，重建出來的 history 和執行時相同；之後可以照常繼續。
+- `test_sessions.py`：`session.compact` 在 turn 跑的時候被拒絕；沒有可以摘要的時候回錯誤；成功時三個數字合理。
+- `test_render.py`、`test_wire.py`、`test_events.py`：兩個新事件的顯示和轉換；wire 上沒有摘要全文。
+- `test_config.py`：`HARE_CONTEXT_TOKENS` 的預設、`0`、比 `HARE_NIM_MAX_TOKENS` 小的錯誤。
+- e2e：`HARE_CONTEXT_TOKENS` 設得很小、用假 LLM 讀幾個大檔案，看到 `── cleared ...` 和 `── compacted ...`，之後的對話照常；`hare replay` 顯示相同的行。
+
+## 12. 實作步驟
+
+1. 這份文件。
+2. `run_turn` 的 `turn` 由呼叫的人給（先做，獨立的重構，行為不變）。
+3. `agent/compact.py` 的純函式：`Budget`、`estimate`、`clear_old_results`、`cut_point`、`compacted`、文字稿；`test_compact.py`。
+4. 第一層接進 loop：`Compactor.before_call` 只清工具結果；`history.cleared` 事件、恢復、wire、畫面。
+5. 第二層：摘要的呼叫、`history.compacted`、失敗與取消；`HARE_CONTEXT_TOKENS`。
+6. 手動：`AgentRunner.compact`、`session.compact`、`hare tui` 的 `/compact`。
+7. RUNBOOK 加一節「context 快滿時」，README 更新；`make docs`。
+
+## 參考
+
+- [Anthropic: Compaction](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold.md)、[Context editing](https://platform.claude.com/docs/en/build-with-claude/context-editing)
+- [Claude Code 的五層壓縮（第三方分析）](https://finisky.github.io/en/claude-code-context-compaction)
+- [Codex CLI Context Compaction: Architecture](https://codex.danielvaughan.com/2026/03/31/codex-cli-context-compaction-architecture/)、[openai/codex#4106](https://github.com/openai/codex/issues/4106)
+- [LangChain: SummarizationMiddleware](https://reference.langchain.com/python/langchain/agents/middleware/summarization/SummarizationMiddleware)
