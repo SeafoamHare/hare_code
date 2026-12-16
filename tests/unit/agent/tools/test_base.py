@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from hare_code.agent.tools import Tool, ToolContext, ToolError
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolError
 
 
 class NoteInput(BaseModel):
@@ -75,7 +75,7 @@ def test_symlink_pointing_inside_is_allowed(ctx: ToolContext) -> None:
 # ---- Tool
 
 
-def test_spec_comes_from_the_input_model() -> None:
+def test_spec_comes_from_the_params_model() -> None:
     spec = Tool("note", "Write a note", NoteInput, note).spec()
     assert spec.name == "note"
     assert spec.description == "Write a note"
@@ -99,3 +99,30 @@ def test_tool_name_must_fit_the_api(name: str) -> None:
 def test_timeout_must_be_positive() -> None:
     with pytest.raises(ValueError, match="timeout_s"):
         Tool("note", "d", NoteInput, note, timeout_s=0)
+
+
+# ---- what a tool declares (docs/design/tool-safety.md)
+
+
+def test_an_undeclared_tool_is_taken_as_the_most_dangerous_kind() -> None:
+    tool = Tool("note", "d", NoteInput, note)
+    assert tool.effect is Effect.SYSTEM
+    assert tool.effect is max(Effect)
+    assert tool.idempotent is False
+    assert tool.read_only is False
+
+
+def test_effects_go_from_least_to_most_dangerous() -> None:
+    assert list(Effect) == [Effect.READ, Effect.SESSION, Effect.WORKSPACE, Effect.SYSTEM]
+    assert Effect.READ < Effect.SESSION < Effect.WORKSPACE < Effect.SYSTEM
+
+
+@pytest.mark.parametrize("effect", list(Effect))
+def test_read_only_follows_the_effect(effect: Effect) -> None:
+    tool = Tool("note", "d", NoteInput, note, effect=effect)
+    assert tool.read_only is (effect is Effect.READ)
+
+
+def test_params_model_validates_what_the_model_sends() -> None:
+    tool = Tool("note", "d", NoteInput, note)
+    assert tool.params_model.model_validate({"text": "hi"}) == NoteInput(text="hi")

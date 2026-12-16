@@ -64,7 +64,7 @@ from hare_code.cli.approval_prompt import TerminalApprover, TerminalPrompt, no_t
 from hare_code.cli.remote import Ask, RemoteSession
 from hare_code.cli.render import TerminalRenderer
 from hare_code.cli.signals import Ended, EndSignals
-from hare_code.config import Config
+from hare_code.config import Config, ConfigError
 from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
 from hare_code.protocol.commands import SessionCreateCommand, SessionResumeCommand
@@ -381,14 +381,22 @@ def _run_local(
     interactive = sys.stdin.isatty()
     prompt = TerminalPrompt(sys.stderr)
     bash, write = settings.bash, settings.write
+    try:
+        rules = agent_setup.load_rules(config)
+    except ConfigError as exc:
+        print(f"hare: invalid config: {exc}", file=sys.stderr)
+        return 2
     shell = agent_setup.shell(config, bash, settings.session_id)
-    approver = agent_setup.approver(
-        {"bash": bash, "write_file": write}, TerminalApprover(prompt, interactive=interactive)
-    )
     name = settings.task_list
     try:
         tasks = task_store(config, name) if name is not None else None
-        context = ToolContext(Path(settings.workspace), tasks=tasks, shell=shell, approver=approver)
+        context = ToolContext(
+            Path(settings.workspace),
+            tasks=tasks,
+            shell=shell,
+            approver=TerminalApprover(prompt, interactive=interactive),
+            policy=agent_setup.policy(rules, {"bash": bash, "write_file": write}),
+        )
     except ValueError as exc:
         where = "the session's workspace" if resumed else "--workspace"
         print(f"hare: {where}: {exc}", file=sys.stderr)

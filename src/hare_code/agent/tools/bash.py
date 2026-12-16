@@ -22,7 +22,8 @@ import time
 from pydantic import BaseModel, ConfigDict, Field
 
 from hare_code.agent.approval import Shown
-from hare_code.agent.tools.base import CURRENT_CALL_ID, Tool, ToolContext, ToolError
+from hare_code.agent.policy import Subject
+from hare_code.agent.tools.base import CURRENT_CALL_ID, Effect, Tool, ToolContext, ToolError
 from hare_code.agent.tools.shell import HEAD_CHARS, TAIL_CHARS, Finished, GuardError, run
 
 log = logging.getLogger(__name__)
@@ -129,6 +130,10 @@ async def describe(args: BashInput, _: ToolContext) -> Shown:
     return Shown(args.command, args.description, warnings(args.command))
 
 
+def subject(args: BashInput, _: ToolContext) -> Subject:
+    return Subject(args.command, "command")
+
+
 BASH = Tool(
     name="bash",
     description=(
@@ -141,9 +146,10 @@ BASH = Tool(
         "The user may have to approve each command first: if they deny one, do not retry "
         "it in another form; ask them, or do something else."
     ),
-    input_model=BashInput,
+    params_model=BashInput,
     func=bash,
+    effect=Effect.SYSTEM,
     timeout_s=BACKSTOP_TIMEOUT_S,
-    needs_approval=True,
     describe=describe,
+    subject=subject,
 )

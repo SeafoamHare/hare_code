@@ -225,9 +225,11 @@ def describe_usage(usage: TokenUsage, label: str = "tokens") -> str:
 
 def describe_approval(decision: Decision, by: str, reason: str | None, tool: str = "bash") -> str:
     """`approved (c2)`, `approved for this session (terminal)`, `denied (timeout): ...`,
-    `approved (--write allow)`."""
+    `approved (--write allow)`, `approved (rule bash(git status))`."""
     if decision == "deny":
         return f"denied ({by}): {reason}" if reason else f"denied ({by})"
+    if by == "rule":
+        return f"approved (rule {reason})" if reason else "approved (rule)"
     if by == "mode":
         return f"approved ({mode_flag(tool)} allow)"
     if by == "session":

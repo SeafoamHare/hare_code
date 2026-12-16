@@ -23,8 +23,11 @@ import logging
 import os
 import signal
 import sys
+from collections.abc import Sequence
 
 import hare_code
+from hare_code import agent_setup
+from hare_code.agent.policy import DEFAULT_RULES, Rule
 from hare_code.config import (
     LOG_FORMATS,
     LOG_LEVELS,
@@ -99,15 +102,17 @@ async def serve(
     grace: float = SHUTDOWN_GRACE_S,
     *,
     tracer: Tracer | None = None,
+    rules: Sequence[Rule] = DEFAULT_RULES,
 ) -> None:
     """Listen on config.host:config.port until `stop` is set, then shut down gracefully.
 
     tracer, when given, hears every connection's lines and every session; the caller
-    closes it once this returns.
+    closes it once this returns. rules: what every session's Policy goes by
+    (agent_setup.load_rules, read once at start).
 
     Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
     """
-    sessions = SessionRegistry(config, tracer=tracer)
+    sessions = SessionRegistry(config, tracer=tracer, rules=rules)
     tap = TraceTap(tracer) if tracer is not None else NULL_TAP
     server = SocketServer(build_dispatcher(sessions), config.host, config.port, tap=tap)
     try:
@@ -153,10 +158,10 @@ def install_signal_handlers(stop: asyncio.Event) -> None:
             return
 
 
-async def _main(config: Config, tracer: Tracer | None) -> None:
+async def _main(config: Config, tracer: Tracer | None, rules: Sequence[Rule]) -> None:
     stop = asyncio.Event()
     install_signal_handlers(stop)
-    await serve(config, stop, tracer=tracer)
+    await serve(config, stop, tracer=tracer, rules=rules)
 
 
 def _parser(base: Config) -> argparse.ArgumentParser:
@@ -195,6 +200,7 @@ def run(argv: list[str] | None = None) -> int:
             log_dir=args.log_dir,
             trace_dir=args.trace_dir,
         )
+        rules = agent_setup.load_rules(config)
     except ConfigError as exc:
         print(f"hare-core: invalid config: {exc}", file=sys.stderr)
         return 2
@@ -228,7 +234,7 @@ def run(argv: list[str] | None = None) -> int:
 
     tracer = Tracer(trace_writer) if trace_writer is not None else None
     try:
-        asyncio.run(_main(config, tracer))
+        asyncio.run(_main(config, tracer, rules))
     except AlreadyRunning as exc:
         log.error("cannot start: %s", exc)
         return 1

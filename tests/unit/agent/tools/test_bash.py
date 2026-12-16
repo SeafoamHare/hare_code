@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from hare_code.agent.approval import Shown
+from hare_code.agent.policy import Subject
 from hare_code.agent.tools import ToolContext
 from hare_code.agent.tools.bash import (
     BACKSTOP_TIMEOUT_S,
@@ -154,3 +155,11 @@ def test_output_replaces_a_cut_off_character_at_the_end() -> None:
 def test_guard_list() -> None:
     lines = [b"+100\n", b"+200\n", b"-100\n", b"+300", b"garbage\n", b"+0\n", b"+1\n", b"-999\n"]
     assert read_groups(lines) == {200, 300}
+
+
+def test_the_subject_is_the_whole_command_as_it_runs(tmp_path: Path) -> None:
+    assert BASH.subject is not None
+    args = BASH.params_model.model_validate(
+        {"command": "git status && make", "description": "check"}
+    )
+    assert BASH.subject(args, ToolContext(tmp_path)) == Subject("git status && make", "command")

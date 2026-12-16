@@ -29,7 +29,7 @@ from hare_code.agent.events import (
     TurnStarted,
 )
 from hare_code.agent.llm import LLMReply, ScriptedLLM, Usage
-from hare_code.agent.loop import CUT_OFF, INTERRUPTED, NOT_STARTED
+from hare_code.agent.loop import CUT_OFF, INTERRUPTED, INTERRUPTED_IDEMPOTENT, NOT_STARTED
 from hare_code.agent.messages import (
     Message,
     ToolResultBlock,
@@ -50,7 +50,7 @@ from hare_code.agent.resume import (
     restore,
 )
 from hare_code.agent.runner import AgentRunner
-from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
 
 AT = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
 SETTINGS: dict[str, Any] = dict(
@@ -122,9 +122,9 @@ class Session:
         tools = ToolRegistry(
             [
                 *default_tools(),
-                Tool("quick", "quick", NoInput, self._quick),
-                Tool("hang", "hang", NoInput, self._hang),
-                Tool("guarded", "guarded", NoInput, self._quick, needs_approval=True),
+                Tool("quick", "quick", NoInput, self._quick, effect=Effect.READ),
+                Tool("hang", "hang", NoInput, self._hang, effect=Effect.READ),
+                Tool("guarded", "guarded", NoInput, self._quick),  # undeclared: asked
             ],
             ToolContext(tmp_path, approver=self._approve),
         )
@@ -541,14 +541,14 @@ async def test_a_turn_a_crash_left_open_is_ended_before_the_resume(tmp_path: Pat
         ToolFinished(
             turn=1,
             name="read_file",
-            result=result("t1", INTERRUPTED, is_error=True),
+            result=result("t1", INTERRUPTED_IDEMPOTENT, is_error=True),
             duration_ms=0,
         ),
         TurnFailed(turn=1, error=PROCESS_ENDED, usage=USAGE),
         SessionResumed(**SETTINGS),
     ]
     assert llm.calls[0].messages[-1] == user(
-        result("t1", INTERRUPTED, is_error=True),
+        result("t1", INTERRUPTED_IDEMPOTENT, is_error=True),
         result("t2", NOT_STARTED, is_error=True),
         "go on",
     )
@@ -604,3 +604,33 @@ def test_a_missing_or_damaged_file_cannot_be_resumed(tmp_path: Path) -> None:
         open_to_resume(damaged, tail_size=10)
     # The lock was given back: the file can be opened again.
     JsonlRecorder(damaged).close()
+
+
+@pytest.mark.parametrize(
+    ("name", "running"),
+    [
+        ("read_file", INTERRUPTED_IDEMPOTENT),
+        ("task_update", INTERRUPTED_IDEMPOTENT),
+        ("bash", INTERRUPTED),
+        ("write_file", INTERRUPTED),
+        ("not_a_built_in_tool", INTERRUPTED),
+    ],
+)
+def test_a_call_a_crash_cut_off_says_whether_it_is_safe_to_run_again(
+    name: str, running: str
+) -> None:
+    # docs/design/tool-safety.md 7.3: from the built-in tools' own declarations.
+    reply = assistant(call("t1", name))
+    restored = restore(
+        records(
+            TurnStarted(turn=1, text="go"),
+            LLMReplied(turn=1, step=1, message=reply, stop_reason="tool_use"),
+            ToolStarted(turn=1, call=call("t1", name)),
+        ),
+        tail_size=1000,
+    )
+    assert restored.history[-1] == user(result("t1", running, is_error=True))
+    assert restored.open_turn is not None
+    finished = closing_events(restored.open_turn)[0]
+    assert isinstance(finished, ToolFinished)
+    assert finished.result == result("t1", running, is_error=True)

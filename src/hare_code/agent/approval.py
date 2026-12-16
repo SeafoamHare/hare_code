@@ -17,8 +17,9 @@ Decisions:
 - deny           do not run it; `reason` goes to the model (without one: "the user denied it")
 
 `by` says who decided: "terminal", a connection ("c3"), "timeout", "mode" (the session
-allows everything), "session" (allowed earlier with allow_session), "error". It is
-recorded in approval.resolved, so a session file shows how every command was approved.
+allows the tool), "session" (allowed earlier with allow_session), "rule" (an allow rule,
+agent/policy.py), "error". It is recorded in approval.resolved, so a session file shows
+how every command was approved.
 """
 
 from collections.abc import Awaitable, Callable
@@ -66,7 +67,7 @@ class ApprovalRequest:
 class Approval:
     decision: Decision
     by: str
-    reason: str | None = None  # for deny: what the model is told
+    reason: str | None = None  # for deny: what the model is told; for by="rule": the rule
 
 
 type Approver = Callable[[ApprovalRequest], Awaitable[Approval]]

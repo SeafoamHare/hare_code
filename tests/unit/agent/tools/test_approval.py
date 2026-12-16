@@ -19,8 +19,10 @@ from hare_code.agent.events import (
 from hare_code.agent.llm import ScriptedLLM
 from hare_code.agent.loop import RepeatedToolFailureError, run_turn
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock, assistant
-from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
+from hare_code.agent.policy import Policy, Rule, Ruling, Subject
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolError, ToolRegistry
 from hare_code.agent.tools.base import CURRENT_SHOWN
+from hare_code.agent.tools.registry import DENIED_BY_RULE_HINT
 
 
 class RunInput(BaseModel):
@@ -52,18 +54,22 @@ async def remember_shown(args: RunInput, _: ToolContext) -> str:
     return "done"
 
 
-RISKY = Tool("risky", "Does something", RunInput, do, needs_approval=True, describe=describe_risky)
+RISKY = Tool("risky", "Does something", RunInput, do, effect=Effect.SYSTEM, describe=describe_risky)
 WATCHED = Tool(
     "watched",
     "Sees what was approved",
     RunInput,
     remember_shown,
-    needs_approval=True,
+    effect=Effect.WORKSPACE,
     describe=describe_risky,
 )
-LOOKS = Tool("looks", "Needs no approval, sees nothing", RunInput, remember_shown)
-PLAIN = Tool("plain", "Does something unapproved", RunInput, do, needs_approval=True)
-SAFE = Tool("safe", "Needs no approval", RunInput, do)
+LOOKS = Tool(
+    "looks", "Needs no approval, sees nothing", RunInput, remember_shown, effect=Effect.READ
+)
+# Declares no effect: taken as Effect.SYSTEM, so it is asked about (tool-safety.md 5).
+PLAIN = Tool("plain", "Does something undeclared", RunInput, do)
+SAFE = Tool("safe", "Needs no approval", RunInput, do, effect=Effect.READ)
+OWN = Tool("own", "Changes only the session", RunInput, do, effect=Effect.SESSION)
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +92,7 @@ class Answers:
 
 def registry(tmp_path: Path, approver: Approver | None) -> ToolRegistry:
     return ToolRegistry(
-        [RISKY, PLAIN, SAFE, WATCHED, LOOKS], ToolContext(tmp_path, approver=approver)
+        [RISKY, PLAIN, SAFE, OWN, WATCHED, LOOKS], ToolContext(tmp_path, approver=approver)
     )
 
 
@@ -129,11 +135,30 @@ async def test_deny_without_words(tmp_path: Path) -> None:
     assert result.content == "risky was not run: the user denied it"
 
 
-async def test_no_tool_without_approval_runs_unasked(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["safe", "own"])
+async def test_read_and_session_effects_run_unasked(tmp_path: Path, name: str) -> None:
     answers = Answers(Approval("allow", by="terminal"))
-    result = await registry(tmp_path, answers).run(call("ls", name="safe"))
+    sink = RecordingSink()
+    result = await registry(tmp_path, answers).run(call("ls", name=name), events=sink)
     assert result.content == "did ls"
     assert answers.asked == []
+    assert sink.events == []
+
+
+@pytest.mark.parametrize("name", ["watched", "risky", "plain"])
+async def test_workspace_system_and_undeclared_effects_are_asked(tmp_path: Path, name: str) -> None:
+    answers = Answers(Approval("deny", by="terminal"))
+    result = await registry(tmp_path, answers).run(call("ls", name=name))
+    assert result.content == f"{name} was not run: the user denied it"
+    assert [request.tool for request in answers.asked] == [name]
+    assert ran == []
+
+
+async def test_an_undeclared_tool_is_refused_when_nobody_can_approve(tmp_path: Path) -> None:
+    result = await registry(tmp_path, None).run(call("ls", name="plain"))
+    assert result.is_error
+    assert result.content == "plain needs approval, and no one can approve it in this session"
+    assert ran == []
 
 
 async def test_no_approver_no_run(tmp_path: Path) -> None:
@@ -278,3 +303,102 @@ async def test_the_tool_sees_what_was_approved(tmp_path: Path) -> None:
     await tools.run(call("ls", name="looks", id="t2"))
     assert seen == [Shown("ls", "do it", ("careful",), diff="-old\n+new", base="sha"), None]
     assert CURRENT_SHOWN.get() is None  # reset once the call is done
+
+
+# ---- the context's Policy decides (docs/design/tool-policy.md 2.1)
+
+described: list[str] = []
+
+
+async def describe_counted(args: RunInput, ctx: ToolContext) -> Shown:
+    described.append(args.command)
+    return await describe_risky(args, ctx)
+
+
+def as_command(args: RunInput, _: ToolContext) -> Subject:
+    if args.command == "nowhere":
+        raise ToolError("path is outside the workspace: nowhere")
+    return Subject(args.command, "command")
+
+
+GUARDED = Tool(
+    "guarded",
+    "Has a subject",
+    RunInput,
+    do,
+    effect=Effect.SYSTEM,
+    describe=describe_counted,
+    subject=as_command,
+)
+PEEKS = Tool("peeks", "Reads, with a subject", RunInput, do, effect=Effect.READ, subject=as_command)
+
+
+def ruled(tmp_path: Path, approver: Approver | None, policy: Policy) -> ToolRegistry:
+    context = ToolContext(tmp_path, approver=approver, policy=policy)
+    return ToolRegistry([GUARDED, PEEKS, RISKY], context)
+
+
+@pytest.fixture(autouse=True)
+def clear_described() -> None:
+    described.clear()
+
+
+@pytest.mark.parametrize("name", ["guarded", "peeks"])
+async def test_a_deny_rule_refuses_before_describing_or_asking(tmp_path: Path, name: str) -> None:
+    answers = Answers(Approval("allow", by="terminal"))
+    sink = RecordingSink()
+    policy = Policy((Rule("deny", name, "rm *"),))
+    result = await ruled(tmp_path, answers, policy).run(
+        call("rm -rf build", name=name), events=sink
+    )
+    assert result == ToolResultBlock(
+        tool_use_id="t1",
+        content=f"{name} was not run: denied by rule {name}(rm *). {DENIED_BY_RULE_HINT}",
+        is_error=True,
+    )
+    assert (ran, described, answers.asked, sink.events) == ([], [], [], [])
+
+
+async def test_a_deny_rule_refuses_even_with_no_one_to_ask(tmp_path: Path) -> None:
+    result = await ruled(tmp_path, None, Policy((Rule("deny", "guarded"),))).run(
+        call("ls", name="guarded")
+    )
+    assert result.content.startswith("guarded was not run: denied by rule guarded.")
+
+
+async def test_an_allow_rule_runs_unasked_and_says_which(tmp_path: Path) -> None:
+    answers = Answers()
+    sink = RecordingSink()
+    policy = Policy((Rule("allow", "guarded", "ls*"),))
+    result = await ruled(tmp_path, answers, policy).run(call("ls -la", name="guarded"), events=sink)
+    assert result.content == "did ls -la"
+    assert answers.asked == []
+    assert [type(e) for e in sink.events] == [ApprovalRequested, ApprovalResolved]
+    assert sink.events[1] == ApprovalResolved(
+        turn=1, call_id="t1", decision="allow", by="rule", reason="guarded(ls*)"
+    )
+
+
+async def test_the_mode_allows_without_an_approver(tmp_path: Path) -> None:
+    sink = RecordingSink()
+    policy = Policy(allowed_tools=frozenset({"guarded"}))
+    result = await ruled(tmp_path, None, policy).run(call("make", name="guarded"), events=sink)
+    assert result.content == "did make"
+    assert sink.events[1] == ApprovalResolved(turn=1, call_id="t1", decision="allow", by="mode")
+
+
+async def test_a_subject_that_cannot_be_is_an_error_and_nobody_is_asked(tmp_path: Path) -> None:
+    answers = Answers()
+    result = await ruled(tmp_path, answers, Policy()).run(call("nowhere", name="guarded"))
+    assert result.content == "path is outside the workspace: nowhere"
+    assert (ran, described, answers.asked) == ([], [], [])
+
+
+async def test_allow_session_remembers_the_subject(tmp_path: Path) -> None:
+    answers = Answers(Approval("allow_session", by="terminal"))
+    policy = Policy()
+    tools = ruled(tmp_path, answers, policy)
+    await tools.run(call("make", name="guarded"))
+    assert policy.decide(GUARDED, Subject("make", "command"), "make") == Ruling("allow", "session")
+    assert (await tools.run(call("make", name="guarded", id="t2"))).content == "did make"
+    assert len(answers.asked) == 1

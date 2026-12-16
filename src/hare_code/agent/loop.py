@@ -60,12 +60,21 @@ from hare_code.agent.messages import (
     ToolUseBlock,
     user,
 )
-from hare_code.agent.tools import ToolRegistry
+from hare_code.agent.tools import ToolRegistry, rerun_note
 
 DEFAULT_MAX_STEPS = 20
-# Kept apart: a tool stopped midway may have changed something (a half-written file).
-INTERRUPTED = "cancelled while running; it may have partly completed"
+# Kept apart: a tool stopped midway may have changed something (a half-written file),
+# unless it is idempotent (docs/design/tool-safety.md 7).
+INTERRUPTED = f"cancelled while running. {rerun_note(False)}"
+INTERRUPTED_IDEMPOTENT = f"cancelled while running. {rerun_note(True)}"
 NOT_STARTED = "cancelled before this tool ran"
+
+
+def interrupted(idempotent: bool) -> str:
+    """The result of a call cancelled while it ran."""
+    return INTERRUPTED_IDEMPOTENT if idempotent else INTERRUPTED
+
+
 CUT_OFF = (
     "not run: your reply hit the output token limit (max_tokens) before this call was "
     "complete, so its input may be cut off. Retry with a smaller input, or split the work "
@@ -221,14 +230,16 @@ async def _answer(
         unanswered = calls[len(results) :]
         results += [
             ToolResultBlock(
-                tool_use_id=call.id, content=INTERRUPTED if i == 0 else NOT_STARTED, is_error=True
+                tool_use_id=call.id,
+                content=interrupted(tools.idempotent(call.name)) if i == 0 else NOT_STARTED,
+                is_error=True,
             )
             for i, call in enumerate(unanswered)
         ]
         history.append(user(*results))
         if unanswered:
-            interrupted = results[len(calls) - len(unanswered)]
-            events.emit(_finished(turn, unanswered[0], interrupted, started))
+            running = results[len(calls) - len(unanswered)]
+            events.emit(_finished(turn, unanswered[0], running, started))
     return stop
 
 

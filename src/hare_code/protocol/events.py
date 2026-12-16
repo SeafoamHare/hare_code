@@ -162,14 +162,18 @@ class ApprovalResolvedEvent(_TurnEvent):
     """How the approval.requested with this call_id was answered.
 
     by: a connection ("c3"), "terminal", "timeout" (nobody answered in time), "mode" (the
-    session runs bash without asking), "session" (allowed earlier for the session), "error".
+    session runs bash without asking), "session" (allowed earlier for the session), "rule"
+    (an allow rule of the user's; reason names it), "error".
     """
 
     type: Literal["approval.resolved"] = "approval.resolved"
     call_id: str = Field(min_length=1)
     decision: Decision
     by: str
-    reason: str | None = Field(default=None, description="For deny: what the model was told")
+    reason: str | None = Field(
+        default=None,
+        description="For deny: what the model was told. For an allow by rule: the rule",
+    )
 
 
 class ToolFinishedEvent(_TurnEvent):

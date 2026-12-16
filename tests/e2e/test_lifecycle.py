@@ -85,3 +85,13 @@ def test_bad_log_level_fails_before_starting(start_agent: StartAgent) -> None:
 
     assert agent.returncode == 2
     assert "HARE_LOG_LEVEL" in stderr
+
+
+def test_a_wrong_rules_file_fails_before_starting(start_agent: StartAgent, tmp_path: Path) -> None:
+    rules = tmp_path / "rules.toml"
+    rules.write_text('deny = ["bash()"]\n')
+    agent = start_agent(env={"HARE_RULES": str(rules)})
+    _, stderr = agent.communicate(timeout=10)
+
+    assert agent.returncode == 2
+    assert f"hare-core: invalid config: HARE_RULES={rules}: deny[0]:" in stderr

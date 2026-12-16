@@ -3,8 +3,10 @@
     tools = ToolRegistry(default_tools(), ToolContext(workspace=Path.cwd()))
     result = await tools.run(tool_use_block)
 
-Adding a tool: write its input model and function in a module here (see read_file.py),
-wrap them in a Tool, and add it to default_tools.
+Adding a tool: write its params model and function in a module here (see read_file.py),
+wrap them in a Tool that declares its effect and whether it is idempotent (a tool that
+does not is taken as the most dangerous kind, docs/design/tool-safety.md), add it to
+default_tools, and to the table in tests/unit/agent/tools/test_declarations.py.
 
 The task tools (tasks.py) are kept apart: a session offers them only when it has a task
 list, that is when its ToolContext has `tasks`. bash (bash.py) likewise needs `shell`, and
@@ -13,11 +15,11 @@ write_file (write_file.py) a session whose --write is not off. Both ask for appr
 
 from typing import Any
 
-from hare_code.agent.tools.base import Tool, ToolContext, ToolError, ToolSpec
+from hare_code.agent.tools.base import ASK_FROM, Effect, Tool, ToolContext, ToolError, ToolSpec
 from hare_code.agent.tools.bash import BASH
 from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.read_file import READ_FILE
-from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry
+from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry, rerun_note
 from hare_code.agent.tools.tasks import TASK_CREATE, TASK_GET, TASK_LIST, TASK_UPDATE
 from hare_code.agent.tools.write_file import WRITE_FILE
 
@@ -42,19 +44,38 @@ def write_tools() -> tuple[Tool[Any], ...]:
     return (WRITE_FILE,)
 
 
+def built_in_tools() -> tuple[Tool[Any], ...]:
+    """Every tool a session can be given: all a session file can hold calls to."""
+    return (*default_tools(), *task_tools(), *write_tools(), *bash_tools())
+
+
+def is_idempotent(name: str) -> bool:
+    """Whether the built-in tool `name` is idempotent; False for a name it does not know.
+
+    For where no ToolRegistry is at hand: resuming a session settles the calls a crash
+    cut off by it (docs/design/tool-safety.md 7.3).
+    """
+    return any(tool.name == name and tool.idempotent for tool in built_in_tools())
+
+
 __all__ = [
+    "ASK_FROM",
     "BASH",
     "LIST_DIR",
     "MAX_RESULT_CHARS",
     "READ_FILE",
     "WRITE_FILE",
+    "Effect",
     "Tool",
     "ToolContext",
     "ToolError",
     "ToolRegistry",
     "ToolSpec",
     "bash_tools",
+    "built_in_tools",
     "default_tools",
+    "is_idempotent",
+    "rerun_note",
     "task_tools",
     "write_tools",
 ]

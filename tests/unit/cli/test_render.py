@@ -362,6 +362,16 @@ def test_allowed_by_mode_names_the_flag_of_its_tool() -> None:
     assert render(asked, resolved).endswith("  approved (--write allow)\n")
 
 
+def test_allowed_by_rule_names_the_rule() -> None:
+    asked = ApprovalRequested(
+        turn=1, call_id="b1", tool="bash", command="git status", description="d"
+    )
+    resolved = ApprovalResolved(
+        turn=1, call_id="b1", decision="allow", by="rule", reason="bash(git status)"
+    )
+    assert render(asked, resolved).endswith("  approved (rule bash(git status))\n")
+
+
 def test_a_remembered_request_prints_nothing_but_names_the_tool_later() -> None:
     """A TUI returning to a session takes in again what it showed before (tui-scrollback.md 4)."""
     asked = ApprovalRequested(

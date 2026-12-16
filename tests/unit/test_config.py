@@ -117,6 +117,12 @@ def test_session_dir_default_empty_and_home() -> None:
     assert load_config({"HARE_SESSION_DIR": "~/s"}).session_dir == Path.home() / "s"
 
 
+def test_rules_default_empty_and_home() -> None:
+    assert Config().rules == Path.home() / ".hare" / "rules.toml"
+    assert load_config({"HARE_RULES": ""}).rules is None
+    assert load_config({"HARE_RULES": "~/r.toml"}).rules == Path.home() / "r.toml"
+
+
 def test_task_dir_default_empty_and_home() -> None:
     assert Config().task_dir == Path.home() / ".hare" / "tasks"
     assert load_config({"HARE_TASK_DIR": ""}).task_dir is None

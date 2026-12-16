@@ -2207,7 +2207,8 @@ a command that may leave processes running, or a write that replaces a file.
 How the approval.requested with this call_id was answered.
 
 by: a connection ("c3"), "terminal", "timeout" (nobody answered in time), "mode" (the
-session runs bash without asking), "session" (allowed earlier for the session), "error".
+session runs bash without asking), "session" (allowed earlier for the session), "rule"
+(an allow rule of the user's; reason names it), "error".
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
@@ -2233,7 +2234,7 @@ session runs bash without asking), "session" (allowed earlier for the session), 
     }
   },
   "additionalProperties": false,
-  "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"error\".",
+  "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"rule\"\n(an allow rule of the user's; reason names it), \"error\".",
   "properties": {
     "turn": {
       "description": "1 for the first turn of a session",
@@ -2269,7 +2270,7 @@ session runs bash without asking), "session" (allowed earlier for the session), 
         }
       ],
       "default": null,
-      "description": "For deny: what the model was told",
+      "description": "For deny: what the model was told. For an allow by rule: the rule",
       "title": "Reason"
     }
   },
@@ -3223,7 +3224,7 @@ session.close, or hare-core shutting down, ended the session.
     },
     "ApprovalResolvedEvent": {
       "additionalProperties": false,
-      "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"error\".",
+      "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"rule\"\n(an allow rule of the user's; reason names it), \"error\".",
       "properties": {
         "turn": {
           "description": "1 for the first turn of a session",
@@ -3259,7 +3260,7 @@ session.close, or hare-core shutting down, ended the session.
             }
           ],
           "default": null,
-          "description": "For deny: what the model was told",
+          "description": "For deny: what the model was told. For an allow by rule: the rule",
           "title": "Reason"
         }
       },

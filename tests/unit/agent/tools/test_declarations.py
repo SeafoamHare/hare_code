@@ -1,0 +1,54 @@
+"""What every built-in tool declares: docs/design/tool-safety.md 3.
+
+A new tool has to be added here, so whoever adds it decides what it can change and
+whether running it twice is safe, instead of inheriting the most dangerous defaults.
+"""
+
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from hare_code.agent.tools import Effect, Tool, built_in_tools, is_idempotent
+
+# name: (effect, idempotent)
+DECLARED: dict[str, tuple[Effect, bool]] = {
+    "read_file": (Effect.READ, True),
+    "list_dir": (Effect.READ, True),
+    "task_get": (Effect.READ, True),
+    "task_list": (Effect.READ, True),
+    "task_create": (Effect.SESSION, False),
+    "task_update": (Effect.SESSION, True),
+    "write_file": (Effect.WORKSPACE, False),
+    "bash": (Effect.SYSTEM, False),
+}
+
+BUILT_IN: tuple[Tool[Any], ...] = built_in_tools()
+
+
+def test_every_built_in_tool_is_in_the_table() -> None:
+    assert sorted(tool.name for tool in BUILT_IN) == sorted(DECLARED)
+
+
+@pytest.mark.parametrize("tool", BUILT_IN, ids=lambda tool: tool.name)
+def test_tool_declares_what_the_table_says(tool: Tool[Any]) -> None:
+    assert (tool.effect, tool.idempotent) == DECLARED[tool.name]
+
+
+@pytest.mark.parametrize("tool", BUILT_IN, ids=lambda tool: tool.name)
+def test_tool_has_a_params_model(tool: Tool[Any]) -> None:
+    assert issubclass(tool.params_model, BaseModel)
+    assert tool.params_model.model_config.get("extra") == "forbid"
+
+
+def test_only_write_file_and_bash_ask_first() -> None:
+    assert sorted(tool.name for tool in BUILT_IN if tool.needs_approval) == ["bash", "write_file"]
+
+
+@pytest.mark.parametrize("name", sorted(DECLARED))
+def test_is_idempotent_reads_the_tools_own_declaration(name: str) -> None:
+    assert is_idempotent(name) is DECLARED[name][1]
+
+
+def test_a_name_that_is_no_built_in_tool_is_not_idempotent() -> None:
+    assert not is_idempotent("plugin_x")

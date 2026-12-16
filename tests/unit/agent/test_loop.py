@@ -12,6 +12,7 @@ from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.loop import (
     CUT_OFF,
     INTERRUPTED,
+    INTERRUPTED_IDEMPOTENT,
     NOT_STARTED,
     MaxStepsExceededError,
     run_turn,
@@ -25,7 +26,7 @@ from hare_code.agent.messages import (
     user,
     validate_history,
 )
-from hare_code.agent.tools import Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
+from hare_code.agent.tools import Effect, Tool, ToolContext, ToolRegistry, ToolSpec, default_tools
 
 SYSTEM = "You are hare."
 README = "     1\ta\n     2\tb\n     3\tc"
@@ -135,7 +136,12 @@ async def test_step_limit_leaves_a_valid_history(tools: ToolRegistry) -> None:
     assert history[-1] == assistant("ok")
 
 
-async def test_cancel_mid_tool_answers_every_tool_use(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("idempotent", "running"), [(False, INTERRUPTED), (True, INTERRUPTED_IDEMPOTENT)]
+)
+async def test_cancel_mid_tool_answers_every_tool_use(
+    tmp_path: Path, idempotent: bool, running: str
+) -> None:
     started = asyncio.Event()
 
     class NoInput(BaseModel):
@@ -150,7 +156,10 @@ async def test_cancel_mid_tool_answers_every_tool_use(tmp_path: Path) -> None:
         return "fast"
 
     tools = ToolRegistry(
-        [Tool("quick", "quick", NoInput, quick), Tool("hang", "hang", NoInput, hang)],
+        [
+            Tool("quick", "quick", NoInput, quick, effect=Effect.READ),
+            Tool("hang", "hang", NoInput, hang, effect=Effect.READ, idempotent=idempotent),
+        ],
         ToolContext(tmp_path),
     )
     calls = [
@@ -170,7 +179,7 @@ async def test_cancel_mid_tool_answers_every_tool_use(tmp_path: Path) -> None:
     validate_history(history)
     assert history[-1] == user(
         ok("t1", "fast"),
-        ToolResultBlock(tool_use_id="t2", content=INTERRUPTED, is_error=True),  # was running
+        ToolResultBlock(tool_use_id="t2", content=running, is_error=True),  # was running
         ToolResultBlock(tool_use_id="t3", content=NOT_STARTED, is_error=True),
     )
 

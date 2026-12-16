@@ -41,7 +41,7 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -61,6 +61,7 @@ from hare_code.agent.events import (
 )
 from hare_code.agent.llm import LLM, Usage
 from hare_code.agent.openai_chat import HttpObserver
+from hare_code.agent.policy import DEFAULT_RULES, Rule
 from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
 from hare_code.agent.resume import Restored, ResumeError, open_to_resume
 from hare_code.agent.runner import (
@@ -220,9 +221,13 @@ class SessionRegistry:
         new_id: Callable[[], str] = new_session_id,
         clock: Callable[[], float] = time.monotonic,
         tracer: Tracer | None = None,
+        rules: Sequence[Rule] = DEFAULT_RULES,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
+
+        rules: every session's allow and deny rules (agent_setup.load_rules); hare-core
+        reads them once at start, so a test gets only the built-in ones unless it says so.
 
         tracer: hare-core's trace, when it is on. Each session then gets a SessionTrace
         that hears its events and its LLM's HTTP calls (docs/design/trace.md).
@@ -235,6 +240,7 @@ class SessionRegistry:
         self._clock = clock
         self._idle_limit_s = config.session_idle_hours * 3600
         self._tracer = tracer
+        self._rules = tuple(rules)
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -351,7 +357,8 @@ class SessionRegistry:
                 context,
                 tasks=tasks,
                 shell=shell,
-                approver=agent_setup.approver({"bash": bash, "write_file": write}, approvals.ask),
+                approver=approvals.ask,
+                policy=agent_setup.policy(self._rules, {"bash": bash, "write_file": write}),
             )
             settings = settings.model_copy(update={"task_list": name if tasks else None})
             opening = (

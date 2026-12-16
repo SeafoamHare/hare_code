@@ -1,8 +1,13 @@
-"""What a tool is: its input model, the function that runs it, and the context it runs in.
+"""What a tool is: its params model, the function that runs it, and the context it runs in.
 
 A tool only writes its own logic. ToolRegistry does the shared work around it: looks it
-up, validates the input against `input_model`, applies the timeout, turns failures into
+up, validates the input against `params_model`, applies the timeout, turns failures into
 error results and caps the output.
+
+Every tool also says what it is (docs/design/tool-safety.md): what its parameters look
+like (`params_model`), what it can change (`effect`) and whether running it twice is safe
+(`idempotent`). A tool that does not say is taken as the most dangerous kind:
+Effect.SYSTEM, not idempotent.
 
     class ReadFileInput(BaseModel):
         path: str = Field(description="File path, relative to the workspace root")
@@ -11,18 +16,23 @@ error results and caps the output.
         path = ctx.resolve(args.path)   # ToolError if it leaves the workspace
         ...
 
-    READ_FILE = Tool("read_file", "Read a text file", ReadFileInput, read_file, read_only=True)
+    READ_FILE = Tool(
+        "read_file", "Read a text file", ReadFileInput, read_file,
+        effect=Effect.READ, idempotent=True,
+    )
 """
 
 import re
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import IntEnum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hare_code.agent.approval import Approver, Shown
+from hare_code.agent.policy import Policy, Subject
 from hare_code.agent.tasks import TaskStore
 from hare_code.agent.tools.shell import Shell
 
@@ -36,6 +46,27 @@ HARE_BASH_RUN)."""
 CURRENT_SHOWN: ContextVar[Shown | None] = ContextVar("current_shown", default=None)
 """What the person approved for the call running in this task (None: it needed no
 approval), set by ToolRegistry.run; write_file checks its `base` before writing."""
+
+
+class Effect(IntEnum):
+    """What a tool can change, from least to most dangerous; compare them with < and >=.
+
+    READ       changes nothing
+    SESSION    only this session's own state (its task list)
+    WORKSPACE  files in the workspace
+    SYSTEM     anything at all: files outside the workspace, processes, the network.
+               Also what a tool that does not declare its effect is taken to do.
+    """
+
+    READ = 1
+    SESSION = 2
+    WORKSPACE = 3
+    SYSTEM = 4
+
+
+ASK_FROM = Effect.WORKSPACE
+"""The least effect a person approves first (docs/design/tool-safety.md 6): files the
+user would find changed, or more. READ and SESSION run without asking."""
 
 
 class ToolSpec(BaseModel):
@@ -66,14 +97,17 @@ class ToolContext:
     `tasks` is the session's task list (agent/tasks), or None when the session has none;
     the task tools are only offered when it is set. `shell` is the same for bash.
 
-    `approver` answers for tools with needs_approval (agent/approval.py). None: nobody
-    can, so those tools are refused.
+    `policy` decides whether each call runs, is refused, or waits for a person
+    (agent/policy.py); by default only DEFAULT_RULES, and every tool that needs approval
+    asks. `approver` is that person (agent/approval.py). None: nobody can answer, so the
+    calls that would wait for one are refused.
     """
 
     workspace: Path
     tasks: TaskStore | None = None
     shell: Shell | None = None
     approver: Approver | None = None
+    policy: Policy = field(default_factory=Policy)
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()
@@ -91,18 +125,36 @@ class ToolContext:
             raise ToolError(f"path is outside the workspace: {path}")
         return full
 
+    def path_subject(self, path: str) -> Subject:
+        """The subject of a call on `path` (Tool.subject): where it really is, relative to
+        the workspace, so ./.env, src/../.env and a link to .env are all .env."""
+        return Subject(self.resolve(path).relative_to(self.workspace).as_posix(), "path")
+
 
 @dataclass(frozen=True, slots=True)
 class Tool[I: BaseModel]:
     """A tool the model can call.
 
-    `input_model` is both the schema the model sees and the validator for what it sends.
+    `params_model` is both the schema the model sees and the validator for what it sends.
     Leave it non-strict: models sometimes send "10" for 10, and accepting that saves a
     wasted round. Set extra="forbid" so the schema says additionalProperties: false.
 
-    `read_only` is not used yet; parallel runs will rely on it.
+    `effect`: the most the tool can change, over every input it accepts (Effect).
+    `idempotent`: running the same call twice leaves the same state as running it once;
+    what it answers may differ. Like `effect`, it holds for every input: write_file is not
+    idempotent, because mode=append is not. Both default to the most dangerous value, so
+    a tool that does not declare them is treated like bash.
 
-    `needs_approval`: ToolRegistry asks the context's approver before every run.
+    `read_only` and `needs_approval` follow from `effect`. A tool cannot ask for approval,
+    or skip it, any other way: to be asked about, declare a larger effect. With
+    `needs_approval`, ToolRegistry asks the context's approver before every run;
+    parallel runs will rely on `read_only`.
+
+    `subject` says what a call acts on (agent/policy.py's Subject): the path a file tool
+    reads or writes, the command bash runs. Rules match it, and allow_session remembers
+    it. Without one, only a rule naming the whole tool matches the tool's calls. It may
+    raise ToolError, as for a path outside the workspace.
+
     `describe` turns the validated input into what the person approving sees; without
     it they see the input as JSON. It may read what the call would change (write_file
     reads the file to show a diff), and may raise ToolError for a call that cannot
@@ -111,12 +163,13 @@ class Tool[I: BaseModel]:
 
     name: str
     description: str
-    input_model: type[I]
+    params_model: type[I]
     func: Callable[[I, ToolContext], Awaitable[str]]
-    read_only: bool = False
+    effect: Effect = Effect.SYSTEM
+    idempotent: bool = False
     timeout_s: float = 30.0
-    needs_approval: bool = False
     describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
+    subject: Callable[[I, "ToolContext"], Subject] | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):
@@ -124,9 +177,17 @@ class Tool[I: BaseModel]:
         if self.timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
 
+    @property
+    def read_only(self) -> bool:
+        return self.effect is Effect.READ
+
+    @property
+    def needs_approval(self) -> bool:
+        return self.effect >= ASK_FROM
+
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name=self.name,
             description=self.description,
-            input_schema=self.input_model.model_json_schema(),
+            input_schema=self.params_model.model_json_schema(),
         )

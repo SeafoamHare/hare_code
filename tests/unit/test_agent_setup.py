@@ -3,24 +3,33 @@
 from pathlib import Path
 
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
-from hare_code.agent.approval import Approval, ApprovalRequest, allow_all
 from hare_code.agent.events import SessionSettings
 from hare_code.agent.openai_chat import OpenAIChatLLM
-from hare_code.agent.tools import ToolContext
+from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, Ruling
+from hare_code.agent.tools import Tool, ToolContext
 from hare_code.agent_setup import (
     SYSTEM_PROMPT,
     TASKS_PROMPT,
     WRITE_PROMPT,
-    approver,
+    load_rules,
     make_llm,
+    policy,
     resumed_settings,
     session_tools,
     system_prompt,
     task_store,
 )
-from hare_code.config import Config, ToolMode
+from hare_code.config import Config, ConfigError, ToolMode
+
+
+class _NoInput(BaseModel):
+    pass
+
+
+async def _nothing(_: _NoInput, __: ToolContext) -> str:
+    return ""
 
 
 def test_task_store_lives_under_task_dir(tmp_path: Path) -> None:
@@ -69,40 +78,103 @@ def test_write_file_only_when_writing_is_on(tmp_path: Path) -> None:
     assert "mode=append" in WRITE_PROMPT
 
 
-# ---- who approves (docs/design/files.md 5.1)
+# ---- what each session's Policy goes by (docs/design/tool-policy.md)
 
 
-async def person(request: ApprovalRequest) -> Approval:
-    return Approval("deny", by="terminal", reason=f"asked about {request.tool}")
-
-
-def request(tool: str) -> ApprovalRequest:
-    return ApprovalRequest(1, "t1", tool, "x", "y")
-
-
-def test_nobody_approves_when_every_tool_is_off() -> None:
-    assert approver({"bash": "off", "write_file": "off"}, person) is None
+def ruling(policy_: Policy, name: str) -> Ruling:
+    tool = Tool(name, "d", _NoInput, _nothing)  # undeclared: needs approval
+    return policy_.decide(tool, None, "{}")
 
 
 @pytest.mark.parametrize(
     "modes",
-    [{"bash": "allow", "write_file": "allow"}, {"bash": "allow", "write_file": "off"}],
+    [
+        {"bash": "off", "write_file": "off"},
+        {"bash": "ask", "write_file": "off"},
+        {"bash": "ask", "write_file": "ask"},
+    ],
 )
-def test_nobody_is_asked_when_every_tool_on_is_allowed(modes: dict[str, ToolMode]) -> None:
-    assert approver(modes, person) is allow_all
+def test_the_person_is_asked_when_no_tool_is_allowed(modes: dict[str, ToolMode]) -> None:
+    built = policy(DEFAULT_RULES, modes)
+    assert ruling(built, "bash") == Ruling("ask")
+    assert ruling(built, "write_file") == Ruling("ask")
 
 
-def test_ask_mode_alone_asks_the_person() -> None:
-    assert approver({"bash": "ask", "write_file": "off"}, person) is person
+def test_each_tool_is_allowed_by_its_own_mode() -> None:
+    built = policy(DEFAULT_RULES, {"bash": "allow", "write_file": "ask"})
+    assert ruling(built, "bash") == Ruling("allow", "mode")
+    assert ruling(built, "write_file") == Ruling("ask")
 
 
-async def test_each_tool_is_approved_by_its_own_mode() -> None:
-    approve = approver({"bash": "allow", "write_file": "ask"}, person)
-    assert approve is not None
-    assert await approve(request("bash")) == Approval("allow", by="mode")
-    assert await approve(request("write_file")) == Approval(
-        "deny", by="terminal", reason="asked about write_file"
+@pytest.mark.parametrize(
+    "modes",
+    [
+        {"bash": "allow", "write_file": "allow"},
+        {"bash": "off", "write_file": "off"},
+    ],
+)
+def test_a_tool_with_no_mode_of_its_own_is_asked_about(modes: dict[str, ToolMode]) -> None:
+    # Such as one that does not declare its effect (docs/design/tool-safety.md 6.2).
+    assert ruling(policy(DEFAULT_RULES, modes), "plugin_x") == Ruling("ask")
+
+
+def test_a_tool_that_is_off_is_not_allowed_by_mode() -> None:
+    built = policy(DEFAULT_RULES, {"bash": "off", "write_file": "allow"})
+    assert ruling(built, "bash") == Ruling("ask")
+
+
+def test_each_session_remembers_its_own_allows() -> None:
+    first = policy(DEFAULT_RULES, {})
+    first.remember("bash", "{}")
+    assert ruling(first, "bash") == Ruling("allow", "session")
+    assert ruling(policy(DEFAULT_RULES, {}), "bash") == Ruling("ask")
+
+
+# ---- the rules file (HARE_RULES)
+
+
+def test_no_rules_file_setting_means_the_built_in_rules() -> None:
+    assert load_rules(Config(rules=None)) == DEFAULT_RULES
+
+
+def test_a_missing_rules_file_means_the_built_in_rules(tmp_path: Path) -> None:
+    assert load_rules(Config(rules=tmp_path / "none.toml")) == DEFAULT_RULES
+
+
+def test_the_rules_file_adds_to_the_built_in_rules(tmp_path: Path) -> None:
+    path = tmp_path / "rules.toml"
+    path.write_text(
+        'deny = ["bash(git push --force*)"]\nallow = ["bash(git status)", "task_create"]\n'
     )
+    assert load_rules(Config(rules=path)) == (
+        *DEFAULT_RULES,
+        Rule("deny", "bash", "git push --force*"),
+        Rule("allow", "bash", "git status"),
+        Rule("allow", "task_create"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        (
+            'allow = ["bash(git status)", "bash(git diff *"]',
+            "allow[1]: 'bash(git diff *': missing \")\"",
+        ),
+        ('deny = ["bash()"]', "deny[0]: 'bash()': the pattern is empty"),
+        ('deny = "bash"', "deny must be a list of strings"),
+        ("allow = [1]", "allow must be a list of strings"),
+        ('alow = ["bash"]', "unknown keys ['alow']"),
+        ("allow = [", "not valid TOML"),
+    ],
+)
+def test_a_wrong_rules_file_names_what_is_wrong(tmp_path: Path, text: str, error: str) -> None:
+    path = tmp_path / "rules.toml"
+    path.write_text(text)
+    with pytest.raises(ConfigError) as caught:
+        load_rules(Config(rules=path))
+    assert str(caught.value).startswith(f"HARE_RULES={path}: ")
+    assert error in str(caught.value)
 
 
 # ---- the settings a resumed session goes on with ----

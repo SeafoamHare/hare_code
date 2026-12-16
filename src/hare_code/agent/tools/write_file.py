@@ -27,7 +27,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from hare_code.agent.approval import Shown
-from hare_code.agent.tools.base import CURRENT_CALL_ID, CURRENT_SHOWN, Tool, ToolContext, ToolError
+from hare_code.agent.policy import Subject
+from hare_code.agent.tools.base import (
+    CURRENT_CALL_ID,
+    CURRENT_SHOWN,
+    Effect,
+    Tool,
+    ToolContext,
+    ToolError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -213,6 +221,10 @@ def _done(args: WriteFileInput, plan: _Plan) -> str:
     return f"appended {added} lines to {plan.shown}: now {lines} lines"
 
 
+def subject(args: WriteFileInput, ctx: ToolContext) -> Subject:
+    return ctx.path_subject(args.path)
+
+
 WRITE_FILE = Tool(
     name="write_file",
     description=(
@@ -223,8 +235,9 @@ WRITE_FILE = Tool(
         "The user may have to approve each write and sees it as a diff, so give a short "
         "description of the change."
     ),
-    input_model=WriteFileInput,
+    params_model=WriteFileInput,
     func=write_file,
-    needs_approval=True,
+    effect=Effect.WORKSPACE,
     describe=describe,
+    subject=subject,
 )

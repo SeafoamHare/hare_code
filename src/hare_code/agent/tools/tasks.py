@@ -27,7 +27,7 @@ from hare_code.agent.tasks import (
     TaskStore,
     blocks,
 )
-from hare_code.agent.tools.base import Tool, ToolContext, ToolError
+from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
 
 # A plain alias, not `type`: the enum is inlined in the schema instead of a $ref.
 Status = Literal["pending", "in_progress", "completed"]
@@ -186,16 +186,18 @@ TASK_CREATE = Tool(
         "create a task per step before you start, and use blocked_by for steps that must "
         "wait for others. New tasks are pending."
     ),
-    input_model=TaskCreateInput,
+    params_model=TaskCreateInput,
     func=task_create,
+    effect=Effect.SESSION,
 )
 
 TASK_GET = Tool(
     name="task_get",
     description="Show one task: its status, description, what blocks it and what it blocks.",
-    input_model=TaskGetInput,
+    params_model=TaskGetInput,
     func=task_get,
-    read_only=True,
+    effect=Effect.READ,
+    idempotent=True,
 )
 
 TASK_UPDATE = Tool(
@@ -206,8 +208,10 @@ TASK_UPDATE = Tool(
         "completed until every task in its blocked_by is completed. Work on one task at a "
         "time. add_blocked_by and remove_blocked_by change its blockers."
     ),
-    input_model=TaskUpdateInput,
+    params_model=TaskUpdateInput,
     func=task_update,
+    effect=Effect.SESSION,
+    idempotent=True,
 )
 
 TASK_LIST = Tool(
@@ -216,7 +220,8 @@ TASK_LIST = Tool(
         "List your tasks with their status and open blockers. Call it before you say the "
         "work is done, to check nothing is left."
     ),
-    input_model=TaskListInput,
+    params_model=TaskListInput,
     func=task_list,
-    read_only=True,
+    effect=Effect.READ,
+    idempotent=True,
 )
