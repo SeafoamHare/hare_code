@@ -169,6 +169,24 @@ The task list, if there is one, is kept apart: say "see task_list" instead of co
   這一輪照常呼叫 LLM。同一個 session 連續失敗 2 次，就不再自動摘要，直到手動 `/compact` 成功。
 - 摘要時取消（Ctrl+C、`turn.cancel`）：和取消一個工具一樣，這一輪 `turn.cancelled`，history 不變。
 
+### 5.5 摘要不划算時
+
+摘要要換上 `SUMMARY_MARK`（約 150 字元）加上摘要本身，被換掉的部分比這還短時，摘要只會讓 context 變大。
+最常見的情況是 `HARE_CONTEXT_TOKENS` 比模型實際的小很多：光是 system prompt 和工具說明就超過 `compact_at`，
+每一輪都摘要一次、每一次都沒變小（實測 3000 時 `~2622 -> ~2699`）。兩道檢查：
+
+- **事前：可以摘要的太少就不摘要。** 切點之前的部分不到每次呼叫內容（system prompt、工具說明、整份 history，都用字元數）
+  的 `MIN_SUMMARIZED_PERCENT = 10`% 時，不呼叫摘要，這一輪照常呼叫 LLM。第一次時發 `history.compacted`，
+  `summary=None`、`error` 以 `skipped: ` 開頭，說出那兩個比例；system prompt 和工具說明本身就超過 `compact_at` 時，
+  再問 context 是不是模型的大小。畫面印 `── not compacted: ... ──`。**每個 session 只說一次**：
+  之後每次呼叫前都還是一樣，再說只是洗版。對話變長、可以摘要的部分超過 10% 時，就照常摘要。
+- **事後：沒變小就不採用。** 換上摘要之後，用字元數估的大小不比換之前小，就丟掉這個摘要，history 不變，
+  發失敗版的 `history.compacted`（`the summary came out no smaller (~before -> ~after tokens)`）。自動的這時直接停：
+  失敗次數設成 `MAX_FAILURES`，error 後面加 `; no more automatic summaries`，因為下一次多半也一樣；
+  手動 `/compact` 成功一次就恢復。手動的只算一次失敗，不停掉自動摘要。
+- 兩邊都用字元數估。`tokens_before` 可能是供應商算的數字，英文大約 4 個字元一個 token，而估計用 2 個；
+  拿供應商的數字和估計比，明明省了一半的字元，也會被當成沒變小。
+
 ## 6. 手動壓縮：`/compact`
 
 - `hare tui` 的 `/compact [重點]`，送新的 RPC `session.compact`（`session_id`、`focus`）。
@@ -183,6 +201,7 @@ The task list, if there is one, is kept apart: say "see task_list" instead of co
   turn 裡的摘要被取消時不發這筆，因為 `turn.cancelled` 已經說了。
 - 摘要失敗和自動時一樣：發一筆帶 `error` 的 `history.compacted`，也算進連續失敗的次數。成功時把那個次數歸零，
   所以自動摘要因為連續失敗停下來之後，手動壓縮成功一次就會再開始。
+- 摘要沒變小時也不採用（[5.5](#55-摘要不划算時)），只算一次失敗；不做「可以摘要的太少」的事前檢查，使用者要的就試。
 - 摘要的用量不屬於任何 turn：hare-core 直接加進 session 的 `usage`，恢復時也一樣算。
 
 ## 7. 事件與恢復
@@ -190,7 +209,7 @@ The task list, if there is one, is kept apart: say "see task_list" instead of co
 | 事件 | 欄位 | 什麼時候 |
 |---|---|---|
 | `history.cleared` | `turn`（手動時是 `null`）、`call_ids`（被清掉的 `tool_use` id）、`chars_saved` | 第一層做了事 |
-| `history.compacted` | `turn`（手動時是 `null`）、`summary`（失敗時 `null`）、`error`、`kept_from`、`turns_summarized`、`tokens_before`、`tokens_after`、`usage`、`focus` | 第二層做了或失敗了 |
+| `history.compacted` | `turn`（手動時是 `null`）、`summary`（失敗時 `null`）、`error`、`kept_from`、`turns_summarized`、`tokens_before`、`tokens_after`、`usage`、`focus` | 第二層做了、失敗了，或不划算而跳過（`error` 以 `skipped: ` 開頭，[5.5](#55-摘要不划算時)） |
 
 - `kept_from`：保留的第一則訊息在**壓縮前** history 裡的位置。恢復時，`_Rebuild` 到這筆事件時先 `settle()`（把還沒補的工具結果補上，
   和執行時一樣），再用同一個 `compacted(history, summary, kept_from)` 換掉 history，所以重建出來的和執行時相同。
@@ -324,6 +343,10 @@ class Compactor:
 - `test_render.py`、`test_wire.py`、`test_events.py`：兩個新事件的顯示和轉換；wire 上沒有摘要全文。
 - `test_config.py`：`HARE_CONTEXT_TOKENS` 的預設、`0`、比 `HARE_NIM_MAX_TOKENS` 小的錯誤。
 - e2e：`HARE_CONTEXT_TOKENS` 設得很小、用假 LLM 讀幾個大檔案，看到 `── cleared ...` 和 `── compacted ...`，之後的對話照常；`hare replay` 顯示相同的行。
+- 不划算時（[5.5](#55-摘要不划算時)）：`test_compact.py` 測摘要沒變小時不採用、自動的停下、手動的不停；
+  兩邊用字元數比（供應商的數字比估計小時，省了空間的摘要照樣採用）；可以摘要的太少時不呼叫、只說一次、
+  只有 system prompt 和工具說明本身超過門檻時才問 context 大小。e2e：`HARE_CONTEXT_TOKENS=3000` 聊四輪，
+  只印一行 `── not compacted: ... ──`、沒有 `── compacted`，每一輪都照常回答。
 
 ## 12. 實作步驟
 
@@ -354,9 +377,20 @@ class Compactor:
 - **假 LLM 會摘要。** system prompt 是 `SUMMARY_PROMPT` 時回一行 `(fake LLM) summary of N characters`；讀使用者的話時跳過摘要。
   `toolu_NNN` 的編號改從 history 裡最大的那個往上數：原本用呼叫的個數，摘要之後個數變少，會重複用到還在 history 裡的 id。
 
+- **摘要不划算時不做（[5.5](#55-摘要不划算時)）。** 實作完才發現 `HARE_CONTEXT_TOKENS` 太小時每一輪都摘要一次、
+  而且摘要後反而變大。照其他工具的做法補上：事後檢查沒變小就不採用，並停掉自動摘要，來自 Gemini CLI
+  （`COMPRESSION_FAILED_INFLATED_TOKEN_COUNT`、`hasFailedCompressionAttempt`）；事前檢查可以摘要的比例，
+  來自 OpenHands 的 `minimum_progress`。Aider 只用對話歷史的大小觸發摘要，從設計上就不會遇到，但那會讓門檻不再代表
+  整個 context，沒有採用。提示寫在畫面上而不只是 log，像 Gemini CLI 的 `ContextWindowWillOverflow`
+  和 Aider 的 `check_tokens`；不在啟動時拒絕，因為那時還不知道對話會多長。
+- 測 `/compact` 的測試原本壓縮很短的對話（`a`、`first`），摘要加上標記比原文長，加上事後檢查之後改用比摘要長的第一輪。
+
 ## 參考
 
 - [Anthropic: Compaction](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold.md)、[Context editing](https://platform.claude.com/docs/en/build-with-claude/context-editing)
 - [Claude Code 的五層壓縮（第三方分析）](https://finisky.github.io/en/claude-code-context-compaction)
+- [Gemini CLI `chatCompressionService.ts`](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/context/chatCompressionService.ts)、
+  [OpenHands `llm_summarizing_condenser.py`](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/context/condenser/llm_summarizing_condenser.py)、
+  [Aider `history.py`](https://github.com/Aider-AI/aider/blob/main/aider/history.py)
 - [Codex CLI Context Compaction: Architecture](https://codex.danielvaughan.com/2026/03/31/codex-cli-context-compaction-architecture/)、[openai/codex#4106](https://github.com/openai/codex/issues/4106)
 - [LangChain: SummarizationMiddleware](https://reference.langchain.com/python/langchain/agents/middleware/summarization/SummarizationMiddleware)

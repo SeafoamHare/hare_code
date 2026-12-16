@@ -423,7 +423,7 @@ async def test_start_compaction_summarizes_all_but_the_last_turn(tools: ToolRegi
     runner = compacting(tools, llm)
     seen = Collect()
     runner.subscribe(seen)
-    await run(runner, "a", "b")
+    await run(runner, "a" * 300, "b")  # longer than the summary and its mark, so it pays
 
     assert runner.start_compaction("the API") == 1
     await runner.wait()

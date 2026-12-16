@@ -5,6 +5,10 @@ Two tiers (docs/design/compaction.md), cheapest first:
     estimate >= budget.clear_at     clear_old_results: old, large tool results become one line
     still >= budget.compact_at      summarize the turns before cut_point, then compacted()
 
+A summary is only worth it when it makes room: none is asked for when the turns before the
+cut are under MIN_SUMMARIZED_PERCENT of each call, and one that comes out no smaller is
+not used.
+
 Most of this module is pure: the budget, the estimate, and the functions that turn one
 history into the next. Each takes a history and returns a new one; none calls the LLM or
 emits events. The same functions rebuild the history on resume, so it comes out as it was
@@ -43,6 +47,10 @@ KEEP_RESULTS_ALONE = 2  # ... unless no earlier turn is left to summarize
 CLEAR_MIN_CHARS = 500  # a result this short is not worth clearing
 KEEP_TURNS = 2  # turns kept word for word when summarizing, the running one included
 MAX_FAILURES = 2  # summaries failed in a row before the automatic ones stop
+# What an automatic summary must take in, as a share of what every call sends. Below it
+# the mark and the summary take back most of what it saves, or more: the context is
+# mostly the system prompt and the tool specs, or the turns kept word for word.
+MIN_SUMMARIZED_PERCENT = 10
 # What clearing saves comes off the provider's count at this many characters a token: the
 # fewest tokens it can have saved (English runs about 4), so the estimate stays high.
 SAVED_CHARS_PER_TOKEN = 4
@@ -56,6 +64,7 @@ SUMMARY_MARK = (
     "Details not in it are gone; read files again if you need them.]"
 )
 OMITTED = "[Earlier parts of the conversation were left out to fit.]"
+SKIPPED = "skipped: "  # history.compacted's error for a summary not worth asking for
 SEPARATOR = "\n\n"  # between the messages of a transcript
 
 SUMMARY_PROMPT = """\
@@ -349,6 +358,18 @@ def transcript(messages: Sequence[Message], *, max_chars: int, focus: str | None
     return SEPARATOR.join(parts(start))
 
 
+def summarized_share(
+    history: Sequence[Message], kept_from: int, *, base_chars: int
+) -> tuple[int, int]:
+    """Of what every call sends, by characters: the percent before `kept_from`, which a
+    summary would replace, and the percent that is the system prompt and the tool specs."""
+    part = sum(message_chars(m) for m in history[:kept_from])
+    whole = base_chars + sum(message_chars(m) for m in history)
+    if whole == 0:
+        return 0, 0
+    return part * 100 // whole, base_chars * 100 // whole
+
+
 # ---- applying it in the loop
 
 
@@ -371,6 +392,7 @@ class Compactor:
         self.budget = budget
         self._last: LastCall | None = None
         self._failures = 0
+        self._said_skipped = False  # a skipped summary is said once a session, not every call
 
     def replied(self, history: Sequence[Message], usage: Usage | None) -> None:
         """The reply is the last message of `history`; usage is what the call cost."""
@@ -393,7 +415,9 @@ class Compactor:
 
         Clears old tool results at budget.clear_at; still at budget.compact_at, summarizes
         the turns before the last KEEP_TURNS with `llm`. With no earlier turn to summarize,
-        clears harder instead. After MAX_FAILURES failed summaries in a row it stops trying.
+        clears harder instead. After MAX_FAILURES failed summaries in a row it stops trying,
+        and after one that came out no smaller. With too little before the cut to be worth
+        a summary, asks for none, and says so the first time.
 
         base_chars: the system prompt and the tool specs (base_chars()), for an estimate
         made before any call has been measured. Returns what the summary call cost, when
@@ -425,8 +449,59 @@ class Compactor:
             return []
         if self._failures >= MAX_FAILURES:
             return []
+        share, base_share = summarized_share(history, kept_from, base_chars=base_chars)
+        if share < MIN_SUMMARIZED_PERCENT:
+            self._skip(
+                history,
+                kept_from,
+                turn=turn,
+                events=events,
+                size=size,
+                base_chars=base_chars,
+                shares=(share, base_share),
+            )
+            return []
         return await self._summarize(
             history, kept_from, turn=turn, llm=llm, events=events, size=size, base_chars=base_chars
+        )
+
+    def _skip(
+        self,
+        history: Sequence[Message],
+        kept_from: int,
+        *,
+        turn: int,
+        events: EventSink,
+        size: int,
+        base_chars: int,
+        shares: tuple[int, int],
+    ) -> None:
+        """No summary: too little before kept_from. Says so the first time, with what does
+        fill the context, since nothing else will make room for the calls to come."""
+        share, base_share = shares
+        log.info(
+            "too little to summarize",
+            extra={"turn": turn, "estimate": size, "share": share, "base_share": base_share},
+        )
+        if self._said_skipped:
+            return
+        self._said_skipped = True
+        reason = (
+            f"the earlier turns are {f'{share}%' if share else 'under 1%'} of each call, "
+            "too little to summarize; "
+            f"the system prompt and tool specs are {base_share}%"
+        )
+        if tokens(base_chars) >= self.budget.compact_at:  # alone past it: nothing will help
+            reason += f": is the context ({self.budget.context_tokens} tokens) the model's?"
+        events.emit(
+            HistoryCompacted(
+                turn=turn,
+                summary=None,
+                error=f"{SKIPPED}{reason}",
+                kept_from=kept_from,
+                turns_summarized=sum(1 for start in turn_starts(history) if start < kept_from),
+                tokens_before=size,
+            )
         )
 
     def turns_to_summarize(self, history: Sequence[Message]) -> int:
@@ -545,8 +620,24 @@ class Compactor:
             summary = reply.message.text.strip() or None
             if summary is None:
                 error = "the LLM wrote no summary"
+        candidate: list[Message] = []
+        after = 0
+        stop = False  # no more automatic summaries: the next would come out no smaller
+        if summary is not None:
+            candidate = compacted(history, summary, kept_from)
+            # Both by their characters: `size` may be the provider's count, and that would
+            # set a count against an estimate.
+            before = estimate(history, None, base_chars=base_chars)
+            after = estimate(candidate, None, base_chars=base_chars)
+            if after >= before:
+                # The mark and the summary take more room than the turns they replace.
+                error = f"the summary came out no smaller (~{before} -> ~{after} tokens)"
+                summary = None
+                if turn is not None:  # one that the user asks for stays theirs to try
+                    error += "; no more automatic summaries"
+                    stop = True
         if summary is None:
-            self._failures += 1
+            self._failures = MAX_FAILURES if stop else self._failures + 1
             log.warning(
                 "compaction failed",
                 extra={"turn": turn, "error": error, "failures": self._failures},
@@ -564,10 +655,9 @@ class Compactor:
                 )
             )
         else:
-            history[:] = compacted(history, summary, kept_from)
+            history[:] = candidate
             self._failures = 0
             self._last = None  # what it counted is gone
-            after = estimate(history, None, base_chars=base_chars)
             log.info(
                 "compacted the history",
                 extra={"turn": turn, "turns": summarized, "before": size, "after": after},

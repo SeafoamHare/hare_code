@@ -80,3 +80,31 @@ def test_compaction_clears_summarizes_and_survives_replay_and_resume(
     assert resumed.stdout.startswith("> a.txt\n  -> read_file path=a.txt\n"), resumed.stdout
     assert resumed.stdout.endswith(f"(fake LLM) {answer('a')}\n\n"), resumed.stdout
     assert "turn failed" not in resumed.stdout
+
+
+def test_a_context_the_system_prompt_fills_is_said_once_and_never_summarized(
+    run_hare: RunHare,
+    start_agent: StartAgent,
+    free_port: Callable[[], int],
+    tmp_path: Path,
+) -> None:
+    """HARE_CONTEXT_TOKENS far below the model's: the system prompt and the tool specs alone
+    are past compact_at. Summarizing the turns cannot make room, so none is asked for, and
+    the chat says so once rather than before every call."""
+    port = free_port()
+    start_agent(port=port, env={"HARE_CONTEXT_TOKENS": "3000", "HARE_NIM_MAX_TOKENS": "256"})
+
+    chat = run_hare("chat", "--port", str(port), stdin="hello\nhi\nhey\nyo\n")
+
+    assert chat.returncode == 0, chat.stderr
+    assert "── compacted" not in chat.stdout
+    [said] = [line for line in chat.stdout.splitlines() if line.startswith("── not compacted:")]
+    assert "too little to summarize" in said
+    assert said.endswith("is the context (3000 tokens) the model's? ──")
+    for text in ("hello", "hi", "hey", "yo"):
+        assert f"(fake LLM) You said: {text}\n" in chat.stdout
+
+    (session,) = (tmp_path / "core-sessions").glob("*.jsonl")
+    replay = run_hare("replay", str(session))
+    assert replay.returncode == 0, replay.stderr
+    assert replay.stdout == chat.stdout

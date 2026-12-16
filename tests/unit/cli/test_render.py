@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from hare_code.agent.compact import CANCELLED
+from hare_code.agent.compact import CANCELLED, SKIPPED
 from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
@@ -555,3 +555,20 @@ def test_a_compaction_cancelled_between_turns_says_nothing_changed() -> None:
         tokens_before=900,
     )
     assert render(event) == "── compaction cancelled; the history is as it was ──\n"
+
+
+def test_a_skipped_compaction_is_said_whole() -> None:
+    """It explains what fills the context, so it is not cut to one short line."""
+    reason = (
+        "the earlier turns are 1% of each call, too little to summarize; the system prompt "
+        "and tool specs are 97%: is the context (3000 tokens) the model's?"
+    )
+    event = HistoryCompacted(
+        turn=2,
+        summary=None,
+        error=f"{SKIPPED}{reason}",
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=2622,
+    )
+    assert render(event) == f"── not compacted: {reason} ──\n"

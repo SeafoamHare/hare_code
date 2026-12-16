@@ -2673,8 +2673,9 @@ to make room in its context. The session file keeps them whole.
 #### event: `HistoryCompactedEvent`
 
 Before the next LLM call, the earlier turns were summarized, to make room in the
-model's context; or the summary failed, and `error` says why. The summary itself is not
-sent: it is in the session file. Token counts are estimates.
+model's context; or the summary failed, and `error` says why. An `error` starting
+"skipped: " is a summary not asked for: too little to summarize, said once a session.
+The summary itself is not sent: it is in the session file. Token counts are estimates.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
@@ -2757,7 +2758,7 @@ sent: it is in the session file. Token counts are estimates.
     }
   },
   "additionalProperties": false,
-  "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. The summary itself is not\nsent: it is in the session file. Token counts are estimates.",
+  "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. An `error` starting\n\"skipped: \" is a summary not asked for: too little to summarize, said once a session.\nThe summary itself is not sent: it is in the session file. Token counts are estimates.",
   "properties": {
     "turn": {
       "anyOf": [
@@ -3819,7 +3820,7 @@ session.close, or hare-core shutting down, ended the session.
     },
     "HistoryCompactedEvent": {
       "additionalProperties": false,
-      "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. The summary itself is not\nsent: it is in the session file. Token counts are estimates.",
+      "description": "Before the next LLM call, the earlier turns were summarized, to make room in the\nmodel's context; or the summary failed, and `error` says why. An `error` starting\n\"skipped: \" is a summary not asked for: too little to summarize, said once a session.\nThe summary itself is not sent: it is in the session file. Token counts are estimates.",
       "properties": {
         "turn": {
           "anyOf": [

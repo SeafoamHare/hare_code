@@ -241,8 +241,9 @@ class HistoryClearedEvent(_TurnEvent):
 
 class HistoryCompactedEvent(_CuttableEvent):
     """Before the next LLM call, the earlier turns were summarized, to make room in the
-    model's context; or the summary failed, and `error` says why. The summary itself is not
-    sent: it is in the session file. Token counts are estimates."""
+    model's context; or the summary failed, and `error` says why. An `error` starting
+    "skipped: " is a summary not asked for: too little to summarize, said once a session.
+    The summary itself is not sent: it is in the session file. Token counts are estimates."""
 
     type: Literal["history.compacted"] = "history.compacted"
     turn: PositiveInt | None = Field(  # type: ignore[assignment]

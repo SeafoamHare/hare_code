@@ -174,6 +174,9 @@ class TerminalRenderer:
                     self._line(f"  {describe_usage(event.usage, label='summary')}")
             case HistoryCompactedEvent(error="cancelled"):  # compact.CANCELLED, between turns
                 self._line("── compaction cancelled; the history is as it was ──")
+            case HistoryCompactedEvent(error=str(error)) if error.startswith("skipped: "):
+                # compact.SKIPPED: said whole, once a session; it says what fills the context.
+                self._line(f"── not compacted: {error.removeprefix('skipped: ')} ──")
             case HistoryCompactedEvent(error=str(error)):
                 self._line(f"── compaction failed: {_shorten(error)}; going on without it ──")
                 self._note_if_cut(event)

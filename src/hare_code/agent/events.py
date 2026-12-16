@@ -215,7 +215,9 @@ class HistoryCompacted(_Event):
 
     The summary replaced them: resume puts it in again with compact.compacted, at
     kept_from, the index of the first kept message in the history as it was. With no
-    summary, the summary call failed, `error` says why, and the history is as it was.
+    summary, `error` says why and the history is as it was: the summary call failed, its
+    summary came out no smaller, or (error starting compact.SKIPPED) the turns before
+    kept_from were too little to be worth one, and none was asked for.
     tokens_before and tokens_after are estimates (compact.estimate). usage is what the
     summary call cost, also in the turn's total.
 

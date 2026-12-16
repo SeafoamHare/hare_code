@@ -12,8 +12,10 @@ from hare_code.agent.compact import (
     CHARS_PER_TOKEN,
     CLEAR_MIN_CHARS,
     KEEP_RESULTS,
+    MIN_SUMMARIZED_PERCENT,
     OMITTED,
     RESULT_TRANSCRIPT_CHARS,
+    SKIPPED,
     SUMMARY_MARK,
     SUMMARY_PROMPT,
     Budget,
@@ -28,6 +30,7 @@ from hare_code.agent.compact import (
     describe_call,
     estimate,
     message_chars,
+    summarized_share,
     transcript,
     turn_starts,
 )
@@ -560,17 +563,17 @@ def finished(*texts: str) -> list[Message]:
 
 
 async def test_compact_summarizes_every_turn_but_the_last_whatever_the_estimate() -> None:
-    history, sink = finished("a", "b", "c"), RecordingSink()
+    history, sink = finished(LONG, LONG, "c"), RecordingSink()
     llm = ScriptedLLM([assistant("S")], usage=STEP)
 
     await Compactor(ROOMY).compact(history, llm=llm, events=sink, focus="the API")
 
-    assert history == compacted(finished("a", "b", "c"), "S", 4)
+    assert history == compacted(finished(LONG, LONG, "c"), "S", 4)
     [call] = llm.calls
     assert call.messages == (
         user(
             transcript(
-                finished("a", "b", "c")[:4], max_chars=ROOMY.transcript_chars, focus="the API"
+                finished(LONG, LONG, "c")[:4], max_chars=ROOMY.transcript_chars, focus="the API"
             )
         ),
     )
@@ -661,8 +664,120 @@ async def test_a_compact_that_works_lets_automatic_summaries_run_again() -> None
         )
     assert await compactor.before_call(three_turns(), turn=3, llm=NO_LLM, events=sink) == []
 
-    await compactor.compact(finished("a", "b"), llm=ScriptedLLM([assistant("S")]), events=sink)
+    await compactor.compact(finished(LONG, "b"), llm=ScriptedLLM([assistant("S")]), events=sink)
 
     history = three_turns()
     await compactor.before_call(history, turn=3, llm=ScriptedLLM([assistant("S2")]), events=sink)
     assert history == compacted(three_turns(), "S2", 2)
+
+
+# ---- summaries that would not make room
+
+# The turn before the kept ones is 210 characters; the mark and this summary come to 250.
+NOT_SMALLER = "s" * 100
+
+
+def one_short_turn() -> list[Message]:
+    return turns("x" * 100, "b", "c")  # about 112 tokens: past TIGHT's compact_at
+
+
+async def test_a_summary_no_smaller_is_not_used_and_the_automatic_ones_stop() -> None:
+    history, sink = one_short_turn(), RecordingSink()
+    compactor = Compactor(TIGHT)
+    llm = ScriptedLLM([assistant(NOT_SMALLER)], usage=STEP)
+
+    spent = await compactor.before_call(history, turn=3, llm=llm, events=sink)
+
+    assert history == one_short_turn()
+    assert spent == [STEP]  # it was asked for, so it cost something
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    before = estimate(one_short_turn(), None)
+    after = estimate(compacted(one_short_turn(), NOT_SMALLER, 2), None)
+    assert after >= before
+    assert event.error == (
+        f"the summary came out no smaller (~{before} -> ~{after} tokens)"
+        "; no more automatic summaries"
+    )
+    # One is enough: the next would come out no smaller either.
+    assert await compactor.before_call(one_short_turn(), turn=4, llm=NO_LLM, events=sink) == []
+    assert len(sink.events) == 1
+
+
+async def test_no_smaller_is_judged_by_characters_on_both_sides() -> None:
+    """The provider counts English at about 4 characters a token, the estimate at 2: a
+    measured `before` against an estimated `after` would call a summary that halved the
+    characters no smaller."""
+    history, sink = three_turns(), RecordingSink()
+    compactor = Compactor(TIGHT)
+    compactor.replied(history[:-1], Usage(input_tokens=60, output_tokens=25))  # 85: past 80
+
+    await compactor.before_call(
+        history, turn=3, llm=ScriptedLLM([assistant("## Goal\nsay hi")]), events=sink
+    )
+
+    assert history == compacted(three_turns(), "## Goal\nsay hi", 2)
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert event.tokens_before == 86  # the 85 counted, and c since
+    assert event.tokens_after is not None and event.tokens_after > 86  # yet it made room
+
+
+async def test_a_compact_no_smaller_is_not_used_but_automatic_ones_go_on() -> None:
+    compactor, sink = Compactor(TIGHT), RecordingSink()
+    history = finished("a", "b")
+
+    await compactor.compact(history, llm=ScriptedLLM([assistant("S")]), events=sink)
+
+    assert history == finished("a", "b")
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    assert event.error is not None
+    assert event.error.startswith("the summary came out no smaller (~")
+    assert "automatic" not in event.error
+    history = three_turns()
+    await compactor.before_call(history, turn=3, llm=ScriptedLLM([assistant("S2")]), events=sink)
+    assert history == compacted(three_turns(), "S2", 2)
+
+
+def test_summarized_share_is_of_everything_each_call_sends() -> None:
+    # aaaa and its answer: 18 characters; b, its answer and c: 13; with 69 of base, 100.
+    assert summarized_share(turns("aaaa", "b", "c"), 2, base_chars=69) == (18, 69)
+    assert summarized_share([], 0, base_chars=0) == (0, 0)
+
+
+async def test_too_little_to_summarize_is_skipped_and_said_once() -> None:
+    """The context is mostly the system prompt and the tool specs: a summary of the turns
+    could not make room, so none is asked for. Said once, not before every call."""
+    compactor, sink = Compactor(TIGHT), RecordingSink()
+    for turn in (3, 4):
+        history = turns("a", "b", "c")
+        spent = await compactor.before_call(
+            history, turn=turn, llm=NO_LLM, events=sink, base_chars=1000
+        )
+        assert (spent, history) == ([], turns("a", "b", "c"))
+
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    share, base_share = summarized_share(turns("a", "b", "c"), 2, base_chars=1000)
+    assert share < MIN_SUMMARIZED_PERCENT
+    assert (event.turn, event.summary, event.kept_from, event.turns_summarized) == (3, None, 2, 1)
+    assert event.error == (
+        f"{SKIPPED}the earlier turns are {share}% of each call, too little to summarize; "
+        f"the system prompt and tool specs are {base_share}%: "
+        "is the context (200 tokens) the model's?"
+    )
+
+
+async def test_a_skip_asks_about_the_context_only_when_the_base_alone_fills_it() -> None:
+    sink = RecordingSink()
+    # The kept turn, not the base, fills it: a long running turn after a short one.
+    history = turns("a", "c" * 400)
+    await Compactor(TIGHT).before_call(history, turn=2, llm=NO_LLM, events=sink)
+    [event] = sink.events
+    assert isinstance(event, HistoryCompacted)
+    share, base_share = summarized_share(turns("a", "c" * 400), 2, base_chars=0)
+    assert event.error == (
+        f"{SKIPPED}the earlier turns are {share}% of each call, too little to summarize; "
+        f"the system prompt and tool specs are {base_share}%"
+    )

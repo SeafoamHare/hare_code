@@ -111,6 +111,13 @@ cp .env.example .env
 
    摘要失敗（模型回錯誤、或一個字都沒寫）時印 `── compaction failed: ...; going on without it ──`，這一輪照常繼續，
    下一次呼叫前再試；連續失敗兩次就不再自動摘要，直到有一次成功（例如手動的 `/compact`）。
+   摘要寫出來反而沒變小時也不用它（`the summary came out no smaller`），而且不再自動摘要，因為下一次多半也一樣。
+
+   可以摘要的部分太少（不到每次送出內容的 10%）時不摘要，因為摘要加上它的標記會比原文還長。第一次時印一行，說明 context 被什麼佔滿：
+
+   ```text
+   ── not compacted: the earlier turns are 1% of each call, too little to summarize; the system prompt and tool specs are 97%: is the context (3000 tokens) the model's? ──
+   ```
 
 - **可用空間**是 `HARE_CONTEXT_TOKENS` 減掉留給回覆的 `HARE_NIM_MAX_TOKENS`。hare 不知道每個模型的 context 有多大，
   換模型時把 `HARE_CONTEXT_TOKENS` 設成它的大小；設得比實際大，還沒壓縮就會被供應商拒絕。
@@ -657,7 +664,9 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 ### `── compaction failed: ...; going on without it ──`
 
 摘要較早對話的那次模型呼叫失敗了（[context 快滿時](#context-快滿時)），對話沒有變，這一輪繼續。後面接的是原因：
-`LLMError: HTTP 503 ...` 是供應商忙，下一次呼叫前會再試；`the LLM wrote no summary` 是模型回了空白。
+`LLMError: HTTP 503 ...` 是供應商忙，下一次呼叫前會再試；`the LLM wrote no summary` 是模型回了空白；
+`the summary came out no smaller (~a -> ~b tokens)` 是摘要比被換掉的對話還長，不會再自動摘要
+（多半是 `HARE_CONTEXT_TOKENS` 太小，或被摘要的對話很短）。
 連續兩次之後不再自動摘要，`hare tui` 的 `/compact` 成功一次就恢復。一直失敗而 context 又滿了，這一輪會被供應商拒絕：
 用 `/new` 開新的 session，把要延續的事寫在第一句話裡。
 
@@ -667,10 +676,19 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 （只留最新 2 個）。還是太大時，供應商會拒絕，這一輪失敗。請模型一次讀少一點（指定行數、先用 `list_dir` 看），
 或把工作拆成幾輪。
 
-### 每次呼叫模型前都印 `── compacted ...` 或 `── cleared ...`
+### `── not compacted: the earlier turns are N% of each call, too little to summarize; ... ──`
 
-`HARE_CONTEXT_TOKENS` 設得太小：只是 system prompt 和工具說明就超過可用空間的 80%，壓縮也救不回來。
-把它設成模型真正的 context 大小（預設 `128000`）。
+context 快滿了，但能摘要的對話太少，摘要只會讓它更大，所以沒做（[context 快滿時](#context-快滿時)）。每個 session 只印一次。
+後面說 system prompt 和工具說明佔多少：
+
+- 結尾有 `is the context (N tokens) the model's?`：只是 system prompt 和工具說明就超過可用空間的 80%，
+  `HARE_CONTEXT_TOKENS` 設得太小。把它設成模型真正的 context 大小（預設 `128000`）。
+- 沒有那句：佔滿的是最近兩輪的原文，例如剛讀了很大的檔案。這一輪結束後對話往前走，就又可以摘要；
+  需要時用 `hare tui` 的 `/compact`。
+
+### 每次呼叫模型前都印 `── cleared ...`
+
+`HARE_CONTEXT_TOKENS` 設得太小，或每一輪都讀很大的檔案。前者把它設成模型真正的 context 大小（預設 `128000`）。
 
 ### `hare: Cannot compact: nothing to compact yet: the last turn is always kept`
 

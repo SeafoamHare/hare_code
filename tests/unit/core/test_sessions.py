@@ -815,10 +815,11 @@ async def two_turns(registry: SessionRegistry, workspace: Path) -> tuple[str, Fa
     connection = FakeConnection()
     session_id = await create(registry, workspace)
     await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
-    for text in ("first", "second"):
+    # The first is longer than a summary and its mark: summarizing it makes room.
+    for done, text in enumerate(("first " + "word " * 60, "second"), start=1):
         await registry.start_turn(TurnStartCommand(session_id=session_id, text=text), connection)
         async with asyncio.timeout(2):
-            while connection.kinds.count("turn.finished") < (1 if text == "first" else 2):
+            while connection.kinds.count("turn.finished") < done:
                 connection._changed.clear()
                 await connection._changed.wait()
     return session_id, connection

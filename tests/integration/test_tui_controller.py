@@ -973,7 +973,8 @@ async def test_compact_summarizes_the_watched_sessions_earlier_turns(
         assert not await tui.submit("/compact")
         assert view.notices[-1] == ("No session is being watched.", True)
 
-        await tui.submit("first")
+        # Longer than a summary and its mark, so summarizing it makes room.
+        await tui.submit("first " + "word " * 60)
         (session_id,) = view.sessions
         await until(
             lambda: view.sessions[session_id].turns == 1 and state(view, session_id) == "idle"
