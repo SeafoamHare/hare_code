@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from hare_code.agent.compact import CANCELLED
 from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
@@ -542,3 +543,15 @@ def test_a_failed_compaction_says_why_and_that_the_turn_goes_on() -> None:
     assert render(event) == (
         "── compaction failed: RuntimeError: 503 Service Unavailable...; going on without it ──\n"
     )
+
+
+def test_a_compaction_cancelled_between_turns_says_nothing_changed() -> None:
+    event = HistoryCompacted(
+        turn=None,
+        summary=None,
+        error=CANCELLED,
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=900,
+    )
+    assert render(event) == "── compaction cancelled; the history is as it was ──\n"

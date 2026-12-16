@@ -1,6 +1,6 @@
 # 對話紀錄的壓縮：context 接近上限時
 
-狀態：設計中（S7）。
+狀態：已實作（S7，分支 `S7`）。實作時改變或補充的決定，記在 [13. 實作時的決定](#13-實作時的決定)。用法見 [RUNBOOK](../RUNBOOK.md#context-快滿時)。
 
 前提：history 是只會變長的 `list[Message]`，每次呼叫 LLM 都整份送出（`agent/messages.py`、`agent/loop.py`）；
 `AgentRunner` 擁有它（`agent/runner.py`）。session 檔記下每個事件，恢復時由 `agent/resume.py` 從事件重建 history。
@@ -266,7 +266,12 @@ class Compactor:
     def turns_to_summarize(self, history: Sequence[Message]) -> int: ...  # 沒有時 CompactionError
 
     async def compact(
-        self, history: list[Message], *, llm: LLM, events: EventSink, base_chars: int = 0,
+        self,
+        history: list[Message],
+        *,
+        llm: LLM,
+        events: EventSink,
+        base_chars: int = 0,
         focus: str | None = None,
     ) -> None: ...  # 手動，在 turn 之間；事件的 turn 是 None
 ```
@@ -329,6 +334,25 @@ class Compactor:
 5. 第二層：摘要的呼叫、`history.compacted`、失敗與取消；只有一輪時第一層更積極（`KEEP_RESULTS` 降到 2）。
 6. 手動：`AgentRunner.compact`、`session.compact`、`hare tui` 的 `/compact`。
 7. RUNBOOK 加一節「context 快滿時」，README 更新；`make docs`。
+
+## 13. 實作時的決定
+
+- **清完之後不改用字元數重估。** 原本清過就忘掉上一次呼叫的用量；但英文用 2 個字元一個 token 算會高估一倍，
+  清完明明夠了還是去摘要。改成從供應商的數字扣掉清掉的部分，以 4 個字元一個 token 扣（[4](#4-第一層清掉舊的工具結果)）。
+- **模型還沒讀過的結果不清。** 實際跑時，更積極的第一層（只留 2 個）把最後一則訊息裡、剛執行完的結果也清了，
+  模型回答「0 lines」。最後一則訊息裡的結果一律保留（[4](#4-第一層清掉舊的工具結果)）。
+- **只有兩輪時，只保留正在跑的這一輪。** `KEEP_TURNS = 2` 切不出東西時，先試只保留這一輪，都不行才把結果清到剩 2 個
+  （[5.1](#51-切在哪裡)）。
+- **摘要的用量算進這一輪。** `before_call` 回傳摘要呼叫的 `Usage`，loop 把它加進 `turn.finished` 的 `usage`；
+  畫面在 `── compacted ──` 下面多一行 `summary  in … out …`。
+- **`session.compact` 一開始就回覆。** 原本設想做完才回 `tokens_before`、`tokens_after`。摘要可能比 RPC 的逾時還久，
+  也要能用 `turn.cancel` 停下，所以和 `turn.start` 一樣在 task 裡跑，回 `{"turns_summarized": N}`，結果看事件
+  （[6](#6-手動壓縮compact)）。不能做時回新的錯誤碼 `CANNOT_COMPACT`（1005），不和 `TURN_IN_PROGRESS` 混在一起。
+- **手動壓縮的事件沒有 turn。** `history.cleared`、`history.compacted` 的 `turn` 是 `null`；摘要的用量直接加進 session 的 `usage`
+  （hare-core 的摘要、`resume`）。被取消時發 `history.compacted`，`error` 是 `cancelled`，畫面印
+  `── compaction cancelled; the history is as it was ──`。
+- **假 LLM 會摘要。** system prompt 是 `SUMMARY_PROMPT` 時回一行 `(fake LLM) summary of N characters`；讀使用者的話時跳過摘要。
+  `toolu_NNN` 的編號改從 history 裡最大的那個往上數：原本用呼叫的個數，摘要之後個數變少，會重複用到還在 history 裡的 id。
 
 ## 參考
 
