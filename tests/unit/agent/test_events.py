@@ -14,6 +14,8 @@ from hare_code.agent.events import (
     EventBus,
     LLMReplied,
     LLMRequested,
+    MemoryLoaded,
+    MemorySource,
     Record,
     RecordingSink,
     SessionResumed,
@@ -59,6 +61,19 @@ ONE_OF_EACH: list[AgentEvent] = [
     TurnFinished(turn=1, steps=2),
     TurnFailed(turn=1, error="MaxStepsExceededError: no final answer after 20 LLM calls"),
     TurnCancelled(turn=1),
+    MemoryLoaded(
+        sources=(
+            MemorySource(
+                layer="project",
+                kind="instructions",
+                path="/work/HARE.md",
+                size=21,
+                sha256="5" * 64,
+                truncated=False,
+                error=None,
+            ),
+        )
+    ),
     SessionStarted(
         session_id="s-1",
         workspace="/work",
@@ -228,7 +243,7 @@ def test_recording_sink_and_null_sink() -> None:
 
 
 def test_settings_drop_the_event_type() -> None:
-    started = ONE_OF_EACH[-2]
+    started = ONE_OF_EACH[-2]  # the last two are the session's opening events
     assert isinstance(started, SessionStarted)
     settings = started.settings()
     assert type(settings) is SessionSettings

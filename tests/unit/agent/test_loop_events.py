@@ -12,6 +12,7 @@ from hare_code.agent.events import (
     EventBus,
     LLMReplied,
     LLMRequested,
+    MemoryLoaded,
     Record,
     RecordingSink,
     SessionSettings,
@@ -115,8 +116,9 @@ async def test_turns_are_numbered(tools: ToolRegistry) -> None:
     await run_turn(history, "first", llm=llm, tools=tools, system=SYSTEM, events=sink)
     await run_turn(history, "second", llm=llm, tools=tools, system=SYSTEM, events=sink)
 
-    assert [e.turn for e in sink.events if not isinstance(e, SessionSettings)] == [1] * 4 + [2] * 4
-    assert not any(isinstance(e, SessionSettings) for e in sink.events)  # the runner's own
+    no_turn = SessionSettings | MemoryLoaded  # the runner's own
+    assert [e.turn for e in sink.events if not isinstance(e, no_turn)] == [1] * 4 + [2] * 4
+    assert not any(isinstance(e, no_turn) for e in sink.events)
 
 
 async def test_step_limit_fails_the_turn_and_the_next_turn_is_numbered_on(

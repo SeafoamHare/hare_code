@@ -835,6 +835,7 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 | `workspace` | `string` | 是 |  |  |
 | `llm_name` | `string` | 是 |  |  |
 | `session_file` | `string` \| `null` | 是 |  |  |
+| `opened_seq` | `integer` | 是 |  | > 0 |
 
 <details><summary>JSON Schema</summary>
 
@@ -872,13 +873,20 @@ There is no API key field on purpose: keys live only in hare-core's environment.
       ],
       "description": "null when not recording; feed to `hare replay`",
       "title": "Session File"
+    },
+    "opened_seq": {
+      "description": "seq of the session.started or session.resumed this call wrote. Subscribe with it as since_seq to see what follows it (memory.loaded), but none of what came before",
+      "exclusiveMinimum": 0,
+      "title": "Opened Seq",
+      "type": "integer"
     }
   },
   "required": [
     "session_id",
     "workspace",
     "llm_name",
-    "session_file"
+    "session_file",
+    "opened_seq"
   ],
   "title": "SessionCreatedResult",
   "type": "object"
@@ -1024,6 +1032,7 @@ means hare-core's default. Approvals given with allow_session are asked again.
 | `workspace` | `string` | 是 |  |  |
 | `llm_name` | `string` | 是 |  |  |
 | `session_file` | `string` \| `null` | 是 |  |  |
+| `opened_seq` | `integer` | 是 |  | > 0 |
 
 <details><summary>JSON Schema</summary>
 
@@ -1061,13 +1070,20 @@ means hare-core's default. Approvals given with allow_session are asked again.
       ],
       "description": "null when not recording; feed to `hare replay`",
       "title": "Session File"
+    },
+    "opened_seq": {
+      "description": "seq of the session.started or session.resumed this call wrote. Subscribe with it as since_seq to see what follows it (memory.loaded), but none of what came before",
+      "exclusiveMinimum": 0,
+      "title": "Opened Seq",
+      "type": "integer"
     }
   },
   "required": [
     "session_id",
     "workspace",
     "llm_name",
-    "session_file"
+    "session_file",
+    "opened_seq"
   ],
   "title": "SessionCreatedResult",
   "type": "object"
@@ -1719,6 +1735,129 @@ Every event before it happened before the session was last closed.
     "task_list"
   ],
   "title": "SessionResumedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `memory.loaded`
+
+#### event: `MemoryLoadedEvent`
+
+Right after session.started or session.resumed, when the session found any
+instruction or memory file: which files its system prompt was made with. What they
+say is not sent.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `type` | `"memory.loaded"` | 是 | `"memory.loaded"` |  |
+| `sources` | array[`MemoryFile`] | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "MemoryFile": {
+      "additionalProperties": false,
+      "description": "An instruction or memory file the session found as it started.",
+      "properties": {
+        "layer": {
+          "description": "global: the user's own, for every project; project: this workspace's",
+          "enum": [
+            "global",
+            "project"
+          ],
+          "title": "Layer",
+          "type": "string"
+        },
+        "kind": {
+          "description": "instructions: written by people (HARE.md); memory: a MEMORY.md index the model keeps",
+          "enum": [
+            "instructions",
+            "memory"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "description": "Where it is; the home directory as ~",
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes in the whole file; 0 when not read",
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Of the whole file; null when not read",
+          "title": "Sha256"
+        },
+        "truncated": {
+          "description": "Only its first part went into the system prompt",
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it was not read; null when it was",
+          "title": "Error"
+        }
+      },
+      "required": [
+        "layer",
+        "kind",
+        "path",
+        "size",
+        "sha256",
+        "truncated",
+        "error"
+      ],
+      "title": "MemoryFile",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Right after session.started or session.resumed, when the session found any\ninstruction or memory file: which files its system prompt was made with. What they\nsay is not sent.",
+  "properties": {
+    "type": {
+      "const": "memory.loaded",
+      "default": "memory.loaded",
+      "title": "Type",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/MemoryFile"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sources"
+  ],
+  "title": "MemoryLoadedEvent",
   "type": "object"
 }
 ```
@@ -3374,6 +3513,107 @@ session.close, or hare-core shutting down, ended the session.
       "title": "LLMRequestedEvent",
       "type": "object"
     },
+    "MemoryFile": {
+      "additionalProperties": false,
+      "description": "An instruction or memory file the session found as it started.",
+      "properties": {
+        "layer": {
+          "description": "global: the user's own, for every project; project: this workspace's",
+          "enum": [
+            "global",
+            "project"
+          ],
+          "title": "Layer",
+          "type": "string"
+        },
+        "kind": {
+          "description": "instructions: written by people (HARE.md); memory: a MEMORY.md index the model keeps",
+          "enum": [
+            "instructions",
+            "memory"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "description": "Where it is; the home directory as ~",
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes in the whole file; 0 when not read",
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Of the whole file; null when not read",
+          "title": "Sha256"
+        },
+        "truncated": {
+          "description": "Only its first part went into the system prompt",
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it was not read; null when it was",
+          "title": "Error"
+        }
+      },
+      "required": [
+        "layer",
+        "kind",
+        "path",
+        "size",
+        "sha256",
+        "truncated",
+        "error"
+      ],
+      "title": "MemoryFile",
+      "type": "object"
+    },
+    "MemoryLoadedEvent": {
+      "additionalProperties": false,
+      "description": "Right after session.started or session.resumed, when the session found any\ninstruction or memory file: which files its system prompt was made with. What they\nsay is not sent.",
+      "properties": {
+        "type": {
+          "const": "memory.loaded",
+          "default": "memory.loaded",
+          "title": "Type",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/MemoryFile"
+          },
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sources"
+      ],
+      "title": "MemoryLoadedEvent",
+      "type": "object"
+    },
     "SessionClosedEvent": {
       "additionalProperties": false,
       "description": "session.close, or hare-core shutting down, ended the session.",
@@ -4012,6 +4252,7 @@ session.close, or hare-core shutting down, ended the session.
       "approval.resolved": "#/$defs/ApprovalResolvedEvent",
       "llm.replied": "#/$defs/LLMRepliedEvent",
       "llm.requested": "#/$defs/LLMRequestedEvent",
+      "memory.loaded": "#/$defs/MemoryLoadedEvent",
       "session.closed": "#/$defs/SessionClosedEvent",
       "session.created": "#/$defs/SessionCreatedEvent",
       "session.resumed": "#/$defs/SessionResumedEvent",
@@ -4032,6 +4273,9 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/SessionResumedEvent"
+    },
+    {
+      "$ref": "#/$defs/MemoryLoadedEvent"
     },
     {
       "$ref": "#/$defs/TurnStartedEvent"

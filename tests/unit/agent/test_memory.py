@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from hare_code.agent.events import MemoryLoaded, MemorySource
 from hare_code.agent.memory import (
     INDEX_MAX_BYTES,
     INDEX_MAX_LINES,
@@ -316,3 +317,51 @@ def test_an_unreadable_index_says_so(workspace: Path, home: Path) -> None:
     (home / "memory" / "global" / "MEMORY.md").write_bytes(b"\xff")
     text = load(workspace, memory_dir=home / "memory").render()
     assert "## global/MEMORY.md\n(could not be read: " in text
+
+
+# ---- memory.loaded (memory.md 6)
+
+
+def test_nothing_found_is_no_event(workspace: Path, home: Path) -> None:
+    assert (
+        load(workspace, instructions=home / "HARE.md", memory_dir=home / "memory").event() is None
+    )
+
+
+def test_the_event_names_what_was_read_and_what_could_not_be(
+    workspace: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(home))
+    (home / "HARE.md").write_bytes(b"\xff")
+    data = "z" * (INSTRUCTIONS_MAX_BYTES + 1)
+    (workspace / "HARE.md").write_text(data)
+    event = load(workspace, instructions=home / "HARE.md").event()
+    assert event == MemoryLoaded(
+        sources=(
+            MemorySource(
+                layer="global",
+                kind="instructions",
+                path="~/HARE.md",
+                size=0,
+                sha256=None,
+                truncated=False,
+                error="not UTF-8 text",
+            ),
+            MemorySource(
+                layer="project",
+                kind="instructions",
+                path=str(workspace / "HARE.md"),
+                size=len(data),
+                sha256=hashlib.sha256(data.encode()).hexdigest(),
+                truncated=True,
+                error=None,
+            ),
+        )
+    )
+
+
+def test_a_missing_file_is_left_out_of_the_event(workspace: Path, home: Path) -> None:
+    (workspace / "HARE.md").write_text("project rule\n")
+    event = load(workspace, instructions=home / "HARE.md").event()
+    assert event is not None
+    assert [s.layer for s in event.sources] == ["project"]

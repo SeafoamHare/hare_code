@@ -232,6 +232,7 @@ def test_turn_start_rejects_blank_text(text: str) -> None:
                 "workspace": "/work",
                 "llm_name": "fake LLM",
                 "session_file": None,
+                "opened_seq": 1,
             },
         ),
         (SubscribedResult, {"last_seq": 0, "turn_running": False, "replay_from": None}),

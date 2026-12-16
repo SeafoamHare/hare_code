@@ -92,6 +92,32 @@ class SessionResumedEvent(_SessionSettings):
     type: Literal["session.resumed"] = "session.resumed"
 
 
+class MemoryFile(_Model):
+    """An instruction or memory file the session found as it started."""
+
+    layer: Literal["global", "project"] = Field(
+        description="global: the user's own, for every project; project: this workspace's"
+    )
+    kind: Literal["instructions", "memory"] = Field(
+        description="instructions: written by people (HARE.md); memory: a MEMORY.md index "
+        "the model keeps"
+    )
+    path: str = Field(min_length=1, description="Where it is; the home directory as ~")
+    size: NonNegativeInt = Field(description="Bytes in the whole file; 0 when not read")
+    sha256: str | None = Field(description="Of the whole file; null when not read")
+    truncated: bool = Field(description="Only its first part went into the system prompt")
+    error: str | None = Field(description="Why it was not read; null when it was")
+
+
+class MemoryLoadedEvent(_Model):
+    """Right after session.started or session.resumed, when the session found any
+    instruction or memory file: which files its system prompt was made with. What they
+    say is not sent."""
+
+    type: Literal["memory.loaded"] = "memory.loaded"
+    sources: tuple[MemoryFile, ...] = Field(min_length=1)
+
+
 class _TurnEvent(_Model):
     turn: PositiveInt = Field(description="1 for the first turn of a session")
 
@@ -250,6 +276,7 @@ class SessionClosedEvent(_Model):
 type Event = Annotated[
     SessionStartedEvent
     | SessionResumedEvent
+    | MemoryLoadedEvent
     | TurnStartedEvent
     | LLMRequestedEvent
     | LLMRepliedEvent

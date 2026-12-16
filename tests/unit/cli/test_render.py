@@ -17,6 +17,8 @@ from hare_code.agent.events import (
     EventBus,
     LLMReplied,
     LLMRequested,
+    MemoryLoaded,
+    MemorySource,
     Record,
     SessionResumed,
     SessionStarted,
@@ -114,6 +116,42 @@ def test_session_started_prints_nothing_and_a_resume_prints_a_divider() -> None:
     )
     assert render(SessionStarted(**settings)) == ""  # type: ignore[arg-type]
     assert render(SessionResumed(**settings)) == "── resumed ──\n"  # type: ignore[arg-type]
+
+
+def _source(layer: str, kind: str, path: str, **fields: object) -> MemorySource:
+    values: dict[str, object] = dict(size=10, sha256="0" * 64, truncated=False, error=None)
+    values.update(fields)
+    return MemorySource(layer=layer, kind=kind, path=path, **values)  # type: ignore[arg-type]
+
+
+def test_memory_loaded_names_the_files_in_one_line() -> None:
+    event = MemoryLoaded(
+        sources=(
+            _source("global", "instructions", "~/.hare/HARE.md"),
+            _source("project", "instructions", "/work/HARE.md", truncated=True),
+            _source("project", "memory", "~/.hare/memory/projects/work-0/MEMORY.md"),
+        )
+    )
+    assert render(event) == "memory: ~/.hare/HARE.md, HARE.md (cut), project/MEMORY.md\n"
+
+
+def test_a_file_that_could_not_be_read_is_flagged() -> None:
+    event = MemoryLoaded(
+        sources=(
+            _source(
+                "global",
+                "instructions",
+                "~/.hare/HARE.md",
+                size=0,
+                sha256=None,
+                error="not UTF-8 text",
+            ),
+            _source("project", "instructions", "/work/HARE.md"),
+        )
+    )
+    assert render(event) == (
+        "memory: HARE.md\n! memory: ~/.hare/HARE.md not read: not UTF-8 text\n"
+    )
 
 
 def test_user_text_can_be_hidden_for_an_interactive_prompt() -> None:

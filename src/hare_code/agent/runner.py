@@ -27,7 +27,14 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hare_code.agent.events import EventBus, Handler, Record, SessionEvent, TurnStarted
+from hare_code.agent.events import (
+    EventBus,
+    Handler,
+    MemoryLoaded,
+    Record,
+    SessionEvent,
+    TurnStarted,
+)
 from hare_code.agent.llm import LLM
 from hare_code.agent.loop import DEFAULT_MAX_STEPS, run_turn
 from hare_code.agent.messages import Message
@@ -66,11 +73,13 @@ class AgentRunner:
         recorder: JsonlRecorder | None = None,
         replay_size: int = REPLAY_BUFFER_EVENTS,
         opening: SessionEvent | None = None,
+        memory: MemoryLoaded | None = None,
         restored: Restored | None = None,
     ) -> None:
         """opening: session.started, or session.resumed with `restored`, emitted at once,
         so it comes before any turn. A subscriber that comes later and wants it subscribes
-        with since_seq=0.
+        with since_seq=0. memory: memory.loaded, the files `system` was made with, emitted
+        right after it.
 
         restored: a session resumed from its file (agent.resume). The history, the turn
         count and the seq go on from it, and its last records are in the replay buffer.
@@ -99,8 +108,19 @@ class AgentRunner:
         if restored is not None and restored.open_turn is not None:
             for event in closing_events(restored.open_turn):
                 self._bus.emit(event)
+        self._opening_seq: int | None = None
         if opening is not None:
             self._bus.emit(opening)
+            self._opening_seq = self._bus.last_seq
+        if memory is not None:
+            self._bus.emit(memory)
+
+    @property
+    def opening_seq(self) -> int | None:
+        """seq of the opening event; None without one. A client that subscribes with this
+        as since_seq sees what this run of the session began with (memory.loaded), but not
+        what came before it."""
+        return self._opening_seq
 
     @property
     def turns(self) -> int:

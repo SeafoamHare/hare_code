@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hare_code.agent.events import Record
+from hare_code.agent.events import MemoryLoaded, MemorySource, Record, SessionStarted
 from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
 from hare_code.agent.recorder import JsonlRecorder, read_records
@@ -303,6 +303,49 @@ async def test_every_event_goes_to_the_session_file(tools: ToolRegistry, tmp_pat
     await runner.aclose()
 
     assert list(read_records(path)) == seen.records
+
+
+async def test_memory_loaded_comes_right_after_the_opening(tools: ToolRegistry) -> None:
+    opening = SessionStarted(
+        session_id="s-1",
+        workspace="/work",
+        llm="echo",
+        model=None,
+        bash="off",
+        write="off",
+        max_steps=20,
+        task_list=None,
+    )
+    loaded = MemoryLoaded(
+        sources=(
+            MemorySource(
+                layer="project",
+                kind="instructions",
+                path="/work/HARE.md",
+                size=5,
+                sha256="0" * 64,
+                truncated=False,
+                error=None,
+            ),
+        )
+    )
+    runner = AgentRunner(
+        llm=ScriptedLLM([assistant("hi")]),
+        tools=tools,
+        system=SYSTEM,
+        opening=opening,
+        memory=loaded,
+    )
+    assert runner.opening_seq == 1
+    seen = Collect()
+    runner.subscribe(seen, since_seq=runner.opening_seq)  # what a chat shows at its start
+    await run(runner, "hello")
+    await runner.aclose()
+    assert [r.event.type for r in seen.records][:2] == ["memory.loaded", "turn.started"]
+
+
+def test_without_an_opening_there_is_no_opening_seq(tools: ToolRegistry) -> None:
+    assert scripted(tools).opening_seq is None
 
 
 async def test_aclose_cancels_the_turn_and_closes_the_session_file(

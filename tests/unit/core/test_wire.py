@@ -13,6 +13,8 @@ from hare_code.agent.events import (
     ApprovalResolved,
     LLMReplied,
     LLMRequested,
+    MemoryLoaded,
+    MemorySource,
     Record,
     SessionResumed,
     SessionStarted,
@@ -74,10 +76,39 @@ SETTINGS = dict[str, typing.Any](
 )
 SESSION_EVENTS: list[AgentEvent] = [SessionStarted(**SETTINGS), SessionResumed(**SETTINGS)]
 
+LOADED = MemoryLoaded(
+    sources=(
+        MemorySource(
+            layer="global",
+            kind="instructions",
+            path="~/.hare/HARE.md",
+            size=12,
+            sha256="a" * 64,
+            truncated=True,
+            error=None,
+        ),
+        MemorySource(
+            layer="project",
+            kind="instructions",
+            path="/work/HARE.md",
+            size=0,
+            sha256=None,
+            truncated=False,
+            error="not UTF-8 text",
+        ),
+    )
+)
+
 
 def test_every_agent_event_type_is_covered() -> None:
     union = typing.get_args(typing.get_args(AgentEvent.__value__)[0])
-    assert {type(e) for e in ONE_OF_EACH + SESSION_EVENTS} == set(union)
+    assert {type(e) for e in [*ONE_OF_EACH, *SESSION_EVENTS, LOADED]} == set(union)
+
+
+def test_memory_loaded_carries_every_source_field_for_field() -> None:
+    got = wire_event(LOADED)
+    assert isinstance(got, wire.MemoryLoadedEvent)
+    assert got.model_dump() == LOADED.model_dump()
 
 
 @pytest.mark.parametrize("event", SESSION_EVENTS, ids=lambda e: e.type)

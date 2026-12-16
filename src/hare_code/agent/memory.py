@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from hare_code.agent.events import MemoryLoaded, MemorySource
 from hare_code.agent.policy import Rule, Subject
 
 log = logging.getLogger(__name__)
@@ -125,6 +126,23 @@ class Memory:
             sources.append(_load("global", "memory", global_index, INDEX_MAX_BYTES))
             sources.append(_load("project", "memory", project_index, INDEX_MAX_BYTES))
         return cls(tuple(sources), memory_dir, key)
+
+    def event(self) -> MemoryLoaded | None:
+        """memory.loaded: every file that was found, read or not; None when none was."""
+        found = tuple(
+            MemorySource(
+                layer=s.layer,
+                kind=s.kind,
+                path=_shown(s.path),
+                size=s.size,
+                sha256=s.sha256,
+                truncated=s.truncated,
+                error=s.error,
+            )
+            for s in self.sources
+            if s.text is not None or s.error is not None
+        )
+        return MemoryLoaded(sources=found) if found else None
 
     def render(self) -> str:
         """The text that follows the fixed system prompt; "" when there is nothing to add."""

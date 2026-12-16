@@ -1,6 +1,6 @@
 # 記憶的分層：global、project、session
 
-狀態：實作中（S6，分支 `S6`）：第 2、3 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
+狀態：實作中（S6，分支 `S6`）：第 2 到 4 步已完成。實作時改變或補充的決定，記在 [12. 實作時的決定](#12-實作時的決定)。
 
 前提：一個 session 的 system prompt 由 `agent_setup.system_prompt` 每次重新組出來，不寫進 session 檔
 （`SessionSettings` 的說明：「made again from these, by the code of the day」）；工具都聲明 `effect`、`idempotent`、`subject`
@@ -217,7 +217,7 @@ deny  = ["memory_write(global/**)"]    # 不讓模型改全域的記憶
 
 ## 6. 記下載入了什麼：`memory.loaded`
 
-在 `session.started` 或 `session.resumed` 之後、第一個 turn 之前，寫一筆：
+在 `session.started` 或 `session.resumed` 之後、第一個 turn 之前，有找到任何檔案時寫一筆：
 
 ```python
 class MemorySource(_Model):
@@ -232,15 +232,20 @@ class MemorySource(_Model):
 
 class MemoryLoaded(_Model):
     type: Literal["memory.loaded"] = "memory.loaded"
-    sources: tuple[MemorySource, ...]
+    sources: tuple[MemorySource, ...]  # 至少一個
 ```
 
 - 只記來源和 hash，不記內容：內容可能很長，也可能有使用者不想留在 session 檔裡的東西；要看當時的內容，對照 hash 找版本。
 - 不放進 `SessionSettings`：settings 是「重建這個 session 需要的東西」，指示和記憶是每次重新讀的。
 - 恢復 session 時，舊的 `memory.loaded` 照常讀過、不使用（`resume.py` 只需要認得這個 type）。
-- 透過 `core/wire.py` 轉成 wire event；`hare chat` 開始時印一行
-  `memory: ~/.hare/HARE.md, HARE.md, project/MEMORY.md (12 lines)`，`hare tui` 和 `hare replay` 照同樣的方式顯示一行。
-- trace 照常記下這個事件。
+- 透過 `core/wire.py` 轉成 wire event `memory.loaded`；`hare chat` 開始時印一行，`hare tui` 和 `hare replay` 照同樣的方式顯示：
+
+```text
+memory: ~/.hare/HARE.md, HARE.md (cut), project/MEMORY.md
+! memory: ~/.hare/other.md not read: not UTF-8 text
+```
+
+- trace 照常記下這個事件，只記路徑、大小、是否截斷和錯誤。
 
 ## 7. 程式結構
 
@@ -369,6 +374,17 @@ def project_key(workspace: Path) -> str: ...
   `hare chat --local` 照常從 `config.instructions` 讀，測試的 `home` fixture 把 `HARE_INSTRUCTIONS` 設成空字串。
 - **`load_memory` 收 `instructions` 這個路徑，不收整個 `Config`**：`SessionRegistry` 手上的是路徑，`hare chat --local` 傳
   `config.instructions`，兩邊不必各自造一份 `Config`。
+
+- **什麼都沒找到時不寫 `memory.loaded`。** 「找到」是讀到了或讀不了；不存在的檔案不算。這樣沒有指示檔的 session，
+  session 檔和每個 client 的輸出都和以前一字不差，既有的測試和使用者看到的東西都不變。稽核時，沒有這一筆就表示什麼都沒讀。
+- **`sources` 只放找到的檔案**，不放不存在的：「沒有 `~/.hare/HARE.md`」不是值得記下的事。
+- **`session.create` / `session.resume` 的回覆多了 `opened_seq`**：這次寫下的 `session.started` 或 `session.resumed` 的 seq。
+  `memory.loaded` 在 session 建好時就發出了，比 client 訂閱還早；原本 `hare chat` 訂閱時不 replay，看不到它。
+  現在 `hare chat` 用 `since_seq=opened_seq` 訂閱：看得到開場之後的事件（`memory.loaded`），看不到之前的（恢復的 session 的舊對話）。
+  `hare chat --local` 用 `AgentRunner.opening_seq` 做同一件事。`hare tui` 本來就用 `since_seq=0`，不用改。
+- **`AgentRunner` 多了 `memory=`**，在 `opening` 之後立刻發出，和 `opening` 一樣在任何 turn 之前。
+- **畫面上的名稱**：全域的指示檔顯示路徑，專案的顯示 `HARE.md`，記憶索引顯示 `global/MEMORY.md`、`project/MEMORY.md`；
+  截斷的加 `(cut)`。原本設計的 `(12 lines)` 沒做：事件不帶行數，為了顯示多加一個欄位不划算。
 
 ## 參考
 

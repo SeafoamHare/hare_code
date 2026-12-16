@@ -20,6 +20,8 @@ from hare_code.protocol.events import (
     EventParams,
     LLMRepliedEvent,
     LLMRequestedEvent,
+    MemoryFile,
+    MemoryLoadedEvent,
     SessionClosedEvent,
     SessionCreatedEvent,
     SessionResumedEvent,
@@ -87,7 +89,7 @@ EXAMPLES: list[Event] = [
 ]
 
 
-# ---- the two events of a session's stream that belong to no turn ----
+# ---- the three events of a session's stream that belong to no turn ----
 
 SESSION_EXAMPLES: list[Event] = [
     SessionStartedEvent(
@@ -107,6 +109,28 @@ SESSION_EXAMPLES: list[Event] = [
         write="allow",
         max_steps=5,
         task_list=None,
+    ),
+    MemoryLoadedEvent(
+        sources=(
+            MemoryFile(
+                layer="global",
+                kind="instructions",
+                path="~/.hare/HARE.md",
+                size=120,
+                sha256="3f9a" * 16,
+                truncated=False,
+                error=None,
+            ),
+            MemoryFile(
+                layer="project",
+                kind="instructions",
+                path="/work/HARE.md",
+                size=0,
+                sha256=None,
+                truncated=False,
+                error="not UTF-8 text",
+            ),
+        )
     ),
 ]
 
@@ -161,6 +185,7 @@ def test_event_types_match_the_agent_events() -> None:
     assert {e.type for e in EXAMPLES + SESSION_EXAMPLES} == {
         "session.started",
         "session.resumed",
+        "memory.loaded",
         "turn.started",
         "llm.requested",
         "llm.replied",

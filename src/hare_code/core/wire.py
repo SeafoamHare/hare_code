@@ -32,6 +32,7 @@ from hare_code.agent.events import (
     ApprovalResolved,
     LLMReplied,
     LLMRequested,
+    MemoryLoaded,
     Record,
     SessionResumed,
     SessionStarted,
@@ -67,6 +68,8 @@ def wire_event(event: AgentEvent) -> Event:
             return wire.SessionStartedEvent.model_validate(_settings(event))
         case SessionResumed():
             return wire.SessionResumedEvent.model_validate(_settings(event))
+        case MemoryLoaded():
+            return wire.MemoryLoadedEvent.model_validate(event.model_dump())
         case TurnStarted():
             return wire.TurnStartedEvent(turn=event.turn, text=event.text)
         case LLMRequested():

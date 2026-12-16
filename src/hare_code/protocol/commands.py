@@ -151,6 +151,11 @@ class SessionCreatedResult(_Payload):
     workspace: str = Field(description="The workspace as hare-core resolved it")
     llm_name: str = Field(description="For display, e.g. `NIM z-ai/glm-5.3-flash`")
     session_file: str | None = Field(description="null when not recording; feed to `hare replay`")
+    opened_seq: PositiveInt = Field(
+        description="seq of the session.started or session.resumed this call wrote. "
+        "Subscribe with it as since_seq to see what follows it (memory.loaded), "
+        "but none of what came before"
+    )
 
 
 class SessionSubscribeCommand(_SessionCommand):

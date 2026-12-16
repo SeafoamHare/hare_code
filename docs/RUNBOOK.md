@@ -510,6 +510,14 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
 - 專案的 `HARE.md` 可以是 symlink，例如 `ln -s AGENTS.md HARE.md` 沿用其他工具的指示檔；但指到 workspace 以外的不讀。
   `read_file` 的拒絕規則也適用：指到 `.env` 的不讀；不想讀某個 repo 的 `HARE.md`，加 `deny = ["read_file(HARE.md)"]`。
 - 讀不了的檔案（不是 UTF-8、是目錄）跳過，session 照常開始，log 裡有一行 `cannot read ...`。
+- 有讀到檔案時，`hare chat`、`hare tui` 和 `hare replay` 在 session 一開始顯示讀了哪些；讀不了的另起一行說明原因：
+
+  ```text
+  memory: ~/.hare/HARE.md, HARE.md
+  ! memory: ~/.hare/HARE.md not read: not UTF-8 text
+  ```
+
+  session 檔裡的 `memory.loaded` 記下每個檔案的路徑、大小和 SHA-256，不記內容；之後想知道某次對話用的是哪一版，對照 hash。
 
 ## 故障排查
 

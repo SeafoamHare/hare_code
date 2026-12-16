@@ -72,6 +72,8 @@ from hare_code.protocol.events import (
     ApprovalResolvedEvent,
     Event,
     LLMRepliedEvent,
+    MemoryFile,
+    MemoryLoadedEvent,
     SessionResumedEvent,
     TokenUsage,
     ToolCall,
@@ -165,6 +167,13 @@ class TerminalRenderer:
                 self._end_turn(usage)
             case SessionResumedEvent():
                 self._line("── resumed ──")
+            case MemoryLoadedEvent(sources=sources):
+                read = [_memory_name(s) + (" (cut)" if s.truncated else "") for s in sources]
+                if names := [n for n, s in zip(read, sources, strict=True) if s.error is None]:
+                    self._line(f"memory: {', '.join(names)}")
+                for source in sources:
+                    if source.error is not None:
+                        self._line(f"! memory: {_memory_name(source)} not read: {source.error}")
             case _:
                 pass  # session.started, llm.requested, and hare-core's overview events
 
@@ -209,6 +218,13 @@ class TerminalRenderer:
 
     def _line(self, text: str) -> None:
         print(visible(text), file=self._out, flush=True)
+
+
+def _memory_name(source: MemoryFile) -> str:
+    """`~/.hare/HARE.md`, `HARE.md` (the workspace's), `project/MEMORY.md`."""
+    if source.kind == "memory":
+        return f"{source.layer}/MEMORY.md"
+    return "HARE.md" if source.layer == "project" else source.path
 
 
 def describe_usage(usage: TokenUsage, label: str = "tokens") -> str:

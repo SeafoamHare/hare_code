@@ -155,3 +155,24 @@ def test_two_chats_at_once_each_see_and_record_only_their_own_session(
         assert ends == ["turn.started", "turn.finished"] * 2
         assert f"from-{other}" not in path.read_text()
         assert f"from {other}" not in path.read_text()
+
+
+def test_hare_core_starts_each_session_with_the_users_instructions(
+    start_agent: StartAgent, free_port: Callable[[], int], run_hare: RunHare, tmp_path: Path
+) -> None:
+    # The whole way from HARE_INSTRUCTIONS to a session (docs/design/memory.md 4.1): hare-core
+    # reads the user's HARE.md and the workspace's for each session, and records which.
+    mine = tmp_path / "mine.md"
+    mine.write_text("answer in Traditional Chinese\n")
+    (tmp_path / "HARE.md").write_text("run tests with make verify\n")  # the chat's workspace
+    port = free_port()
+    start_agent(port=port, env={"HARE_INSTRUCTIONS": str(mine)})
+
+    chat = run_hare("chat", "--port", str(port), stdin="hello\n")
+
+    assert chat.returncode == 0, chat.stderr
+    assert chat.stdout.startswith(f"memory: {mine}, HARE.md\n> hello\n")
+    (session,) = (tmp_path / "core-sessions").glob("*.jsonl")
+    loaded = [json.loads(line)["event"] for line in session.read_text().splitlines()][1]
+    assert loaded["type"] == "memory.loaded"
+    assert [s["path"] for s in loaded["sources"]] == [str(mine), str(tmp_path / "HARE.md")]

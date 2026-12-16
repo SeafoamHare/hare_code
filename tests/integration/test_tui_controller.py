@@ -626,7 +626,7 @@ async def test_a_session_being_created_is_closed_too(workspace: Path) -> None:
             case "session.create":
                 await replied.wait()
                 created = {"session_id": "s-1", "workspace": "/w", "llm_name": "fake LLM"}
-                return [reply(request, {**created, "session_file": None})]
+                return [reply(request, {**created, "session_file": None, "opened_seq": 1})]
             case "session.close":
                 closed.append(request["params"]["session_id"])
                 return [reply(request, {})]

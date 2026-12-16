@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import hashlib
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from hare_code.agent.events import Record, SessionResumed, TurnStarted
+from hare_code.agent.events import MemoryLoaded, Record, SessionResumed, TurnStarted
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
 from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
 from hare_code.agent.recorder import read_records
@@ -1044,6 +1045,46 @@ async def test_a_resumed_session_reads_the_instructions_as_they_are_now(
     assert "old rule" in llm.llm.calls[0].system
     assert "new rule" in llm.llm.calls[1].system
     assert "old rule" not in llm.llm.calls[1].system
+    # Each opening is followed by what it read: the file as it was then (memory.md 6).
+    (path,) = sessions_dir.glob("*.jsonl")
+    events = [r.event for r in read_records(path)]
+    opened = [n for n, e in enumerate(events) if e.type in ("session.started", "session.resumed")]
+    loaded = [e for e in events if isinstance(e, MemoryLoaded)]
+    assert [events[n + 1].type for n in opened] == ["memory.loaded", "memory.loaded"]
+    assert [s.sha256 for e in loaded for s in e.sources] == [
+        hashlib.sha256(b"old rule\n").hexdigest(),
+        hashlib.sha256(b"new rule\n").hexdigest(),
+    ]
+
+
+async def test_create_and_resume_say_where_the_session_opened(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(assistant("answer"))
+    first = resuming(sessions_dir, llm)
+    created = await first.create(SessionCreateCommand(workspace=str(workspace)), CONNECTION)
+    assert created.opened_seq == 1  # session.started is the first record
+    await one_turn(first, created.session_id, "hi")
+    await first.aclose()
+
+    second = resuming(sessions_dir, llm)
+    resumed = await second.resume(SessionResumeCommand(session_id=created.session_id), CONNECTION)
+    await second.aclose()
+    (path,) = sessions_dir.glob("*.jsonl")
+    (opening,) = (r for r in read_records(path) if isinstance(r.event, SessionResumed))
+    assert resumed.opened_seq == opening.seq
+
+
+async def test_a_session_with_no_instructions_records_no_memory_loaded(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(assistant("answer"))
+    registry = resuming(sessions_dir, llm)
+    session_id = await create(registry, workspace)
+    await one_turn(registry, session_id, "hi")
+    await registry.aclose()
+    (path,) = sessions_dir.glob("*.jsonl")
+    assert "memory.loaded" not in [r.event.type for r in read_records(path)]
 
 
 async def test_without_an_id_the_newest_session_not_open_is_resumed(

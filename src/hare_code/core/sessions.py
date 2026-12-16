@@ -383,6 +383,7 @@ class SessionRegistry:
                 max_steps=settings.max_steps,
                 recorder=recorder,
                 opening=opening,
+                memory=memory.event(),
                 restored=restored,
             )
         except BaseException:
@@ -391,6 +392,8 @@ class SessionRegistry:
             raise
         use = _Use(self._clock)
         session = _Session(session_id, runner, use, approvals, str(context.workspace), llm_name)
+        opened_seq = runner.opening_seq
+        assert opened_seq is not None  # every session here has an opening
         # From the opening on: what came before it is the file's, not this run's.
         since = 0 if restored is None else restored.last_seq
         if restored is not None:
@@ -425,6 +428,7 @@ class SessionRegistry:
             workspace=str(context.workspace),
             llm_name=llm_name,
             session_file=session_file,
+            opened_seq=opened_seq,
         )
 
     async def _open_to_resume(
