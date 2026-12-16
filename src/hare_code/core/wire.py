@@ -30,6 +30,7 @@ from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCleared,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -115,6 +116,10 @@ def wire_event(event: AgentEvent) -> Event:
                 content_chars=len(content),
                 truncated=len(preview) < len(content),
                 duration_ms=event.duration_ms,
+            )
+        case HistoryCleared():
+            return wire.HistoryClearedEvent(
+                turn=event.turn, results=len(event.call_ids), chars_saved=event.chars_saved
             )
         case TurnFinished():
             return wire.TurnFinishedEvent(

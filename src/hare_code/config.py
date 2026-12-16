@@ -14,7 +14,15 @@ from pathlib import Path
 from typing import Literal, get_args
 
 from dotenv import find_dotenv, load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
 
@@ -53,6 +61,7 @@ ENV_VARS = {
     "nim_model": "HARE_NIM_MODEL",
     "nim_base_url": "HARE_NIM_BASE_URL",
     "nim_max_tokens": "HARE_NIM_MAX_TOKENS",
+    "context_tokens": "HARE_CONTEXT_TOKENS",
 }
 
 
@@ -120,6 +129,21 @@ class Config(BaseModel):
     # The longest reply, in tokens; a tool call cut off by it is not run (agent/loop.py).
     # The default is agent/openai_chat.py's DEFAULT_MAX_TOKENS.
     nim_max_tokens: int = Field(default=4096, ge=256, le=65536)
+    # The model's context window, in tokens: hare cannot tell it for every model. Nearing
+    # it, old tool results are cleared to make room (agent/compact.py); 0 turns that off.
+    # After nim_max_tokens, so its check can read it.
+    context_tokens: int = Field(default=128_000, ge=0)
+
+    @field_validator("context_tokens")
+    @classmethod
+    def _room_for_the_reply(cls, value: int, info: ValidationInfo) -> int:
+        reply = info.data.get("nim_max_tokens")
+        if value and reply is not None and value <= reply:
+            raise ValueError(
+                f"must be larger than HARE_NIM_MAX_TOKENS ({reply}), the room kept for the "
+                "reply; 0 turns compaction off"
+            )
+        return value
 
     @field_validator("log_level", mode="before")
     @classmethod

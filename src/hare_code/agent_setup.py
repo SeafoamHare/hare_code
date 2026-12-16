@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from hare_code.agent.compact import Budget, Compactor
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import LLMChoice as LLMChoice
 from hare_code.agent.events import SessionSettings
@@ -250,6 +251,14 @@ def resumed_settings(
             "max_steps": max_steps or recorded.max_steps,
         }
     )
+
+
+def compactor(config: Config) -> Compactor | None:
+    """A session's compaction, from HARE_CONTEXT_TOKENS; None when it is 0 (off)."""
+    if config.context_tokens == 0:
+        return None
+    budget = Budget(context_tokens=config.context_tokens, reply_tokens=config.nim_max_tokens)
+    return Compactor(budget)
 
 
 def make_llm(

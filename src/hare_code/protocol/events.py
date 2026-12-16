@@ -227,6 +227,15 @@ class ToolFinishedEvent(_TurnEvent):
         return self
 
 
+class HistoryClearedEvent(_TurnEvent):
+    """Before the next LLM call, old tool results were cleared from what the model sees,
+    to make room in its context. The session file keeps them whole."""
+
+    type: Literal["history.cleared"] = "history.cleared"
+    results: PositiveInt = Field(description="How many tool results were cleared")
+    chars_saved: NonNegativeInt
+
+
 class TurnFinishedEvent(_TurnEvent):
     """The LLM gave its final answer after `steps` calls. usage sums the turn's replies."""
 
@@ -284,6 +293,7 @@ type Event = Annotated[
     | ApprovalRequestedEvent
     | ApprovalResolvedEvent
     | ToolFinishedEvent
+    | HistoryClearedEvent
     | TurnFinishedEvent
     | TurnFailedEvent
     | TurnCancelledEvent

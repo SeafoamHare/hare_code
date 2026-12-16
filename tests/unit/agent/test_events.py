@@ -12,6 +12,7 @@ from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
     EventBus,
+    HistoryCleared,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -61,6 +62,7 @@ ONE_OF_EACH: list[AgentEvent] = [
     TurnFinished(turn=1, steps=2),
     TurnFailed(turn=1, error="MaxStepsExceededError: no final answer after 20 LLM calls"),
     TurnCancelled(turn=1),
+    HistoryCleared(turn=2, call_ids=("t1", "t2"), chars_saved=96000),
     MemoryLoaded(
         sources=(
             MemorySource(

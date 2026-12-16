@@ -391,6 +391,7 @@ class SessionRegistry:
                 opening=opening,
                 memory=memory.event(),
                 restored=restored,
+                compactor=agent_setup.compactor(self._config),
             )
         except BaseException:
             if recorder is not None:

@@ -27,6 +27,7 @@
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
 | `HARE_NIM_MAX_TOKENS` | `4096` | 模型一次回覆最多幾個 token（256 到 65536）。回覆被這個上限截斷時，裡面的工具呼叫都不執行，見[故障排查](#模型收到-not-run-your-reply-hit-the-output-token-limit)；常常發生就調高 |
+| `HARE_CONTEXT_TOKENS` | `128000` | 模型的 context window 有多少 token：hare 不知道每個模型的大小，由這裡說。必須大於 `HARE_NIM_MAX_TOKENS`。估計下一次呼叫超過可用空間的 60% 時，較舊的大型工具結果在模型看到的內容裡換成一行說明（session 檔照樣保有原文），畫面上一行 `── cleared ... to save context ──`；`0`：不清 |
 
 優先順序，高的先：
 

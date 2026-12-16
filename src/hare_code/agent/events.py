@@ -187,6 +187,19 @@ class ToolFinished(_Event):
     duration_ms: NonNegativeInt
 
 
+class HistoryCleared(_Event):
+    """Before an LLM call, old tool results were cleared to make room in the context
+    (agent/compact.py, docs/design/compaction.md 4). The history changed first.
+
+    Only the ids are kept: resume clears them again with compact.clear_results, which
+    works out the same note from the history's tool_use and tool_result.
+    """
+
+    type: Literal["history.cleared"] = "history.cleared"
+    call_ids: tuple[str, ...] = Field(min_length=1)
+    chars_saved: NonNegativeInt
+
+
 class TurnFinished(_Event):
     """The LLM gave a final answer (the last llm.replied) after `steps` calls.
 
@@ -226,6 +239,7 @@ type AgentEvent = Annotated[
     | ApprovalRequested
     | ApprovalResolved
     | ToolFinished
+    | HistoryCleared
     | TurnFinished
     | TurnFailed
     | TurnCancelled,

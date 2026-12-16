@@ -27,6 +27,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from hare_code.agent.compact import Compactor
 from hare_code.agent.events import (
     EventBus,
     Handler,
@@ -75,6 +76,7 @@ class AgentRunner:
         opening: SessionEvent | None = None,
         memory: MemoryLoaded | None = None,
         restored: Restored | None = None,
+        compactor: Compactor | None = None,
     ) -> None:
         """opening: session.started, or session.resumed with `restored`, emitted at once,
         so it comes before any turn. A subscriber that comes later and wants it subscribes
@@ -85,6 +87,9 @@ class AgentRunner:
         count and the seq go on from it, and its last records are in the replay buffer.
         A turn the file left open is first ended as a cancel would have, with turn.failed
         (docs/design/session-resume.md 5.3).
+
+        compactor: makes room in the history as it nears the context window
+        (agent/compact.py); None never does, and the history only grows.
         """
         # Checked here: inside the turn task an error would only show up as turn.failed.
         if max_steps < 1:
@@ -96,6 +101,7 @@ class AgentRunner:
         self._system = system
         self._max_steps = max_steps
         self._recorder = recorder
+        self._compactor = compactor
         self._history: list[Message] = list(restored.history) if restored else []
         self._turns = restored.turns if restored else 0
         self._task: asyncio.Task[None] | None = None
@@ -206,6 +212,7 @@ class AgentRunner:
             system=self._system,
             max_steps=self._max_steps,
             events=self._bus,
+            compactor=self._compactor,
         )
 
     def _observe(self, record: Record) -> None:

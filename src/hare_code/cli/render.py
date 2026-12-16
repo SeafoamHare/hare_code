@@ -71,6 +71,7 @@ from hare_code.protocol.events import (
     ApprovalRequestedEvent,
     ApprovalResolvedEvent,
     Event,
+    HistoryClearedEvent,
     LLMRepliedEvent,
     MemoryFile,
     MemoryLoadedEvent,
@@ -156,6 +157,11 @@ class TerminalRenderer:
                     self._line(f"  error {name}  {ms}ms  {_shorten(preview)}")
                 else:
                     self._line(f"  ok {name}  {ms}ms")
+            case HistoryClearedEvent(results=results, chars_saved=saved):
+                noun = "result" if results == 1 else "results"
+                self._line(
+                    f"── cleared {results} old tool {noun} ({saved} characters) to save context ──"
+                )
             case TurnFinishedEvent(usage=usage):
                 self._end_turn(usage)
             case TurnFailedEvent(error=error, usage=usage):

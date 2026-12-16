@@ -16,7 +16,9 @@ import pytest
 from pydantic import BaseModel
 
 from hare_code.agent.approval import Approval, ApprovalRequest
+from hare_code.agent.compact import Budget, Compactor
 from hare_code.agent.events import (
+    HistoryCleared,
     LLMReplied,
     Record,
     SessionResumed,
@@ -114,7 +116,14 @@ class NoInput(BaseModel):
 class Session:
     """An AgentRunner with tools that run, hang, or need approval, and every record kept."""
 
-    def __init__(self, tmp_path: Path, steps: Sequence[Step], *, max_steps: int = 20) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        steps: Sequence[Step],
+        *,
+        max_steps: int = 20,
+        compactor: Compactor | None = None,
+    ) -> None:
         self.tool_running = asyncio.Event()
         self.approval_asked = asyncio.Event()
         self.answers: list[Approval | None] = []  # None: never answer
@@ -123,6 +132,7 @@ class Session:
             [
                 *default_tools(),
                 Tool("quick", "quick", NoInput, self._quick, effect=Effect.READ),
+                Tool("big", "big", NoInput, self._big, effect=Effect.READ),
                 Tool("hang", "hang", NoInput, self._hang, effect=Effect.READ),
                 Tool("guarded", "guarded", NoInput, self._quick),  # undeclared: asked
             ],
@@ -130,7 +140,12 @@ class Session:
         )
         self.llm = Script(steps)
         self.runner = AgentRunner(
-            llm=self.llm, tools=tools, system="sys", max_steps=max_steps, opening=STARTED
+            llm=self.llm,
+            tools=tools,
+            system="sys",
+            max_steps=max_steps,
+            opening=STARTED,
+            compactor=compactor,
         )
         self.records: list[Record] = []
         self.runner.subscribe(self.records.append, since_seq=0)
@@ -147,6 +162,9 @@ class Session:
 
     async def _quick(self, _: NoInput, __: ToolContext) -> str:
         return "fast"
+
+    async def _big(self, _: NoInput, __: ToolContext) -> str:
+        return "b" * BIG_CHARS
 
     async def _hang(self, _: NoInput, __: ToolContext) -> str:
         self.tool_running.set()
@@ -216,7 +234,15 @@ async def a_reused_tool_use_id(s: Session) -> None:
     await s.turn("go on")
 
 
+async def old_results_cleared(s: Session) -> None:
+    await s.turn("read them all")
+    await s.turn("one more")
+
+
 MISSING = call("m", "read_file", path="missing.md")
+BIG_CHARS = 600  # over compact.CLEAR_MIN_CHARS
+# A context so small that every call after a big result is over clear_at.
+TIGHT = Budget(context_tokens=200, reply_tokens=100)
 
 # name -> (what it does, the LLM's steps, max_steps, how each turn ends)
 SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int, list[str]]] = {
@@ -297,6 +323,17 @@ SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int
         20,
         ["failed", "finished"],
     ),
+    "old results cleared": (
+        old_results_cleared,
+        [
+            *(assistant(call(f"b{n}", "big")) for n in range(1, 9)),
+            assistant("read 8"),
+            assistant(call("b9", "big")),
+            assistant("read 9"),
+        ],
+        20,
+        ["finished", "finished"],
+    ),
     "a reused tool_use id": (
         a_reused_tool_use_id,
         [
@@ -312,7 +349,8 @@ SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int
 
 async def run_scenario(name: str, tmp_path: Path) -> Session:
     scenario, steps, max_steps, ends = SCENARIOS[name]
-    session = Session(tmp_path, steps, max_steps=max_steps)
+    compactor = Compactor(TIGHT) if name == "old results cleared" else None
+    session = Session(tmp_path, steps, max_steps=max_steps, compactor=compactor)
     await scenario(session)
     await session.runner.aclose()
     # It went as the scenario says: a step left over or one too few would fail a turn that
@@ -355,6 +393,17 @@ async def test_a_crash_at_any_record_still_restores(name: str, tmp_path: Path) -
         closed = restore(crashed + closing, tail_size=1000)
         assert closed.open_turn is None
         assert closed.history == restored.history
+
+
+async def test_clearing_is_rebuilt_from_the_ids_alone(tmp_path: Path) -> None:
+    session = await run_scenario("old results cleared", tmp_path)
+    cleared = [r.event for r in session.records if isinstance(r.event, HistoryCleared)]
+    # Results 1 to 6 are the newest until the 7th; each later one pushes one out.
+    assert [event.call_ids for event in cleared] == [("b1",), ("b2",), ("b3",)]
+    history = session.runner.history
+    notes = [r.content for m in history for r in m.tool_results if r.content.startswith("[")]
+    assert len(notes) == 3
+    assert rebuild_history(session.records) == list(history)
 
 
 # ---- the rules, one at a time ----

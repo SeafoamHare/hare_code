@@ -5,10 +5,11 @@ Two tiers (docs/design/compaction.md), cheapest first:
     estimate >= budget.clear_at     clear_old_results: old, large tool results become one line
     still >= budget.compact_at      summarize the turns before cut_point, then compacted()
 
-This module holds the pure parts: the budget, the estimate, and the functions that turn
-one history into the next. Each takes a history and returns a new one; none calls the LLM
-or emits events. The same functions rebuild the history on resume, so it comes out as it
-was when the session ran.
+Most of this module is pure: the budget, the estimate, and the functions that turn one
+history into the next. Each takes a history and returns a new one; none calls the LLM or
+emits events. The same functions rebuild the history on resume, so it comes out as it was
+when the session ran. Compactor applies them for the loop, before every LLM call, and
+says what it did with an event.
 
     budget = Budget(context_tokens=128_000, reply_tokens=4096)
     if estimate(history, last) >= budget.clear_at:
@@ -19,10 +20,16 @@ was when the session ran.
 """
 
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from hare_code.agent.events import EventSink, HistoryCleared
+from hare_code.agent.llm import Usage
 from hare_code.agent.messages import Message, TextBlock, ToolResultBlock, ToolUseBlock, user
+from hare_code.agent.tools import ToolSpec
+
+log = logging.getLogger(__name__)
 
 # Deliberately low: English runs about 4 characters a token, Chinese 1 to 1.5. Clearing a
 # little early costs little; hitting the limit fails the turn.
@@ -120,6 +127,13 @@ def message_chars(message: Message) -> int:
             case ToolResultBlock(content=content):
                 total += len(content)
     return total
+
+
+def base_chars(system: str, specs: Sequence[ToolSpec]) -> int:
+    """The characters sent with the history on every call: the system prompt, the tools."""
+    return len(system) + sum(
+        len(json.dumps(spec.model_dump(), ensure_ascii=False)) for spec in specs
+    )
 
 
 def estimate(history: Sequence[Message], last: LastCall | None, *, base_chars: int = 0) -> int:
@@ -320,3 +334,49 @@ def transcript(messages: Sequence[Message], *, max_chars: int, focus: str | None
     while start < len(entries) and size(start) > max_chars:
         start += 1
     return SEPARATOR.join(parts(start))
+
+
+# ---- applying it in the loop
+
+
+class Compactor:
+    """One session's compaction: its budget, and what the latest LLM call measured.
+
+    The loop awaits before_call ahead of every LLM call, and calls replied with every
+    reply that joins the history. Only tier 1 so far: old tool results are cleared once
+    the next call would reach budget.clear_at.
+    """
+
+    def __init__(self, budget: Budget) -> None:
+        self.budget = budget
+        self._last: LastCall | None = None
+
+    def replied(self, history: Sequence[Message], usage: Usage | None) -> None:
+        """The reply is the last message of `history`; usage is what the call cost."""
+        self._last = (
+            None
+            if usage is None
+            else LastCall(tokens=usage.input_tokens + usage.output_tokens, length=len(history))
+        )
+
+    async def before_call(
+        self, history: list[Message], *, turn: int, events: EventSink, base_chars: int = 0
+    ) -> None:
+        """Make room in `history`, in place, when the next call needs it; emit what was done.
+
+        base_chars: the system prompt and the tool specs (base_chars()), for an estimate
+        made before any call has been measured.
+        """
+        size = estimate(history, self._last, base_chars=base_chars)
+        if size < self.budget.clear_at:
+            return
+        cleared, ids, saved = clear_old_results(history, KEEP_RESULTS)
+        if not ids:
+            return
+        history[:] = cleared
+        self._last = None  # it counted the results that are gone
+        log.info(
+            "cleared old tool results",
+            extra={"turn": turn, "results": len(ids), "chars_saved": saved, "estimate": size},
+        )
+        events.emit(HistoryCleared(turn=turn, call_ids=ids, chars_saved=saved))

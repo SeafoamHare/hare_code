@@ -97,7 +97,7 @@ estimate = 上一次回覆的 input_tokens + output_tokens        （供應商�
 - 說出工具和輸入（和 `hare chat` 畫面上 `-> read_file path=...` 一樣的寫法，輸入太長就截短）、原本多長，以及要的話怎麼拿回來。
 - `is_error` 不變；`tool_use` 那一邊完全不動：模型知道自己呼叫過什麼。
 - 不用呼叫 LLM，可以在一輪的任何一次呼叫之前做，包括只有一輪的 session。
-- 清過的不再清；`estimate` 扣掉省下的字元數後重新算。
+- 清過的不再清。清過之後忘掉上一次呼叫的用量（它算的是清掉之前的 history），下一次估算用字元數，直到下一個回覆再量一次。
 
 發一個 `history.cleared` 事件（[7](#7-事件與恢復)），畫面上一行：
 
@@ -184,6 +184,7 @@ The task list, if there is one, is kept apart: say "see task_list" instead of co
   和執行時一樣），再用同一個 `compacted(history, summary, kept_from)` 換掉 history，所以重建出來的和執行時相同。
   [session-resume 8](session-resume.md#8-不涵蓋的部分) 原本設想事件帶著整份壓縮後的 history；只帶摘要和位置就夠了，session 檔不會每次壓縮都多一份完整的 history。
 - `history.cleared` 只記 id，不記換上去的文字：恢復時用同一個函式，從 history 裡的 `tool_use` 和 `tool_result` 重新算出來。
+  wire 上的 `history.cleared` 也不帶 id，只帶清了幾個（`results`）和 `chars_saved`：畫面只需要這兩個數字。
   和 system prompt 一樣，是「當天的程式」做的。
 - 摘要全文記在 session 檔裡（它就是模型之後看到的東西），但**不推給 client**：wire 上的 `history.compacted` 只帶長度和數字，
   畫面顯示一行；要看摘要，讀 session 檔。
@@ -309,8 +310,8 @@ class Compactor:
 1. 這份文件。
 2. `run_turn` 的 `turn` 由呼叫的人給（先做，獨立的重構，行為不變）。
 3. `agent/compact.py` 的純函式：`Budget`、`estimate`、`clear_old_results`、`cut_point`、`compacted`、文字稿；`test_compact.py`。
-4. 第一層接進 loop：`Compactor.before_call` 只清工具結果；`history.cleared` 事件、恢復、wire、畫面。
-5. 第二層：摘要的呼叫、`history.compacted`、失敗與取消；`HARE_CONTEXT_TOKENS`。
+4. 第一層接進 loop：`Compactor.before_call` 只清工具結果；`history.cleared` 事件、恢復、wire、畫面；`HARE_CONTEXT_TOKENS`（第一層就需要它）。
+5. 第二層：摘要的呼叫、`history.compacted`、失敗與取消；只有一輪時第一層更積極（`KEEP_RESULTS` 降到 2）。
 6. 手動：`AgentRunner.compact`、`session.compact`、`hare tui` 的 `/compact`。
 7. RUNBOOK 加一節「context 快滿時」，README 更新；`make docs`。
 

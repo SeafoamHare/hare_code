@@ -445,6 +445,7 @@ def _run_local(
         opening=opening,
         memory=memory.event(),
         restored=restored,
+        compactor=agent_setup.compactor(config),
     )
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
 

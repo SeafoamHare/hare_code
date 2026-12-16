@@ -2518,6 +2518,63 @@ Pairs with the tool.started whose call.id is tool_use_id.
 
 </details>
 
+### `history.cleared`
+
+#### event: `HistoryClearedEvent`
+
+Before the next LLM call, old tool results were cleared from what the model sees,
+to make room in its context. The session file keeps them whole.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `turn` | `integer` | 是 |  | > 0 |
+| `type` | `"history.cleared"` | 是 | `"history.cleared"` |  |
+| `results` | `integer` | 是 |  | > 0 |
+| `chars_saved` | `integer` | 是 |  | ≥ 0 |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "description": "Before the next LLM call, old tool results were cleared from what the model sees,\nto make room in its context. The session file keeps them whole.",
+  "properties": {
+    "turn": {
+      "description": "1 for the first turn of a session",
+      "exclusiveMinimum": 0,
+      "title": "Turn",
+      "type": "integer"
+    },
+    "type": {
+      "const": "history.cleared",
+      "default": "history.cleared",
+      "title": "Type",
+      "type": "string"
+    },
+    "results": {
+      "description": "How many tool results were cleared",
+      "exclusiveMinimum": 0,
+      "title": "Results",
+      "type": "integer"
+    },
+    "chars_saved": {
+      "minimum": 0,
+      "title": "Chars Saved",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "turn",
+    "results",
+    "chars_saved"
+  ],
+  "title": "HistoryClearedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `turn.finished`
 
 #### event: `TurnFinishedEvent`
@@ -3420,6 +3477,42 @@ session.close, or hare-core shutting down, ended the session.
       ],
       "type": "string"
     },
+    "HistoryClearedEvent": {
+      "additionalProperties": false,
+      "description": "Before the next LLM call, old tool results were cleared from what the model sees,\nto make room in its context. The session file keeps them whole.",
+      "properties": {
+        "turn": {
+          "description": "1 for the first turn of a session",
+          "exclusiveMinimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "history.cleared",
+          "default": "history.cleared",
+          "title": "Type",
+          "type": "string"
+        },
+        "results": {
+          "description": "How many tool results were cleared",
+          "exclusiveMinimum": 0,
+          "title": "Results",
+          "type": "integer"
+        },
+        "chars_saved": {
+          "minimum": 0,
+          "title": "Chars Saved",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn",
+        "results",
+        "chars_saved"
+      ],
+      "title": "HistoryClearedEvent",
+      "type": "object"
+    },
     "JsonValue": {},
     "LLMRepliedEvent": {
       "additionalProperties": false,
@@ -4250,6 +4343,7 @@ session.close, or hare-core shutting down, ended the session.
     "mapping": {
       "approval.requested": "#/$defs/ApprovalRequestedEvent",
       "approval.resolved": "#/$defs/ApprovalResolvedEvent",
+      "history.cleared": "#/$defs/HistoryClearedEvent",
       "llm.replied": "#/$defs/LLMRepliedEvent",
       "llm.requested": "#/$defs/LLMRequestedEvent",
       "memory.loaded": "#/$defs/MemoryLoadedEvent",
@@ -4297,6 +4391,9 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/ToolFinishedEvent"
+    },
+    {
+      "$ref": "#/$defs/HistoryClearedEvent"
     },
     {
       "$ref": "#/$defs/TurnFinishedEvent"

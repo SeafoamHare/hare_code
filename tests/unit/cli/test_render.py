@@ -15,6 +15,7 @@ from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
     EventBus,
+    HistoryCleared,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -501,3 +502,10 @@ def test_no_event_sends_control_characters_to_the_terminal(event: AgentEvent) ->
     text = render(event)
     assert inert(text)
     assert "\\x1b[2K" in text
+
+
+def test_cleared_results_show_as_one_line() -> None:
+    event = HistoryCleared(turn=3, call_ids=("t1", "t2"), chars_saved=182000)
+    assert render(event) == "── cleared 2 old tool results (182000 characters) to save context ──\n"
+    one = HistoryCleared(turn=3, call_ids=("t1",), chars_saved=900)
+    assert render(one) == "── cleared 1 old tool result (900 characters) to save context ──\n"

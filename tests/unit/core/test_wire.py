@@ -11,6 +11,7 @@ from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCleared,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -61,6 +62,7 @@ ONE_OF_EACH: list[AgentEvent] = [
     TurnFinished(turn=1, steps=2, usage=USAGE),
     TurnFailed(turn=2, error="MaxStepsExceededError: no final answer after 20 LLM calls"),
     TurnCancelled(turn=3),
+    HistoryCleared(turn=4, call_ids=("t1", "t2", "t3"), chars_saved=96000),
 ]
 
 
@@ -140,6 +142,12 @@ def test_plain_events_carry_over_field_for_field() -> None:
         turn=2, error="MaxStepsExceededError: no final answer after 20 LLM calls"
     )
     assert wire_event(ONE_OF_EACH[9]) == wire.TurnCancelledEvent(turn=3)
+
+
+def test_history_cleared_says_how_many_not_which() -> None:
+    assert wire_event(ONE_OF_EACH[10]) == wire.HistoryClearedEvent(
+        turn=4, results=3, chars_saved=96000
+    )
 
 
 def test_a_reply_is_flattened_to_text_and_tool_calls() -> None:

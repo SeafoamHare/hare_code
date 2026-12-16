@@ -44,6 +44,7 @@ from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCleared,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -496,6 +497,8 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
                 "duration_ms": event.duration_ms,
                 "content_chars": len(event.result.content),
             }
+        case HistoryCleared():
+            return {"results": len(event.call_ids), "chars_saved": event.chars_saved}
         case TurnFinished():
             return {"steps": event.steps, "usage": _usage(event.usage)}
         case TurnFailed():

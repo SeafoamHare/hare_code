@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
+from hare_code.agent.compact import CLEARED_PREFIX, Budget, Compactor
 from hare_code.agent.events import (
     AgentEvent,
     EventBus,
+    HistoryCleared,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -411,3 +413,67 @@ async def test_a_cancelled_turn_carries_what_the_replies_before_it_cost(
     with pytest.raises(asyncio.CancelledError):
         await task
     assert sink.events[-1] == TurnCancelled(turn=1, usage=STEP)
+
+
+# ---- compaction
+
+
+def big_reads(count: int) -> list[Message]:
+    return [
+        assistant(ToolUseBlock(id=f"t{n}", name="read_file", input={"path": "big.txt"}))
+        for n in range(1, count + 1)
+    ]
+
+
+@pytest.fixture
+def big_tools(tmp_path: Path) -> ToolRegistry:
+    (tmp_path / "big.txt").write_text("line\n" * 200)  # read_file returns ~2000 characters
+    return ToolRegistry(default_tools(), ToolContext(tmp_path))
+
+
+async def test_old_results_are_cleared_right_before_the_call(big_tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([*big_reads(8), assistant("done")])
+    sink = RecordingSink()
+    history: list[Message] = []
+    compactor = Compactor(Budget(context_tokens=200, reply_tokens=100))
+    await run_turn(
+        history,
+        "read",
+        turn=1,
+        llm=llm,
+        tools=big_tools,
+        system=SYSTEM,
+        events=sink,
+        compactor=compactor,
+    )
+    # Six results are the newest until the 7th comes, before call 8; the 8th, before call 9.
+    cleared = [(n, e) for n, e in enumerate(sink.events) if isinstance(e, HistoryCleared)]
+    assert [e.call_ids for _, e in cleared] == [("t1",), ("t2",)]
+    for n, _ in cleared:
+        assert isinstance(sink.events[n + 1], LLMRequested)
+    assert [e.step for e in sink.events if isinstance(e, LLMRequested)] == list(range(1, 10))
+
+    def first_result(call: int) -> str:
+        return llm.calls[call].messages[2].tool_results[0].content
+
+    assert not first_result(6).startswith(CLEARED_PREFIX)  # call 7
+    assert first_result(7).startswith(f"{CLEARED_PREFIX}read_file path=big.txt returned ")
+    assert history[:-1] == list(llm.calls[8].messages)
+
+
+async def test_below_the_threshold_the_llm_gets_what_it_got_without(
+    big_tools: ToolRegistry,
+) -> None:
+    plain = ScriptedLLM([*big_reads(8), assistant("done")])
+    roomy = ScriptedLLM([*big_reads(8), assistant("done")])
+    await run_turn([], "read", turn=1, llm=plain, tools=big_tools, system=SYSTEM)
+    await run_turn(
+        [],
+        "read",
+        turn=1,
+        llm=roomy,
+        tools=big_tools,
+        system=SYSTEM,
+        compactor=Compactor(Budget(context_tokens=128_000, reply_tokens=4096)),
+    )
+    assert roomy.calls == plain.calls

@@ -28,9 +28,13 @@ on, so the model can retry with smaller calls. If it has none, the turn ends wit
 partial answer; its llm.replied carries stop_reason "max_tokens" for the display to flag.
 
 Progress goes to `events` (see hare_code.agent.events); the loop never prints or writes.
+With a Compactor, the history may be made smaller before each LLM call, once it nears
+the context window (agent/compact.py); history.cleared says so.
+
 A turn emits, in order:
 
     turn.started
+    history.cleared                                before a step's llm.requested, when it clears
     llm.requested, llm.replied                     once per step
     tool.started, tool.finished                    per tool, after an llm.replied with tool_use
     approval.requested, approval.resolved          between them, for a tool that needs approval
@@ -41,6 +45,7 @@ import asyncio
 import time
 from collections import Counter
 
+from hare_code.agent.compact import Compactor, base_chars
 from hare_code.agent.events import (
     NULL_SINK,
     EventSink,
@@ -119,6 +124,7 @@ async def run_turn(
     system: str,
     max_steps: int = DEFAULT_MAX_STEPS,
     events: EventSink = NULL_SINK,
+    compactor: Compactor | None = None,
 ) -> Message:
     """Run turn number `turn` and return the final assistant message (also the last entry
     of history)."""
@@ -130,14 +136,20 @@ async def run_turn(
     events.emit(TurnStarted(turn=turn, text=user_text))
     usages: list[Usage | None] = []  # one per reply, summed on every way out of the turn
     failures: Failures = Counter()
+    specs = tools.specs()
+    sent_with = base_chars(system, specs) if compactor is not None else 0
     try:
         for step in range(1, max_steps + 1):
+            if compactor is not None:
+                await compactor.before_call(history, turn=turn, events=events, base_chars=sent_with)
             events.emit(LLMRequested(turn=turn, step=step))
             # A tuple: no LLM implementation can change or keep a live reference to our list.
-            reply = await llm.complete(system=system, messages=tuple(history), tools=tools.specs())
+            reply = await llm.complete(system=system, messages=tuple(history), tools=specs)
             _refuse_reused_ids(history, reply.message)
             history.append(reply.message)
             usages.append(reply.usage)
+            if compactor is not None:
+                compactor.replied(history, reply.usage)
             events.emit(
                 LLMReplied(
                     turn=turn,

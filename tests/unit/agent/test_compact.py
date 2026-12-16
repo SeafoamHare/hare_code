@@ -1,16 +1,21 @@
 """The pure parts of compaction: budget, estimate, clearing, cut point, summary, transcript
 (docs/design/compaction.md)."""
 
+import json
+
 import pytest
 
 from hare_code.agent.compact import (
     CHARS_PER_TOKEN,
     CLEAR_MIN_CHARS,
+    KEEP_RESULTS,
     OMITTED,
     RESULT_TRANSCRIPT_CHARS,
     SUMMARY_MARK,
     Budget,
+    Compactor,
     LastCall,
+    base_chars,
     clear_old_results,
     clear_results,
     compacted,
@@ -21,6 +26,8 @@ from hare_code.agent.compact import (
     transcript,
     turn_starts,
 )
+from hare_code.agent.events import HistoryCleared, RecordingSink
+from hare_code.agent.llm import Usage
 from hare_code.agent.messages import (
     Message,
     TextBlock,
@@ -30,6 +37,7 @@ from hare_code.agent.messages import (
     user,
     validate_history,
 )
+from hare_code.agent.tools import ToolSpec
 
 BIG = "x" * (CLEAR_MIN_CHARS + 100)
 
@@ -325,3 +333,70 @@ def test_a_transcript_that_fits_says_nothing_is_left_out() -> None:
     text = transcript(turns("one", "two"), max_chars=10**6, focus="names")
     assert OMITTED not in text
     assert text == "User: one\n\nAssistant: answer to one\n\nUser: two\n\nKeep in particular: names"
+
+
+# ---- Compactor: what the loop calls
+
+TIGHT = Budget(context_tokens=200, reply_tokens=100)  # clear_at: 60 tokens, 120 characters
+
+
+def test_base_chars_are_the_system_prompt_and_the_tool_specs() -> None:
+    spec = ToolSpec(name="x", description="d", input_schema={"type": "object"})
+    assert base_chars("abc", [spec]) == 3 + len(json.dumps(spec.model_dump()))
+
+
+async def test_below_clear_at_nothing_changes() -> None:
+    compactor = Compactor(Budget(context_tokens=128_000, reply_tokens=4096))
+    history, sink = reads(8), RecordingSink()
+    await compactor.before_call(history, turn=1, events=sink)
+    assert history == reads(8)
+    assert sink.events == []
+
+
+async def test_over_it_old_results_are_cleared_in_place() -> None:
+    history, sink = reads(8), RecordingSink()
+    same = history
+    await Compactor(TIGHT).before_call(history, turn=3, events=sink)
+    expected, ids, saved = clear_old_results(reads(8), KEEP_RESULTS)
+    assert history is same
+    assert history == expected
+    assert sink.events == [HistoryCleared(turn=3, call_ids=ids, chars_saved=saved)]
+
+
+async def test_nothing_old_enough_to_clear_says_nothing() -> None:
+    history, sink = reads(KEEP_RESULTS), RecordingSink()
+    await Compactor(TIGHT).before_call(history, turn=1, events=sink)
+    assert history == reads(KEEP_RESULTS)
+    assert sink.events == []
+
+
+async def test_after_a_call_the_providers_count_decides() -> None:
+    compactor = Compactor(TIGHT)
+    history, sink = reads(8), RecordingSink()
+    compactor.replied(history, Usage(input_tokens=30, output_tokens=5))
+    await compactor.before_call(history, turn=1, events=sink)
+    assert sink.events == []  # 35 tokens, however many characters
+    history += [assistant(read(9)), user(result(9))]
+    await compactor.before_call(history, turn=1, events=sink)
+    assert [e.call_ids for e in sink.events if isinstance(e, HistoryCleared)] == [
+        ("t1", "t2", "t3")
+    ]
+
+
+async def test_a_call_that_counted_nothing_leaves_the_characters_to_decide() -> None:
+    compactor = Compactor(TIGHT)
+    history, sink = reads(8), RecordingSink()
+    compactor.replied(history, None)
+    await compactor.before_call(history, turn=1, events=sink)
+    assert len(sink.events) == 1
+
+
+async def test_before_any_call_the_system_prompt_and_tools_count_too() -> None:
+    budget = Budget(context_tokens=10_000, reply_tokens=100)  # clear_at: 5940 tokens
+    history = reads(7, content="y" * (CLEAR_MIN_CHARS + 1))
+    assert estimate(history, None) < budget.clear_at
+    quiet, loud = RecordingSink(), RecordingSink()
+    await Compactor(budget).before_call(list(history), turn=1, events=quiet)
+    await Compactor(budget).before_call(history, turn=1, events=loud, base_chars=10_000)
+    assert quiet.events == []
+    assert [e.call_ids for e in loud.events if isinstance(e, HistoryCleared)] == [("t1",)]

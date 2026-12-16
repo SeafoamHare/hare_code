@@ -12,6 +12,7 @@ what its events add up to, by the loop's own rules (agent/loop.py):
     tool.started    the call began
     tool.finished   the call's result, as it went into the history
     approval.*      nothing: they come between a call's tool.started and tool.finished
+    history.cleared the same results cleared again, by compact.clear_results
     other events, and the end of the records, first settle the calls still unanswered
 
 Settling answers every call of the last reply in one user message, in order: its
@@ -41,10 +42,12 @@ from typing import Literal
 
 from pydantic import ValidationError
 
+from hare_code.agent.compact import clear_results
 from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCleared,
     LLMReplied,
     Record,
     SessionEvent,
@@ -138,6 +141,9 @@ class _Rebuild:
                     self.history.append(user(*(cut_off(call) for call in calls)))
                 else:
                     self._calls = calls
+            case HistoryCleared(call_ids=ids):
+                self.settle()  # the loop clears after a step's results joined the history
+                self.history, _ = clear_results(self.history, ids)
             case _:
                 self.settle()
 
