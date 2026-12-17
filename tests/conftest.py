@@ -71,7 +71,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]
 def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """cwd is a workspace with a README; logs, sessions and tasks go under it, never to ~/.hare,
     only the built-in rules apply (HARE_RULES is empty), and no one's own HARE.md or memory
-    is read (HARE_INSTRUCTIONS, HARE_MEMORY_DIR and HARE_SKILLS_DIR are empty).
+    is read (HARE_INSTRUCTIONS, HARE_MEMORY_DIR and HARE_SKILLS_DIR are empty), and no
+    one's MCP server is started (HARE_MCP_CONFIG is empty).
 
     No bash and no write_file (HARE_BASH=off, HARE_WRITE=off): a test that wants them
     says so.
@@ -86,6 +87,7 @@ def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("HARE_INSTRUCTIONS", "")  # never ~/.hare/HARE.md
     monkeypatch.setenv("HARE_MEMORY_DIR", "")  # nor ~/.hare/memory
     monkeypatch.setenv("HARE_SKILLS_DIR", "")  # nor ~/.hare/skills
+    monkeypatch.setenv("HARE_MCP_CONFIG", "")  # nor the servers of ~/.hare/mcp.toml
     monkeypatch.setenv("HARE_BASH", "off")
     monkeypatch.setenv("HARE_WRITE", "off")
     root = logging.getLogger()

@@ -55,6 +55,7 @@ ENV_VARS = {
     "instructions": "HARE_INSTRUCTIONS",
     "memory_dir": "HARE_MEMORY_DIR",
     "skills_dir": "HARE_SKILLS_DIR",
+    "mcp_config": "HARE_MCP_CONFIG",
     "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
     "max_steps": "HARE_MAX_STEPS",
     "subagents": "HARE_SUBAGENTS",
@@ -119,6 +120,11 @@ class Config(BaseModel):
     # The user's own skills (docs/design/skills.md 3.1): one folder each, with a SKILL.md.
     # None (set to empty): no skills at all, the project's .hare/skills included.
     skills_dir: Path | None = Path("~/.hare/skills").expanduser()
+    # The MCP servers whose tools sessions get (docs/design/mcp.md 3), a TOML file read when
+    # hare-core or `hare chat --local` starts. None (set to empty): no MCP at all; a file
+    # that does not exist is the same. Only the path is here: servers' env holds secrets,
+    # and the startup log prints all of Config.
+    mcp_config: Path | None = Path("~/.hare/mcp.toml").expanduser()
     # hare-core denies a command nobody approved within this many seconds.
     approval_timeout_s: float = Field(default=600, gt=0, allow_inf_nan=False)
     # LLM calls a turn may make, where the session runs (hare-core, or --local); --max-steps
@@ -197,6 +203,7 @@ class Config(BaseModel):
         "instructions",
         "memory_dir",
         "skills_dir",
+        "mcp_config",
         mode="before",
     )
     @classmethod

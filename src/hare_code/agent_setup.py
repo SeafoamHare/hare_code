@@ -6,6 +6,7 @@ shell, its tools, its subagents and the system prompt.
 """
 
 import functools
+import os
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -18,6 +19,7 @@ from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.events import EventSink, SessionSettings
 from hare_code.agent.events import LLMChoice as LLMChoice
 from hare_code.agent.llm import LLM
+from hare_code.agent.mcp.servers import ServerConfig, parse_servers
 from hare_code.agent.memory import Memory
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, parse_rules
@@ -162,6 +164,38 @@ def load_rules(config: Config) -> tuple[Rule, ...]:
         lists[kind] = value
     try:
         return parse_rules(deny=lists["deny"], allow=lists["allow"])
+    except ValueError as exc:
+        raise ConfigError(f"{where}: {exc}") from exc
+
+
+def load_mcp_config(
+    config: Config, environ: Mapping[str, str] = os.environ
+) -> tuple[ServerConfig, ...]:
+    """The MCP servers of config.mcp_config (docs/design/mcp.md 3); () when it is off or
+    the file does not exist. Read once, when the process starts.
+
+    environ: where `${VAR}` in a server's env comes from. A VAR that is not set leaves that
+    server with an `error`, not this call (agent/mcp/servers.py).
+
+    Raises ConfigError naming the file and where in it, e.g.
+    `HARE_MCP_CONFIG=~/.hare/mcp.toml: servers.github: unknown keys ['comand']`.
+    """
+    path = config.mcp_config
+    if path is None:
+        return ()
+    where = f"{ENV_VARS['mcp_config']}={path}"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{where}: cannot read it: {exc}") from exc
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{where}: not valid TOML: {exc}") from exc
+    try:
+        return parse_servers(data, environ)
     except ValueError as exc:
         raise ConfigError(f"{where}: {exc}") from exc
 

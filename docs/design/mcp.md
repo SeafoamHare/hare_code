@@ -1,6 +1,6 @@
 # MCP：讓 agent 用外部 server 提供的工具
 
-狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 3。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
+狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 4。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
 
 前提：每個工具都要聲明 `params_model`、`effect`、`idempotent`，沒聲明的就當成最危險的 `Effect.SYSTEM`、不 idempotent
 （[tool-safety](tool-safety.md) 2、5）。每次呼叫由 `Policy` 判定放行、拒絕或問人（[tool-policy](tool-policy.md) 2）。
@@ -100,7 +100,7 @@ trust_annotations = true
 | `command` | 是 | | 要執行的程式，用 `PATH` 找 |
 | `args` | | `[]` | 字串的陣列；不經過 shell |
 | `env` | | `{}` | 加在 bash 拿到的那份環境上（`PASSED_ENV` 和 `LC_*`，不是 hare 的全部環境）。值裡的 `${VAR}` 從 hare 的環境展開；VAR 不存在時，這個 server 是錯誤，不啟動 |
-| `cwd` | | hare 啟動時的目錄 | `~` 會展開 |
+| `cwd` | | hare 啟動時的目錄 | 絕對路徑，或以 `~` 開頭 |
 | `timeout_s` | | `60` | 單次 `tools/call` 的上限，成為 `Tool.timeout_s` |
 | `trust_annotations` | | `false` | `true` 時才用 server 的 `readOnlyHint` 和 `idempotentHint`（[5.3](#53-effect-和-idempotent)） |
 | `tools.<tool>.effect` | | | `"read"` 或 `"system"`，優先於 annotations |
@@ -494,6 +494,20 @@ def load_mcp_config(config: Config) -> tuple[ServerConfig, ...]: ...  # ConfigEr
 - **測試**：unit 在 `tests/unit/agent/test_mcp_adapter.py`，用假的 call，涵蓋 5.1 到 5.6 的每一項，加上透過 `ToolRegistry` 的核准、
   `allow` 和 `deny` 規則、逾時；integration 在 `tests/integration/agent/test_mcp_tools.py`，用真的假 server，涵蓋逾時時送出的取消通知，
   以及 server 中途結束。`Tool.spec()` 原樣送出 `input_schema` 的測試加在 `tests/unit/agent/tools/test_base.py`。
+
+### 步驟 4：設定檔
+
+- **`ServerConfig` 和 `parse_servers` 放在 `agent/mcp/servers.py`**，不是第 10 節寫的 `hub.py`。分工跟 `policy.parse_rules` 和
+  `agent_setup.load_rules` 一樣：`parse_servers` 只解析已經讀進來的 dict，錯誤是 `ValueError`；`agent_setup.load_mcp_config` 負責讀檔，
+  並把錯誤包成 `ConfigError`，加上 `HARE_MCP_CONFIG=<路徑>: ` 前綴。這樣 hub 也不用為了一個 dataclass 提早出現。
+- **只有 `${NAME}` 這種寫法會被替換**，`$HOME` 這種沒有大括號的照原樣留著，因為它可能本來就是值的一部分。`env` 的鍵也要是合法的變數名稱。
+- **沒設定的 `${VAR}` 讓那個 server 帶著 `error`**，例如 `env TOKEN uses ${NOT_SET}, which is not set`，其他 server 不受影響。
+  錯誤訊息只提鍵和變數的名稱，不提值；`ServerConfig.env` 也不出現在 `repr` 裡。
+- **`cwd` 必須是絕對路徑，或以 `~` 開頭**：相對路徑要相對於哪裡（設定檔所在的目錄？hare 啟動的目錄？）說不清楚，乾脆不接受。
+- **設定檔裡提到、server 卻沒有列出的工具，不算錯誤**：這要等 server 啟動、列出工具之後才知道，留給 hub（步驟 5）決定要不要記下來。
+- **目前還沒有任何程式在啟動時讀這個檔案**：要到步驟 5 接上 hub 時，hare-core 和 `hare chat --local` 才會在啟動時呼叫 `load_mcp_config`。
+  在那之前，設定檔寫錯也不會讓 process 拒絕啟動。
+- **測試的 `home` 夾具和 e2e 的環境都把 `HARE_MCP_CONFIG` 設成空字串**，不會讀到、也不會啟動跑測試那個人的 server。
 
 ## 參考
 
