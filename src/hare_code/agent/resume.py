@@ -12,9 +12,14 @@ what its events add up to, by the loop's own rules (agent/loop.py):
     tool.started    the call began
     tool.finished   the call's result, as it went into the history
     approval.*      nothing: they come between a call's tool.started and tool.finished
+    subagent.*      nothing: started and finished in an agent call, or in the background
     history.cleared the same results cleared again, by compact.clear_results
     history.compacted   its summary put in again, by compact.compacted; nothing if it failed
     other events, and the end of the records, first settle the calls still unanswered
+
+Only the root agent's events count (events.is_root). A subagent's events are in the same
+file, with agent set, but its history was never the session's: all the root got of it is
+the agent call's tool.finished (docs/design/subagents.md 7.3).
 
 Settling answers every call of the last reply in one user message, in order: its
 tool.finished result if it has one, interrupted(...) if it started, NOT_STARTED if not.
@@ -56,12 +61,15 @@ from hare_code.agent.events import (
     SessionResumed,
     SessionSettings,
     SessionStarted,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
     TurnFailed,
     TurnFinished,
     TurnStarted,
+    is_root,
 )
 from hare_code.agent.llm import Usage, total_usage
 from hare_code.agent.loop import NOT_STARTED, add_user_text, cut_off, interrupted
@@ -132,6 +140,8 @@ class _Rebuild:
                 self._results[result.tool_use_id] = result
             case ApprovalRequested() | ApprovalResolved():
                 pass  # between a call's tool.started and its tool.finished
+            case SubagentStarted() | SubagentFinished():
+                pass  # within an agent call, or in the background at any time
             case TurnStarted(text=text):
                 self.settle()
                 add_user_text(self.history, text)
@@ -178,7 +188,8 @@ def rebuild_history(records: Iterable[Record]) -> list[Message]:
     """The history these records add up to, as the loop built it."""
     rebuild = _Rebuild()
     for record in records:
-        rebuild.add(record.event)
+        if is_root(record.event):
+            rebuild.add(record.event)
     rebuild.settle()
     return rebuild.history
 
@@ -201,6 +212,8 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
     spent: Usage | None = None
     for record in records:
         event = record.event
+        if not is_root(event):
+            continue  # a subagent's: its turns, usage and history are not the session's
         rebuild.add(event)
         match event:
             case SessionStarted() | SessionResumed():

@@ -20,6 +20,8 @@ from hare_code.agent.events import (
     Record,
     SessionResumed,
     SessionStarted,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -81,6 +83,25 @@ ONE_OF_EACH: list[AgentEvent] = [
         kept_from=8,
         turns_summarized=3,
         tokens_before=99000,
+    ),
+    SubagentStarted(
+        turn=6,
+        id="1",
+        call_id="t9",
+        role="executor",
+        description="Add the agent tool",
+        prompt="Add agent/tools/agent.py as docs/design/subagents.md 4.1 says.",
+        background=False,
+        tools=("read_file", "write_file", "agent"),
+    ),
+    SubagentFinished(
+        turn=1,
+        agent="1",
+        id="1.1",
+        outcome="finished",
+        result="No findings.",
+        steps=4,
+        usage=USAGE,
     ),
 ]
 
@@ -414,3 +435,57 @@ def test_a_compaction_between_turns_has_no_turn() -> None:
     assert wire_event(compacted) == wire.HistoryCompactedEvent(
         turn=None, summary_chars=1, turns_summarized=1, tokens_before=50, tokens_after=20
     )
+
+
+# ---- subagents: their events say whose they are ----
+
+
+@pytest.mark.parametrize("event", ONE_OF_EACH, ids=lambda e: e.type)
+def test_a_subagent_s_event_keeps_its_agent(event: AgentEvent) -> None:
+    tagged = event.model_copy(update={"agent": "2.1"})
+    assert wire_event(tagged).agent == "2.1"  # type: ignore[union-attr]
+    assert wire_event(tagged).model_dump(exclude={"agent"}) == wire_event(event).model_dump(
+        exclude={"agent"}
+    )
+
+
+def test_the_root_s_events_name_no_agent() -> None:
+    assert all(wire_event(e).agent is None for e in ONE_OF_EACH[:-1])  # type: ignore[union-attr]
+
+
+def test_subagent_events_carry_over_field_for_field() -> None:
+    assert wire_event(ONE_OF_EACH[-2]) == wire.SubagentStartedEvent(
+        turn=6,
+        id="1",
+        call_id="t9",
+        role="executor",
+        description="Add the agent tool",
+        prompt="Add agent/tools/agent.py as docs/design/subagents.md 4.1 says.",
+        background=False,
+        tools=("read_file", "write_file", "agent"),
+    )
+    assert wire_event(ONE_OF_EACH[-1]) == wire.SubagentFinishedEvent(
+        turn=1,
+        agent="1",
+        id="1.1",
+        outcome="finished",
+        result="No findings.",
+        steps=4,
+        usage=wire_usage(USAGE),
+    )
+
+
+def test_a_long_prompt_or_result_is_cut_and_says_so() -> None:
+    text = "x" * MAX_LINE_BYTES
+    started = ONE_OF_EACH[-2].model_copy(update={"prompt": text})
+    finished = ONE_OF_EACH[-1].model_copy(update={"result": text})
+
+    sent = read_back(event_line(params_of(started))).event
+    got = read_back(event_line(params_of(finished))).event
+
+    assert isinstance(sent, wire.SubagentStartedEvent)
+    assert isinstance(got, wire.SubagentFinishedEvent)
+    assert sent.truncated and got.truncated
+    assert sent.prompt and text.startswith(sent.prompt)
+    assert got.result and text.startswith(got.result)
+    assert (sent.id, sent.call_id, got.id, got.outcome) == ("1", "t9", "1.1", "finished")

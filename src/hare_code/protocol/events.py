@@ -55,6 +55,12 @@ PREVIEW_MAX_CHARS: Final = 4096
 # A unit test fails when they drift apart. TokenUsage, in common.py, is the other copy.
 type StopReason = Literal["end_turn", "tool_use", "max_tokens"]
 
+# Copies of hare_code.agent.subagents.RoleName, and of hare_code.agent.events'
+# SubagentOutcome and AGENT_PATH, kept equal by unit tests like StopReason.
+type RoleName = Literal["planner", "executor", "reviewer"]
+type SubagentOutcome = Literal["finished", "failed", "cancelled", "lost"]
+AGENT_PATH: Final = r"^[1-9][0-9]*(\.[1-9][0-9]*)*$"
+
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -119,7 +125,13 @@ class MemoryLoadedEvent(_Model):
 
 
 class _TurnEvent(_Model):
-    turn: PositiveInt = Field(description="1 for the first turn of a session")
+    turn: PositiveInt = Field(description="1 for the first turn of a session, or of a subagent")
+    agent: str | None = Field(
+        default=None,
+        pattern=AGENT_PATH,
+        description="null: the session's own agent; else the subagent whose event it is, by "
+        'its path ("1", "1.2"), as subagent.started named it',
+    )
 
 
 class _CuttableEvent(_TurnEvent):
@@ -281,6 +293,35 @@ class TurnCancelledEvent(_TurnEvent):
     usage: TokenUsage | None = None
 
 
+class SubagentStartedEvent(_CuttableEvent):
+    """The agent's call call_id started subagent `id`, a new agent that sees only `prompt`.
+    Its own events follow with agent=id, from turn 1. turn and agent are the starting
+    agent's."""
+
+    type: Literal["subagent.started"] = "subagent.started"
+    id: str = Field(pattern=AGENT_PATH)
+    call_id: str = Field(min_length=1)
+    role: RoleName
+    description: str
+    prompt: str
+    background: bool
+    tools: tuple[str, ...] = Field(description="The tools it was given")
+
+
+class SubagentFinishedEvent(_CuttableEvent):
+    """Subagent `id` ended. finished: `result` is what the agent that started it got back;
+    failed and lost (hare-core stopped while it ran): `error` says why. usage is its own,
+    in no turn's usage."""
+
+    type: Literal["subagent.finished"] = "subagent.finished"
+    id: str = Field(pattern=AGENT_PATH)
+    outcome: SubagentOutcome
+    result: str | None = None
+    error: str | None = None
+    steps: NonNegativeInt
+    usage: TokenUsage | None = None
+
+
 # ---- the overview stream (core.subscribe); params.session_id names the session ----
 
 
@@ -322,6 +363,8 @@ type Event = Annotated[
     | TurnFinishedEvent
     | TurnFailedEvent
     | TurnCancelledEvent
+    | SubagentStartedEvent
+    | SubagentFinishedEvent
     | SessionCreatedEvent
     | SessionUpdatedEvent
     | SessionClosedEvent,

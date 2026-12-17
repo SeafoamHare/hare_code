@@ -223,5 +223,5 @@ scripts/
 - [工具呼叫的判定](docs/design/tool-policy.md)：一個 Policy 依使用者的規則放行、拒絕或問人
 - [記憶的分層](docs/design/memory.md)：global、project、session 三層；人寫的指示和模型寫的記憶
 - [對話紀錄的壓縮](docs/design/compaction.md)：context 快滿時清掉舊的工具結果、摘要較早的對話，以及手動的 `/compact`
-- [Subagents](docs/design/subagents.md)（設計中）：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
+- [Subagents](docs/design/subagents.md)（實作中）：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

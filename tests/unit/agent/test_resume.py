@@ -24,6 +24,8 @@ from hare_code.agent.events import (
     Record,
     SessionResumed,
     SessionStarted,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -551,6 +553,99 @@ def test_the_settings_are_the_last_ones() -> None:
     restored = restore(records(TurnStarted(turn=1, text="go"), resumed), tail_size=10)
     assert restored.settings == resumed.settings()
     assert restored.turns == 1
+
+
+# ---- subagents: their events are in the file, their history is not the session's ----
+
+AGENT_CALL = call("t1", "agent", role="reviewer", description="Review", prompt="Review loop.py")
+ROOT_REPLY = assistant("Asking a reviewer", AGENT_CALL)
+CHILD_CALL = call("t1", "read_file", path="src/loop.py")  # the same id as the root's call
+CHILD_USAGE = Usage(input_tokens=900, output_tokens=90)
+
+
+def with_a_subagent(*, ended: bool = True) -> list[Any]:
+    """Turn 2 of a session: the root's agent call runs subagent 1, which reads a file and
+    answers; a background subagent 2 started earlier ends in between. ended=False: the
+    file stops while subagent 1 reads."""
+    before = [
+        TurnStarted(turn=1, text="hi"),
+        LLMReplied(turn=1, step=1, message=assistant("hello"), stop_reason="end_turn", usage=USAGE),
+        TurnFinished(turn=1, steps=1, usage=USAGE),
+        TurnStarted(turn=2, text="review it"),
+        LLMReplied(turn=2, step=1, message=ROOT_REPLY, stop_reason="tool_use", usage=USAGE),
+        SubagentFinished(turn=1, id="2", outcome="finished", result="old plan", steps=2),
+        ToolStarted(turn=2, call=AGENT_CALL),
+        SubagentStarted(
+            turn=2,
+            id="1",
+            call_id="t1",
+            role="reviewer",
+            description="Review",
+            prompt="Review loop.py",
+            background=False,
+            tools=("read_file",),
+        ),
+        TurnStarted(turn=1, agent="1", text="Review loop.py"),
+        LLMReplied(
+            turn=1,
+            agent="1",
+            step=1,
+            message=assistant(CHILD_CALL),
+            stop_reason="tool_use",
+            usage=CHILD_USAGE,
+        ),
+        ToolStarted(turn=1, agent="1", call=CHILD_CALL),
+    ]
+    if not ended:
+        return before
+    return [
+        *before,
+        ToolFinished(
+            turn=1, agent="1", name="read_file", result=result("t1", "x = 1"), duration_ms=1
+        ),
+        LLMReplied(
+            turn=1,
+            agent="1",
+            step=2,
+            message=assistant("No findings."),
+            stop_reason="end_turn",
+            usage=CHILD_USAGE,
+        ),
+        TurnFinished(turn=1, agent="1", steps=2, usage=CHILD_USAGE + CHILD_USAGE),
+        SubagentFinished(
+            turn=2, id="1", outcome="finished", result="No findings.", steps=2, usage=CHILD_USAGE
+        ),
+        ToolFinished(turn=2, name="agent", result=result("t1", "No findings."), duration_ms=9),
+        LLMReplied(
+            turn=2, step=2, message=assistant("Clean."), stop_reason="end_turn", usage=USAGE
+        ),
+        TurnFinished(turn=2, steps=2, usage=USAGE + USAGE),
+    ]
+
+
+def test_a_subagent_s_events_leave_the_history_as_the_root_built_it() -> None:
+    events = with_a_subagent()
+    restored = restore(records(*events), tail_size=1000)
+
+    assert list(restored.history) == [
+        user("hi"),
+        assistant("hello"),
+        user("review it"),
+        ROOT_REPLY,
+        user(result("t1", "No findings.")),
+        assistant("Clean."),
+    ]
+    assert (restored.turns, restored.open_turn) == (2, None)
+    assert restored.usage == USAGE + USAGE + USAGE  # the root's turns only
+    assert len(restored.tail) == len(events) + 1  # the subagents' records are replayed too
+
+
+def test_a_crash_while_a_subagent_runs_leaves_the_root_s_call_open() -> None:
+    restored = restore(records(*with_a_subagent(ended=False)), tail_size=1000)
+
+    assert restored.open_turn == OpenTurn(turn=2, unfinished=(AGENT_CALL,), usage=USAGE)
+    # agent is not a built-in tool yet, so it counts as not idempotent.
+    assert restored.history[-1] == user(result("t1", INTERRUPTED, is_error=True))
 
 
 def test_the_tail_is_the_last_records() -> None:

@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：設計中，還沒實作。
+狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1、2 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -75,11 +75,11 @@ type RoleName = Literal["planner", "executor", "reviewer"]
 @dataclass(frozen=True, slots=True)
 class Role:
     name: RoleName
-    description: str               # 給父 agent 看：什麼時候派這個角色
-    system: str                    # 角色的 system prompt
+    description: str  # 給父 agent 看：什麼時候派這個角色
+    system: str  # 角色的 system prompt
     allowed_tools: frozenset[str]  # 上限；實際還要和父 agent 的工具取交集
     max_steps: int
-    background: bool               # 能不能用背景模式
+    background: bool  # 能不能用背景模式
 
 
 ROLES: Mapping[RoleName, Role]
@@ -150,17 +150,27 @@ class AgentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: RoleName = Field(description="planner, executor or reviewer")
-    description: str = Field(min_length=1, max_length=80,
-                             description="What the subagent will do, in a few words; shown to the user")
-    prompt: str = Field(min_length=1,
-                        description="The subagent's whole input: it does not see this conversation")
-    background: bool = Field(False,
-                             description="Return at once with an id; get the answer later with agent_result")
+    description: str = Field(
+        min_length=1,
+        max_length=80,
+        description="What the subagent will do, in a few words; shown to the user",
+    )
+    prompt: str = Field(
+        min_length=1, description="The subagent's whole input: it does not see this conversation"
+    )
+    background: bool = Field(
+        False, description="Return at once with an id; get the answer later with agent_result"
+    )
 
 
 AGENT = Tool(
-    "agent", "Start a subagent ...", AgentInput, run_agent,
-    effect=Effect.SESSION, idempotent=False, timeout_s=SUBAGENT_TIMEOUT_S,
+    "agent",
+    "Start a subagent ...",
+    AgentInput,
+    run_agent,
+    effect=Effect.SESSION,
+    idempotent=False,
+    timeout_s=SUBAGENT_TIMEOUT_S,
     subject=lambda args, ctx: Subject(args.role, "role"),
 )
 ```
@@ -193,8 +203,13 @@ class AgentResultInput(BaseModel):
 
 
 AGENT_RESULT = Tool(
-    "agent_result", "Get a background subagent's answer", AgentResultInput, agent_result,
-    effect=Effect.READ, idempotent=True, timeout_s=SUBAGENT_TIMEOUT_S,
+    "agent_result",
+    "Get a background subagent's answer",
+    AgentResultInput,
+    agent_result,
+    effect=Effect.READ,
+    idempotent=True,
+    timeout_s=SUBAGENT_TIMEOUT_S,
 )
 ```
 
@@ -236,13 +251,13 @@ class Spawner:
     def __init__(
         self,
         *,
-        path: str,                         # 根是 ""；子是 "1"、"2"；孫是 "1.1"
+        path: str,  # 根是 ""；子是 "1"、"2"；孫是 "1.1"
         depth: int,
         llm: LLM,
-        tools: Sequence[Tool[Any]],        # 這一層實際有的工具
-        context: ToolContext,              # 這一層的 context
-        events: EventSink,                 # 根的 bus
-        system_tail: str,                  # memory.render()
+        tools: Sequence[Tool[Any]],  # 這一層實際有的工具
+        context: ToolContext,  # 這一層的 context
+        events: EventSink,  # 根的 bus
+        system_tail: str,  # memory.render()
         compactor: Callable[[], Compactor | None],
         max_background: int = 4,
     ) -> None: ...
@@ -250,7 +265,7 @@ class Spawner:
     async def run(self, role: RoleName, description: str, prompt: str) -> str: ...
     def start(self, role: RoleName, description: str, prompt: str) -> str: ...  # 回傳 id
     async def result(self, id: str, *, wait: bool) -> str: ...
-    async def aclose(self) -> None: ...    # 取消這一層所有還在跑的背景子 agent
+    async def aclose(self) -> None: ...  # 取消這一層所有還在跑的背景子 agent
 ```
 
 `run` 和 `start` 共用同一段建子 agent 的程式：
@@ -312,7 +327,7 @@ class Spawner:
 ```python
 class _Event(_Model):
     turn: PositiveInt
-    agent: str | None = None   # None：根；"1"、"1.2"：子孫的路徑
+    agent: str | None = None  # None：根；"1"、"1.2"：子孫的路徑
 ```
 
 子 agent 的 sink 是一層薄包裝，`run_turn` 和 `ToolRegistry` 都不用改：
@@ -322,9 +337,11 @@ class TaggedSink:
     def __init__(self, parent: EventSink, path: str) -> None: ...
 
     def emit(self, event: AgentEvent) -> None:
-        if isinstance(event, LLMReplied):
-            self.last_stop_reason = event.stop_reason   # 第 4.4 節
-        self._parent.emit(event.model_copy(update={"agent": self._path}))
+        if isinstance(event, _Event) and event.agent is None:  # 已經有 agent 的原樣傳下去
+            if isinstance(event, LLMReplied):
+                self.last_stop_reason = event.stop_reason  # 第 4.4 節
+            event = event.model_copy(update={"agent": self.path})
+        self._parent.emit(event)
 ```
 
 - 子 agent 的 `turn` 是它自己的編號，一律是 1。要知道它屬於父 agent 的哪個 turn，看 `subagent.started`。
@@ -336,25 +353,27 @@ class TaggedSink:
 ```python
 class SubagentStarted(_Event):
     """父 agent 的 agent 呼叫派出了子 agent。turn 和 agent 是父 agent 的。"""
+
     type: Literal["subagent.started"] = "subagent.started"
-    id: str                    # 子 agent 的路徑
-    call_id: str               # 父 agent 那一個 agent 呼叫（CURRENT_CALL_ID）
+    id: str  # 子 agent 的路徑
+    call_id: str  # 父 agent 那一個 agent 呼叫（CURRENT_CALL_ID）
     role: RoleName
     description: str
     prompt: str
     background: bool
-    tools: tuple[str, ...]     # 篩過之後實際給它的工具
+    tools: tuple[str, ...]  # 篩過之後實際給它的工具
 
 
 class SubagentFinished(_Event):
     """子 agent 結束了，不論怎麼結束。turn 和 agent 是父 agent 的。"""
+
     type: Literal["subagent.finished"] = "subagent.finished"
     id: str
     outcome: Literal["finished", "failed", "cancelled", "lost"]
-    result: str | None         # finished：最後的文字
-    error: str | None          # failed、lost：原因
+    result: str | None  # finished：最後的文字
+    error: str | None  # failed、lost：原因
     steps: NonNegativeInt
-    usage: Usage | None        # 子 agent 自己的用量，不含它的子 agent
+    usage: Usage | None  # 子 agent 自己的用量，不含它的子 agent
 ```
 
 父 agent 的 `turn.finished.usage` 不包含子 agent 的用量，保持「這個 turn 的 `llm.replied` 加總」的定義（`TurnFinished` 的說明）。
@@ -418,8 +437,15 @@ def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[An
     return tools
 
 
-def spawner(config: Config, *, llm: LLM, tools: Sequence[Tool[Any]], context: ToolContext,
-            events: EventSink, memory: Memory | None) -> Spawner | None:
+def spawner(
+    config: Config,
+    *,
+    llm: LLM,
+    tools: Sequence[Tool[Any]],
+    context: ToolContext,
+    events: EventSink,
+    memory: Memory | None,
+) -> Spawner | None:
     """根的 Spawner；config.subagents 關掉時是 None。"""
 ```
 
@@ -471,12 +497,51 @@ def spawner(config: Config, *, llm: LLM, tools: Sequence[Tool[Any]], context: To
 
 ## 13. 實作步驟
 
-1. `agent/subagents/roles.py`：`Role`、三個角色、prompt。
-2. `agent/events.py`：`_Event.agent`、`SubagentStarted`、`SubagentFinished`；`TaggedSink`。舊檔讀取的測試。
+1. ✅ `agent/subagents/roles.py`：`Role`、三個角色、prompt。
+2. ✅ `agent/events.py`：`_Event.agent`、`SubagentStarted`、`SubagentFinished`；`TaggedSink`。舊檔讀取的測試。
+   連同步驟 5 的「只重建根的事件」、步驟 8 的連線格式（`protocol/events.py`、`core/wire.py`、`WIRE_PROTOCOL.md`）
+   和 `core/trace.py` 一起做了，見 14.2。
 3. `agent/subagents/spawner.py`：前景的 `run`、工具收窄、深度。`agent/tools/agent.py` 的 `agent`（只有前景）。
 4. `agent/approval.py` 和 `core/approvals.py`：`agent` 和新的 key；`protocol/commands.py` 的 `tool.approve`。
-5. `agent/resume.py`：只重建根的事件；補上 `lost`。
+5. `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。
 6. 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。
 7. `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。
-8. `protocol/events.py`、`core/wire.py`、`cli/render.py`、`cli/approval_prompt.py`：連線格式和顯示；重新產生 `WIRE_PROTOCOL.md`。
+8. `cli/render.py`、`cli/approval_prompt.py`：子 agent 的顯示（連線格式已在步驟 2 完成）。
 9. tool-safety.md 補「委派」一節；README 和 RUNBOOK 補用法。
+
+## 14. 實作時的決定
+
+### 14.1 `TaggedSink` 不改已經有 `agent` 的事件
+
+第 5 節原本讓每一層的 `Spawner` 都拿著根的 bus，孫 agent 的 `TaggedSink` 直接接在根的 bus 上。實作時改成：`TaggedSink`
+只替還沒有 `agent` 的事件加上自己的路徑，已經有的原樣傳下去。這樣孫 agent 的 sink 可以接在子 agent 的 sink 上，
+`Spawner` 只要拿著自己這一層的 sink，不必知道根的 bus 在哪裡。`last_stop_reason` 也只記自己的回覆，不會被孫 agent 的蓋掉。
+
+`subagent.started` 和 `subagent.finished` 由派出的那一層自己建，建的時候就帶上自己的 `agent`（根是 `None`），
+所以經過 `TaggedSink` 時不會被改。`SubagentStarted` 檢查 `id` 是 `agent` 自己的子 agent（`parent_path(id) == agent`），
+寫錯的事件建不起來。
+
+### 14.2 事件和讀事件的地方一起改
+
+第 13 節原本把恢復（步驟 5）和連線格式（步驟 8）排在後面。實作步驟 2 時發現不能分開：
+
+- `core/wire.py` 和 `core/trace.py` 用 `assert_never` 窮舉每一種事件，加了 `subagent.*` 不處理，mypy 就不過。
+- `resume.py` 碰到不認識的事件會先 `settle()`，把上一則回覆還沒有結果的呼叫補成 INTERRUPTED。`subagent.started`
+  出現在 `agent` 呼叫的 `tool.started` 和 `tool.finished` 之間，不先處理，恢復時那個呼叫的結果就會錯。
+  背景子 agent 的 `subagent.finished` 可能出現在任何地方，同樣不能觸發 `settle()`。
+- `resume.py` 不過濾子 agent 的事件，子 agent 的 `turn.started` 會把 session 的 turn 數改成 1，`llm.replied` 會混進 history。
+
+所以步驟 2 一起做了：`is_root` 過濾、`subagent.*` 不觸發 `settle()`、連線格式的 `agent` 和兩個新事件、trace 的 `detail.agent`。
+步驟 5 剩下補 `lost`，步驟 8 剩下顯示。在 spawner 接上之前沒有任何地方會發出帶 `agent` 的事件，所以這些改動不會改變現在的行為。
+
+### 14.3 連線上每個 turn 事件都帶 `"agent": null`
+
+`agent` 欄位的預設值是 `null`，但照樣寫出來，和 `truncated` 一樣，不靠「沒寫就是根」。client 和 hare-core 是同一個套件，
+不用顧慮舊版 client 讀到多出來的欄位。
+
+### 14.4 trace 裡子 agent 的 LLM 呼叫算在根的 step
+
+`SessionTrace` 用最近的 `turn.started` 和 `llm.requested` 決定 LLM HTTP 紀錄屬於哪個 turn、哪個 step。子 agent 的這兩個事件不更新它，
+否則根的下一次 LLM 呼叫會記到錯的 turn 上。代價是子 agent 的 HTTP 紀錄會算在派出它的那個 step。要分開，得讓 `on_llm_http`
+知道是哪個 agent 呼叫的，等 spawner 接上時再看需不需要。
+

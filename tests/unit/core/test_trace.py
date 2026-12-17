@@ -16,6 +16,8 @@ from hare_code.agent.events import (
     LLMReplied,
     LLMRequested,
     Record,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnFinished,
@@ -367,6 +369,61 @@ def test_http_attempts_belong_to_the_last_llm_requested() -> None:
         LLMHttpResponse(session_id="s-1", turn=2, step=3, attempt=1, status=503, body=b"busy"),
         LLMHttpError(session_id="s-1", turn=2, step=3, attempt=2, error="ConnectError('refused')"),
     ]
+
+
+def test_a_subagent_s_events_say_whose_they_are_and_keep_the_root_s_step() -> None:
+    writer = ListWriter()
+    trace = Tracer(writer).session("s-1")
+    events = [
+        TurnStarted(turn=2, text="review it"),
+        LLMRequested(turn=2, step=3),
+        SubagentStarted(
+            turn=2,
+            id="1",
+            call_id="t1",
+            role="reviewer",
+            description="Review",
+            prompt="Review loop.py",
+            background=False,
+            tools=("read_file", "bash"),
+        ),
+        TurnStarted(turn=1, agent="1", text="Review loop.py"),
+        LLMRequested(turn=1, agent="1", step=1),
+        SubagentFinished(turn=2, id="1", outcome="failed", error="no final answer", steps=15),
+    ]
+    for seq, event in enumerate(events, start=1):
+        trace.on_record(record(seq, event))
+    trace.on_llm_http(HttpSent(1, URL, b"{}"))
+
+    entries = [r for r in writer.records if isinstance(r, EventRecord)]
+    assert [(r.type, r.turn, r.step, r.detail.get("agent")) for r in entries] == [
+        ("turn.started", 2, None, None),
+        ("llm.requested", 2, 3, None),
+        ("subagent.started", 2, 3, None),
+        ("turn.started", 1, 3, "1"),
+        ("llm.requested", 1, 3, "1"),
+        ("subagent.finished", 2, 3, None),
+    ]
+    assert entries[2].detail == {
+        "id": "1",
+        "call_id": "t1",
+        "role": "reviewer",
+        "background": False,
+        "tools": ["read_file", "bash"],
+        "prompt_chars": 14,
+    }
+    assert entries[5].detail == {
+        "id": "1",
+        "outcome": "failed",
+        "result_chars": None,
+        "error": "no final answer",
+        "steps": 15,
+        "usage": None,
+    }
+    # The subagent's own LLM calls are not told apart yet: they count as the root's step.
+    assert writer.records[-1] == LLMHttpRequest(
+        session_id="s-1", turn=2, step=3, attempt=1, url=URL, body=b"{}"
+    )
 
 
 def test_a_session_trace_never_raises(caplog: pytest.LogCaptureFixture) -> None:
