@@ -389,10 +389,16 @@ type AgentEvent = Annotated[
 ]
 
 
+def agent_of(event: AgentEvent) -> str | None:
+    """The subagent `event` is of, by its path; None for the root agent's, and for those
+    of no agent at all (session.started, memory.loaded)."""
+    return event.agent if isinstance(event, _Event) else None
+
+
 def is_root(event: AgentEvent) -> bool:
-    """Whether `event` is the session's own: of the root agent, or of no agent at all
-    (session.started, memory.loaded). Only these make up the session's history."""
-    return not isinstance(event, _Event) or event.agent is None
+    """Whether `event` is the session's own: of the root agent, or of no agent at all.
+    Only these make up the session's history."""
+    return agent_of(event) is None
 
 
 class Record(BaseModel):

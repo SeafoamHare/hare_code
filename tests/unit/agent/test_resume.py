@@ -46,6 +46,8 @@ from hare_code.agent.messages import (
 from hare_code.agent.recorder import FileInUseError, JsonlRecorder, read_records
 from hare_code.agent.resume import (
     PROCESS_ENDED,
+    SUBAGENT_LOST,
+    LostSubagent,
     OpenTurn,
     Restored,
     ResumeError,
@@ -418,10 +420,11 @@ async def test_a_crash_at_any_record_still_restores(name: str, tmp_path: Path) -
         crashed = records[:end]
         restored = restore(crashed, tail_size=1000)  # raises when the history is not valid
         if restored.open_turn is None:
+            assert closing_events(restored) == []
             continue
         closing = [
             Record(seq=crashed[-1].seq + i, at=AT, event=event)
-            for i, event in enumerate(closing_events(restored.open_turn), start=1)
+            for i, event in enumerate(closing_events(restored), start=1)
         ]
         assert rebuild_history(crashed + closing) == list(restored.history)
         closed = restore(crashed + closing, tail_size=1000)
@@ -530,7 +533,7 @@ def test_an_open_turn_is_closed_as_a_cancel_would_with_turn_failed() -> None:
     )
 
     assert restored.open_turn == OpenTurn(turn=1, unfinished=(call("t2", "hang"),), usage=USAGE)
-    assert closing_events(restored.open_turn) == [
+    assert closing_events(restored) == [
         ToolFinished(
             turn=1, name="hang", result=result("t2", INTERRUPTED, is_error=True), duration_ms=0
         ),
@@ -644,8 +647,174 @@ def test_a_crash_while_a_subagent_runs_leaves_the_root_s_call_open() -> None:
     restored = restore(records(*with_a_subagent(ended=False)), tail_size=1000)
 
     assert restored.open_turn == OpenTurn(turn=2, unfinished=(AGENT_CALL,), usage=USAGE)
-    # agent is not a built-in tool yet, so it counts as not idempotent.
+    # agent is not idempotent: the model is told to check what the subagent did first.
     assert restored.history[-1] == user(result("t1", INTERRUPTED, is_error=True))
+
+
+def test_a_subagent_a_crash_left_running_is_lost_before_the_call_that_waited() -> None:
+    """Subagent 2 had finished; subagent 1 was reading a file (subagents.md 6.5)."""
+    restored = restore(records(*with_a_subagent(ended=False)), tail_size=1000)
+
+    [lost] = restored.lost
+    assert lost.started.id == "1"
+    assert lost.open_turn == OpenTurn(
+        turn=1, unfinished=(CHILD_CALL,), usage=CHILD_USAGE, agent="1"
+    )
+    assert closing_events(restored) == [
+        ToolFinished(
+            turn=1,
+            agent="1",
+            name="read_file",
+            result=result("t1", INTERRUPTED_IDEMPOTENT, is_error=True),
+            duration_ms=0,
+        ),
+        TurnFailed(turn=1, agent="1", error=PROCESS_ENDED, usage=CHILD_USAGE),
+        SubagentFinished(
+            turn=2, id="1", outcome="lost", error=SUBAGENT_LOST, steps=1, usage=CHILD_USAGE
+        ),
+        ToolFinished(
+            turn=2, name="agent", result=result("t1", INTERRUPTED, is_error=True), duration_ms=0
+        ),
+        TurnFailed(turn=2, error=PROCESS_ENDED, usage=USAGE),
+    ]
+
+
+def ends(events: Sequence[Any]) -> tuple[list[Any], list[Any]]:
+    """The turns and subagents that started and have no end, as (agent, turn) and ids."""
+    open_turns: list[Any] = []
+    running: list[Any] = []
+    for event in events:
+        match event:
+            case TurnStarted(agent=agent, turn=turn):
+                open_turns.append((agent, turn))
+            case (
+                TurnFinished(agent=agent, turn=turn)
+                | TurnFailed(agent=agent, turn=turn)
+                | TurnCancelled(agent=agent, turn=turn)
+            ):
+                open_turns.remove((agent, turn))
+            case SubagentStarted(id=id):
+                running.append(id)
+            case SubagentFinished(id=id) if id in running:
+                running.remove(id)  # subagent 2 started before these records
+            case _:
+                pass
+    return open_turns, running
+
+
+def test_a_crash_at_any_record_with_a_subagent_ends_everything_once() -> None:
+    every = records(*with_a_subagent())
+    for end in range(1, len(every) + 1):
+        crashed = every[:end]
+        restored = restore(crashed, tail_size=1000)
+        closing = closing_events(restored)
+        assert ends([r.event for r in crashed] + closing) == ([], []), end
+        closed = restore(
+            crashed + [Record(seq=end + i, at=AT, event=e) for i, e in enumerate(closing, 1)],
+            tail_size=1000,
+        )
+        assert (closed.open_turn, closed.lost) == (None, ())
+        assert closed.history == restored.history
+        assert closing_events(closed) == []
+
+
+BACKGROUND = SubagentStarted(
+    turn=1,
+    id="1",
+    call_id="t1",
+    role="executor",
+    description="Fix",
+    prompt="Fix it",
+    background=True,
+    tools=("read_file", "agent"),
+)
+GRANDCHILD_CALL = call("c1", "agent", role="reviewer", description="Check", prompt="Check it")
+
+
+def test_a_background_subagent_ends_after_its_own_subagents_and_its_turn() -> None:
+    """Subagent 1 outlived the root's turn 1, and was waiting for 1.1 to start."""
+    restored = restore(
+        records(
+            TurnStarted(turn=1, text="fix it"),
+            BACKGROUND,
+            TurnStarted(turn=1, agent="1", text="Fix it"),
+            LLMReplied(
+                turn=1,
+                agent="1",
+                step=1,
+                message=assistant(GRANDCHILD_CALL),
+                stop_reason="tool_use",
+                usage=CHILD_USAGE,
+            ),
+            TurnFinished(turn=1, steps=1),
+            ToolStarted(turn=1, agent="1", call=GRANDCHILD_CALL),
+            SubagentStarted(
+                turn=1,
+                agent="1",
+                id="1.1",
+                call_id="c1",
+                role="reviewer",
+                description="Check",
+                prompt="Check it",
+                background=False,
+                tools=("read_file",),
+            ),
+        ),
+        tail_size=1000,
+    )
+
+    assert restored.open_turn is None
+    assert [sub.started.id for sub in restored.lost] == ["1", "1.1"]
+    assert restored.lost[1] == LostSubagent(
+        restored.lost[1].started, steps=0, usage=None, open_turn=None
+    )
+    assert closing_events(restored) == [
+        SubagentFinished(turn=1, agent="1", id="1.1", outcome="lost", error=SUBAGENT_LOST, steps=0),
+        ToolFinished(
+            turn=1,
+            agent="1",
+            name="agent",
+            result=result("c1", INTERRUPTED, is_error=True),
+            duration_ms=0,
+        ),
+        TurnFailed(turn=1, agent="1", error=PROCESS_ENDED, usage=CHILD_USAGE),
+        SubagentFinished(
+            turn=1, id="1", outcome="lost", error=SUBAGENT_LOST, steps=1, usage=CHILD_USAGE
+        ),
+    ]
+
+
+def test_a_subagent_left_running_by_one_that_ended_still_ends() -> None:
+    """Never written by a Spawner, which ends its subagents first; still closed if seen."""
+    restored = restore(
+        records(
+            TurnStarted(turn=1, text="fix it"),
+            BACKGROUND,
+            BACKGROUND.model_copy(update={"agent": "1", "id": "1.1", "background": True}),
+            SubagentFinished(turn=1, id="1", outcome="cancelled", steps=0),
+            TurnFinished(turn=1, steps=1),
+        ),
+        tail_size=1000,
+    )
+    assert closing_events(restored) == [
+        SubagentFinished(turn=1, agent="1", id="1.1", outcome="lost", error=SUBAGENT_LOST, steps=0)
+    ]
+
+
+async def test_resuming_writes_the_lost_subagent_s_end_to_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    with JsonlRecorder(path) as recorder:
+        for record in records(*with_a_subagent(ended=False)):
+            recorder(record)
+
+    recorder, restored = open_to_resume(path, tail_size=1000)
+    resumed = runner_on(readme_tools(tmp_path), ScriptedLLM([]), recorder, restored=restored)
+    await resumed.aclose()
+
+    written = [r.event for r in read_records(path)]
+    assert ends(written) == ([], [])
+    assert [e for e in written if isinstance(e, SubagentFinished)][-1].outcome == "lost"
+    assert restore(list(read_records(path)), tail_size=10).lost == ()
 
 
 def test_the_tail_is_the_last_records() -> None:
@@ -847,6 +1016,6 @@ def test_a_call_a_crash_cut_off_says_whether_it_is_safe_to_run_again(
     )
     assert restored.history[-1] == user(result("t1", running, is_error=True))
     assert restored.open_turn is not None
-    finished = closing_events(restored.open_turn)[0]
+    finished = closing_events(restored)[0]
     assert isinstance(finished, ToolFinished)
     assert finished.result == result("t1", running, is_error=True)

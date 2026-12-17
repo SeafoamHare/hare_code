@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 4 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
+狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 5 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -504,7 +504,7 @@ def spawner(
 3. ✅ `agent/subagents/spawner.py`：前景的 `run`、工具收窄、深度。`agent/tools/agent.py` 的 `agent`（只有前景）。見 14.5。
 4. ✅ `agent/approval.py` 和 `core/approvals.py`：`agent` 和新的 key；`protocol/commands.py` 的 `tool.approve`。
    連同三個 client 的 key、session 摘要和 turn 數，以及步驟 8 的本機提示標籤一起做了，見 14.6。
-5. `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。
+5. ✅ `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。見 14.7。
 6. 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。
 7. `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。
 8. `cli/render.py`、`cli/approval_prompt.py`：子 agent 的顯示（連線格式已在步驟 2 完成，本機提示的 `[agent 1.2]` 已在步驟 4 完成）。
@@ -582,3 +582,22 @@ def spawner(
   在描述那一行標出角色，等步驟 8 由 renderer 從 `subagent.started` 記下路徑對應的角色。
 - **`TerminalApprover` 一次只問一個**，用一把 `asyncio.Lock`：兩個提示同時讀同一行，答案會給錯人。
   `hare chat` 透過 hare-core 時本來就一次問一個（`RemoteSession._until_ended`），不用改。
+
+### 14.7 恢復時補上 `lost`（步驟 5）
+
+- **沒結束的子 agent，它自己的 turn 也補上 `turn.failed`**，不只 6.5 寫的 `subagent.finished(outcome="lost")`。
+  這樣 session 檔裡每個 `turn.started` 都有結尾，不論是哪個 agent 的。session 摘要、`cli/remote.py` 和 TUI 都靠
+  turn 結束來清掉那個 agent 還在等的核准（14.6）。它沒結束的呼叫也照根的規則補上 `tool.finished`。
+- **順序和取消時一樣，由深到淺。** 孫 agent 先結束，再來是子 agent 的 `agent` 呼叫和 turn，然後是子 agent 的
+  `subagent.finished`，最後才是根等它的那個呼叫和根的 turn。讀 session 檔的人不會先看到呼叫有結果，之後才看到它等的子 agent 結束。
+- **`closing_events` 改收整個 `Restored`**，不再只收一個 `OpenTurn`：要結束的不只一個 turn。`Restored.lost` 照開始的順序列出
+  沒結束的子 agent（`LostSubagent`：它的 `subagent.started`、步數、用量、還開著的 turn）。`OpenTurn` 多一個 `agent`。
+  根和子 agent 都用 `_Run` 記「最後一個 turn 開著沒、花了多少、有哪些呼叫沒結束」。
+- **`lost` 的 `error` 是 `the process ended before this subagent did`**，和 turn 的 `PROCESS_ENDED` 同一種說法。
+  `hare chat --local` 也能恢復 session，所以不寫「hare-core 重啟」。4.3 表上 `agent_result` 的那句話在步驟 6 另外決定，
+  也要避開「hare-core」。
+- **`steps` 和 `usage` 算到當機前為止**：它自己的 `llm.replied` 次數，和 `turn.failed` 一樣的用量加總。
+  還沒開始 turn 就當掉的子 agent，`steps=0`、`usage` 是 `None`。
+- **父 agent 已經結束、自己卻沒結束的子 agent，跟著根一起結束。** `Spawner` 不會寫出這種檔（子 agent 結束前會先收掉自己的背景孫 agent），
+  但讀到了還是要補上，不然它永遠沒有 `subagent.finished`。
+- **`events.agent_of(event)`** 給出事件屬於哪個 agent，沒有 `agent` 欄位的事件（`session.started`）是 `None`。`is_root` 改用它。

@@ -118,8 +118,8 @@ class AgentRunner:
         self._bus.subscribe(self._observe)
         if recorder is not None:
             self._bus.subscribe(recorder)
-        if restored is not None and restored.open_turn is not None:
-            for event in closing_events(restored.open_turn):
+        if restored is not None:
+            for event in closing_events(restored):  # what a crash left running
                 self._bus.emit(event)
         self._opening_seq: int | None = None
         if opening is not None:
