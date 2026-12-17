@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 5 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
+狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 6 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -505,7 +505,7 @@ def spawner(
 4. ✅ `agent/approval.py` 和 `core/approvals.py`：`agent` 和新的 key；`protocol/commands.py` 的 `tool.approve`。
    連同三個 client 的 key、session 摘要和 turn 數，以及步驟 8 的本機提示標籤一起做了，見 14.6。
 5. ✅ `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。見 14.7。
-6. 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。
+6. ✅ 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。見 14.8。
 7. `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。
 8. `cli/render.py`、`cli/approval_prompt.py`：子 agent 的顯示（連線格式已在步驟 2 完成，本機提示的 `[agent 1.2]` 已在步驟 4 完成）。
 9. tool-safety.md 補「委派」一節；README 和 RUNBOOK 補用法。
@@ -601,3 +601,27 @@ def spawner(
 - **父 agent 已經結束、自己卻沒結束的子 agent，跟著根一起結束。** `Spawner` 不會寫出這種檔（子 agent 結束前會先收掉自己的背景孫 agent），
   但讀到了還是要補上，不然它永遠沒有 `subagent.finished`。
 - **`events.agent_of(event)`** 給出事件屬於哪個 agent，沒有 `agent` 欄位的事件（`session.started`）是 `None`。`is_root` 改用它。
+
+### 14.8 背景模式（步驟 6）
+
+- **`run` 和 `start` 共用 `_prepare`（編號、建子 agent、發出 `subagent.started`）和 `_execute`（跑到結束、發出 `subagent.finished`）。**
+  第 5 節第 7 步的「先收掉它自己的背景孫 agent，再發出 `subagent.finished`」在 `_end` 裡，前景和背景都一樣。
+- **`result` 從 `subagent.finished` 回答。** Spawner 記下每個子 agent 的 `subagent.finished`，前景的也記，所以 `agent_result`
+  對前景子 agent 也給出它當時的答案；這比回答「不認識」更有用，也不會出錯。不認識的 id 回答
+  `you started no agent 7; you started: 1, 2.`（或 `you have started none.`），用模型的角度說「你」。
+- **恢復後的 session 用 `earlier` 接上。** `Spawner(earlier=...)` 收這個 agent 在恢復之前派過的子 agent 的 `subagent.finished`
+  （包括 `closing_events` 補上的 `lost`）：編號從它們之後接著算，session 檔裡的路徑不會重複；`agent_result` 也照樣回答它們。
+  從 session 檔取出這些事件、交給根的 Spawner，是步驟 7 的組裝。
+- **`lost` 的回答是 `agent 1 was lost when the session's process ended; start it again if you still need it.`**，
+  不是 4.3 表上的「hare-core 重啟」（見 14.7）。
+- **還沒開始跑就被取消的背景子 agent**（`start` 之後、它的 task 第一次執行之前就 `aclose`）沒有機會進到自己的 `try`。
+  task 的 done callback 補上 `subagent.finished(outcome="cancelled")`，`steps=0`，也沒有 `turn.started`。
+  這樣「每個 `subagent.started` 都有一個 `subagent.finished`」仍然成立。
+- **`wait=true` 用 `asyncio.wait` 等，不用 `shield`**：`asyncio.wait` 被取消時只結束等待，不碰被等的 task，也不會把子 agent 的錯誤丟出來；
+  答案一律從 `subagent.finished` 拿。
+- **超過上限而被拒絕的 `start` 不佔編號**：檢查在 `_prepare` 之前。`max_background` 傳給子 Spawner，executor 派背景孫 agent 也有同樣的上限。
+- **`AgentRunner.aclose()` 從 `tools.context.subagents` 找到根的 Spawner**，不必多一個參數。第 9 節「由外面建好 bus 交給 `AgentRunner`」仍是步驟 7。
+- **步驟 7 要處理 `hare chat --local`**：它每個 turn 各跑一次 `asyncio.run`（`AgentRunner.wait` 的註解），`asyncio.run` 結束時會取消剩下的 task，
+  背景子 agent 會在派出它的 turn 一結束就被取消。要嘛整個 chat 用同一個 event loop，要嘛 `--local` 不給背景模式。
+- **背景子 agent 在 turn 之間發出的事件**：session 摘要的 `running` 只看根的 turn（14.6），所以背景子 agent 在跑時 overview 顯示 `idle`；
+  trace 裡它的 LLM 呼叫算在根當時的 step（14.4）。顯示上怎麼標出「還有背景子 agent 在跑」，留給步驟 8。

@@ -11,13 +11,13 @@ default_tools, and to the table in tests/unit/agent/tools/test_declarations.py.
 The task tools (tasks.py) are kept apart: a session offers them only when it has a task
 list, that is when its ToolContext has `tasks`. bash (bash.py) likewise needs `shell`, and
 write_file (write_file.py) a session whose --write is not off. Both ask for approval. The
-memory tools (memory.py) need a memory directory; memory_write asks too. agent (agent.py)
-needs a Spawner, the context's `subagents`.
+memory tools (memory.py) need a memory directory; memory_write asks too. agent and
+agent_result (agent.py) need a Spawner, the context's `subagents`.
 """
 
 from typing import Any
 
-from hare_code.agent.tools.agent import AGENT
+from hare_code.agent.tools.agent import AGENT, AGENT_RESULT
 from hare_code.agent.tools.base import ASK_FROM, Effect, Tool, ToolContext, ToolError, ToolSpec
 from hare_code.agent.tools.bash import BASH
 from hare_code.agent.tools.list_dir import LIST_DIR
@@ -55,8 +55,9 @@ def memory_tools() -> tuple[Tool[Any], ...]:
 
 
 def agent_tools() -> tuple[Tool[Any], ...]:
-    """agent, for an agent whose ToolContext has `subagents` (docs/design/subagents.md 4)."""
-    return (AGENT,)
+    """agent and agent_result, for an agent whose ToolContext has `subagents`
+    (docs/design/subagents.md 4)."""
+    return (AGENT, AGENT_RESULT)
 
 
 def built_in_tools() -> tuple[Tool[Any], ...]:
@@ -82,6 +83,7 @@ def is_idempotent(name: str) -> bool:
 
 __all__ = [
     "AGENT",
+    "AGENT_RESULT",
     "ASK_FROM",
     "BASH",
     "LIST_DIR",

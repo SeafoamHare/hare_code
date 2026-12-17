@@ -224,12 +224,16 @@ class AgentRunner:
         )
 
     async def aclose(self) -> None:
-        """Cancel the running turn, wait for it, end every subscription, and close the
-        session file. Idempotent."""
+        """Cancel the running turn and the background subagents (the tools' context's
+        Spawner), wait for them, end every subscription, and close the session file.
+        Idempotent."""
         self._closed = True
         self.cancel()
         await self.wait()
-        # After the wait: turn.cancelled still reaches the subscribers.
+        subagents = self._tools.context.subagents
+        if subagents is not None:
+            await subagents.aclose()  # each ends with subagent.finished(cancelled)
+        # After the waits: turn.cancelled and subagent.finished still reach the subscribers.
         self._bus.unsubscribe_all()
         if self._recorder is not None:
             self._recorder.close()

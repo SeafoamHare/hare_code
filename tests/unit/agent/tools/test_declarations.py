@@ -27,6 +27,8 @@ DECLARED: dict[str, tuple[Effect, bool]] = {
     # Changes nothing itself: its subagent's calls are each decided and approved
     # (subagents.md 4.2).
     "agent": (Effect.SESSION, False),
+    # Reads what a subagent already said: the same answer every time.
+    "agent_result": (Effect.READ, True),
 }
 
 BUILT_IN: tuple[Tool[Any], ...] = built_in_tools()
