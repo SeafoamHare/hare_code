@@ -12,7 +12,8 @@ Tools:
     structured        answers structuredContent only
     crash             exits with code 3 without answering
     big(chars)        answers a text of `chars` characters
-    list_changed      sends notifications/tools/list_changed, then answers "sent"
+    list_changed      lists one more tool, added, from then on; sends
+                      notifications/tools/list_changed, then answers "sent"
     ask_client        sends the client a ping and a sampling/createMessage request, and
                       answers with the client's two replies as JSON
 
@@ -34,6 +35,7 @@ from typing import Any
 _out = threading.Lock()
 _answers: dict[str, Any] = {}
 _answered = threading.Condition()
+_changed = threading.Event()  # list_changed was called: list added too
 
 
 def send(message: dict[str, Any]) -> None:
@@ -42,11 +44,12 @@ def send(message: dict[str, Any]) -> None:
         sys.stdout.flush()
 
 
-def tools(extra: int) -> list[dict[str, Any]]:
-    def tool(name: str, properties: dict[str, Any] | None = None) -> dict[str, Any]:
-        schema = {"type": "object", "properties": properties or {}}
-        return {"name": name, "description": f"the {name} tool", "inputSchema": schema}
+def tool(name: str, properties: dict[str, Any] | None = None) -> dict[str, Any]:
+    schema = {"type": "object", "properties": properties or {}}
+    return {"name": name, "description": f"the {name} tool", "inputSchema": schema}
 
+
+def tools(extra: int) -> list[dict[str, Any]]:
     listed = [
         tool("echo", {"text": {"type": "string"}}),
         tool("fail"),
@@ -93,6 +96,7 @@ def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "big":
         return text("x" * int(arguments.get("chars", 0)))
     if name == "list_changed":
+        _changed.set()
         send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         return text("sent")
     if name == "ask_client":
@@ -153,10 +157,11 @@ def main() -> None:
             }
             send({"jsonrpc": "2.0", "id": request_id, "result": result})
         elif method == "tools/list":
+            current = listed + ([tool("added")] if _changed.is_set() else [])
             start = int(params.get("cursor") or 0)
-            size = args.page_size or len(listed)
-            page: dict[str, Any] = {"tools": listed[start : start + size]}
-            if start + size < len(listed):
+            size = args.page_size or len(current)
+            page: dict[str, Any] = {"tools": current[start : start + size]}
+            if start + size < len(current):
                 page["nextCursor"] = str(start + size)
             send({"jsonrpc": "2.0", "id": request_id, "result": page})
         elif method == "tools/call":

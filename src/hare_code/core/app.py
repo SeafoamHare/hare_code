@@ -27,6 +27,8 @@ from collections.abc import Sequence
 
 import hare_code
 from hare_code import agent_setup
+from hare_code.agent.mcp.hub import McpHub
+from hare_code.agent.mcp.servers import ServerConfig
 from hare_code.agent.policy import DEFAULT_RULES, Rule
 from hare_code.config import (
     LOG_FORMATS,
@@ -103,12 +105,16 @@ async def serve(
     *,
     tracer: Tracer | None = None,
     rules: Sequence[Rule] = DEFAULT_RULES,
+    mcp: McpHub | None = None,
 ) -> None:
     """Listen on config.host:config.port until `stop` is set, then shut down gracefully.
 
     tracer, when given, hears every connection's lines and every session; the caller
     closes it once this returns. rules: what every session's Policy goes by
     (agent_setup.load_rules, read once at start).
+
+    mcp: the MCP servers (docs/design/mcp.md 6), not started yet. They start before
+    hare-core listens, so every session has them, and are closed when this returns.
 
     Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
     """
@@ -119,9 +125,28 @@ async def serve(
         instructions=config.instructions,
         memory_dir=config.memory_dir,
         skills_dir=config.skills_dir,
+        mcp=mcp,
     )
     tap = TraceTap(tracer) if tracer is not None else NULL_TAP
     server = SocketServer(build_dispatcher(sessions), config.host, config.port, tap=tap)
+    if mcp is None:
+        await _serve(config, stop, grace, sessions, server)
+        return
+    try:
+        await asyncio.to_thread(mcp.start)
+        await _serve(config, stop, grace, sessions, server)
+    finally:
+        # Last: no session is left to call a server.
+        await asyncio.to_thread(mcp.close)
+
+
+async def _serve(
+    config: Config,
+    stop: asyncio.Event,
+    grace: float,
+    sessions: SessionRegistry,
+    server: SocketServer,
+) -> None:
     try:
         await server.start()
     except OSError as exc:
@@ -165,10 +190,13 @@ def install_signal_handlers(stop: asyncio.Event) -> None:
             return
 
 
-async def _main(config: Config, tracer: Tracer | None, rules: Sequence[Rule]) -> None:
+async def _main(
+    config: Config, tracer: Tracer | None, rules: Sequence[Rule], servers: Sequence[ServerConfig]
+) -> None:
     stop = asyncio.Event()
     install_signal_handlers(stop)
-    await serve(config, stop, tracer=tracer, rules=rules)
+    mcp = agent_setup.mcp_hub(config, servers) if servers else None
+    await serve(config, stop, tracer=tracer, rules=rules, mcp=mcp)
 
 
 def _parser(base: Config) -> argparse.ArgumentParser:
@@ -208,6 +236,7 @@ def run(argv: list[str] | None = None) -> int:
             trace_dir=args.trace_dir,
         )
         rules = agent_setup.load_rules(config)
+        servers = agent_setup.load_mcp_config(config)
     except ConfigError as exc:
         print(f"hare-core: invalid config: {exc}", file=sys.stderr)
         return 2
@@ -241,7 +270,7 @@ def run(argv: list[str] | None = None) -> int:
 
     tracer = Tracer(trace_writer) if trace_writer is not None else None
     try:
-        asyncio.run(_main(config, tracer, rules))
+        asyncio.run(_main(config, tracer, rules, servers))
     except AlreadyRunning as exc:
         log.error("cannot start: %s", exc)
         return 1

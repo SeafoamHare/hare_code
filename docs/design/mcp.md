@@ -1,6 +1,6 @@
 # MCP：讓 agent 用外部 server 提供的工具
 
-狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 4。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
+狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 5。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
 
 前提：每個工具都要聲明 `params_model`、`effect`、`idempotent`，沒聲明的就當成最危險的 `Effect.SYSTEM`、不 idempotent
 （[tool-safety](tool-safety.md) 2、5）。每次呼叫由 `Policy` 判定放行、拒絕或問人（[tool-policy](tool-policy.md) 2）。
@@ -508,6 +508,25 @@ def load_mcp_config(config: Config) -> tuple[ServerConfig, ...]: ...  # ConfigEr
 - **目前還沒有任何程式在啟動時讀這個檔案**：要到步驟 5 接上 hub 時，hare-core 和 `hare chat --local` 才會在啟動時呼叫 `load_mcp_config`。
   在那之前，設定檔寫錯也不會讓 process 拒絕啟動。
 - **測試的 `home` 夾具和 e2e 的環境都把 `HARE_MCP_CONFIG` 設成空字串**，不會讀到、也不會啟動跑測試那個人的 server。
+
+### 步驟 5：hub 與接線
+
+- **`McpHub.snapshot(rules)` 回傳 `McpSnapshot(tools, servers)`**。`tools` 依 server 名稱、再依工具名稱排序；每個 server 一個
+  `ServerStatus`（`ready` 或 `error`、協定版本、server 自稱的名字和版本、給了哪些工具、略過哪些和原因）。這就是步驟 6
+  `McpLoaded` 事件要帶的內容。在那之前，server 啟動失敗只會寫進 log（`mcp server not started`），畫面上看不到。
+- **設定檔提到、server 卻沒有列出的工具**，在 `skipped` 裡記成 `<tool>: named in the MCP config, but the server does not list it`，
+  不算錯誤（承接步驟 4 留下的問題）。
+- **啟動時的 `tools/list` 也受 `startup_timeout_s` 限制**：握手成功、列工具卡住的 server，一樣不會擋住其他 server。
+- **client 一建立就記在 hub 裡**，不是等啟動成功才記。所以在 server 啟動中途按 Ctrl+C，`close()` 也會把它關掉，不會留下孤兒程序。
+- **重啟交給 `McpClient`**（步驟 2 已有，最多 3 次），hub 不另外處理。重新啟動的 server 沿用原本的工具清單。
+- **`tools/list_changed` 之後重新列出失敗**時，保留原本的清單，只寫一筆 warning。
+- **hare-core 的關閉順序**：hub 在 `serve` 結束時才關，也就是 `server.close()` 之後，不是第 6 節寫的 `sessions.aclose()` 和
+  `server.close()` 之間。這時 session 早就關完了，不會再有呼叫進來，效果一樣；好處是 bind 失敗（`AlreadyRunning`）時，
+  同一個 `finally` 也會把已經啟動的 server 關掉。沒有設定任何 server 時，hare-core 不建 hub。
+- **`hare chat --local`** 在建立 runner 之前啟動 hub，最後在 `runner.aclose()` 之後關掉；建立 runner 時出錯也會關。
+  沒有 server 的 hub 不開 thread，所以一律建立 hub，不用分兩種情況。為了讓 `try` 包得住，建立 runner 的程式碼抽成 `_local_runner`。
+- **`hub.call` 遇到沒在跑的 server 會丟 `McpError`**，adapter 把它變成 `ToolError`，模型會看到 `MCP server X is not running`。
+- **fake server 的 `list_changed` 現在會多列一個 `added` 工具**，這樣才測得到新開的 session 拿到新清單、已經開始的 session 不受影響。
 
 ## 參考
 

@@ -22,6 +22,7 @@ from hare_code.agent.resume import LostSubagent, Restored, root_subagents
 from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
 from hare_code.agent_setup import (
     AGENT_PROMPT,
+    MCP_PROMPT,
     MEMORY_PROMPT,
     SYSTEM_PROMPT,
     TASKS_PROMPT,
@@ -263,6 +264,38 @@ def test_write_file_only_when_writing_is_on(tmp_path: Path) -> None:
     assert [t.name for t in tools] == ["read_file", "list_dir", "write_file"]
     assert system_prompt(tasks=False, write=True) == f"{SYSTEM_PROMPT}\n\n{WRITE_PROMPT}"
     assert "mode=append" in WRITE_PROMPT
+
+
+def test_the_mcp_tools_come_last_and_bring_their_prompt(tmp_path: Path) -> None:
+    mcp = (
+        Tool("mcp__a__x", "d", _NoInput, _nothing),
+        Tool("mcp__a__y", "d", _NoInput, _nothing),
+    )
+    tools = session_tools(ToolContext(tmp_path), write=True, subagents=True, mcp=mcp)
+    assert [t.name for t in tools][-3:] == ["agent_result", "mcp__a__x", "mcp__a__y"]
+    assert system_prompt(tasks=False, subagents=True, mcp=True) == (
+        f"{SYSTEM_PROMPT}\n\n{AGENT_PROMPT}\n\n{MCP_PROMPT}"
+    )
+    assert MCP_PROMPT not in system_prompt(tasks=False)
+
+
+async def test_a_subagent_gets_no_mcp_tool(tmp_path: Path) -> None:
+    events = RecordingSink()
+    registry = tool_registry(
+        Config(context_tokens=0),
+        ToolContext(tmp_path),
+        llm=ScriptedLLM([assistant("done") for _ in range(3)]),
+        events=events,
+        subagents=True,
+        mcp=(Tool("mcp__a__x", "d", _NoInput, _nothing),),
+    )
+    spawner = registry.context.subagents
+    assert spawner is not None
+    for role in ("planner", "executor", "reviewer"):
+        await spawner.run(role, "p", "Do it")
+    started = [e for e in events.events if isinstance(e, SubagentStarted)]
+    assert len(started) == 3
+    assert not [name for e in started for name in e.tools if name.startswith("mcp__")]
 
 
 # ---- what each session's Policy goes by (docs/design/tool-policy.md)
