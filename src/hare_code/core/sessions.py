@@ -75,6 +75,7 @@ from hare_code.agent.runner import (
     RunnerClosedError,
     TurnInProgressError,
 )
+from hare_code.agent.skills import SkillError
 from hare_code.agent.tools import ToolContext
 from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config
@@ -248,6 +249,7 @@ class SessionRegistry:
         rules: Sequence[Rule] = DEFAULT_RULES,
         instructions: Path | None = None,
         memory_dir: Path | None = None,
+        skills_dir: Path | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
@@ -259,6 +261,7 @@ class SessionRegistry:
         session that starts or is resumed (docs/design/memory.md 4.1). hare-core passes it
         on; a test reads none unless it says so, never the HARE.md of whoever runs it.
         memory_dir (config.memory_dir) likewise: the model's notes, and its memory tools.
+        skills_dir (config.skills_dir) likewise: the user's skills, and the project ones.
 
         tracer: hare-core's trace, when it is on. Each session then gets a SessionTrace
         that hears its events and its LLM's HTTP calls (docs/design/trace.md).
@@ -274,6 +277,7 @@ class SessionRegistry:
         self._rules = tuple(rules)
         self._instructions = instructions
         self._memory_dir = memory_dir
+        self._skills_dir = skills_dir
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -405,7 +409,8 @@ class SessionRegistry:
             memory = agent_setup.load_memory(
                 self._instructions, self._memory_dir, context.workspace, self._rules
             )
-            context = replace(context, memory=memory)
+            skills = agent_setup.load_skills(self._skills_dir, context.workspace, self._rules)
+            context = replace(context, memory=memory, skills=skills)
             bus = EventBus(last_seq=restored.last_seq if restored else 0)
             runner = AgentRunner(
                 llm=llm,
@@ -423,6 +428,7 @@ class SessionRegistry:
                     bash=shell is not None,
                     write=writes,
                     memory=memory,
+                    skills=skills,
                     subagents=settings.subagents,
                 ),
                 bus=bus,
@@ -430,6 +436,7 @@ class SessionRegistry:
                 recorder=recorder,
                 opening=opening,
                 memory=memory.event(),
+                skills=skills.event(),
                 restored=restored,
                 compactor=agent_setup.compactor(self._config),
             )
@@ -568,7 +575,13 @@ class SessionRegistry:
     async def start_turn(self, command: TurnStartCommand, _: Connection) -> TurnStartResult:
         runner = self._runner(command.session_id)
         try:
-            turn = runner.start_turn(command.text)
+            turn = runner.start_turn(command.text, skill=command.skill)
+        except SkillError as exc:
+            raise RpcError(
+                INVALID_PARAMS,
+                "Invalid params",
+                {"session_id": command.session_id, "error": str(exc)},
+            ) from exc
         except TurnInProgressError as exc:
             raise RpcError(TURN_IN_PROGRESS, str(exc), {"session_id": command.session_id}) from exc
         except RunnerClosedError as exc:  # a session.close got there first

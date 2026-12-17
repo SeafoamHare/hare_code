@@ -225,14 +225,23 @@ class TurnStartCommand(_SessionCommand):
 
     METHOD: ClassVar[str] = "turn.start"
 
-    text: str = Field(description="Sent to the model as typed; must not be blank")
+    text: str = Field(
+        description="Sent to the model as typed; must not be blank unless `skill` is given, "
+        "and then it is the words after the skill's name, which may be none"
+    )
+    skill: str | None = Field(
+        default=None,
+        min_length=1,
+        description="The user asks for this skill, one of those the session's skills.loaded "
+        "lists with status listed: the model is sent the skill's instructions, then `text`. "
+        "An error, and no turn, when the session has no such skill",
+    )
 
-    @field_validator("text")
-    @classmethod
-    def _not_blank(cls, text: str) -> str:
-        if not text.strip():
+    @model_validator(mode="after")
+    def _not_blank(self) -> Self:
+        if self.skill is None and not self.text.strip():
             raise ValueError("text is blank")
-        return text
+        return self
 
 
 class TurnStartResult(_Payload):

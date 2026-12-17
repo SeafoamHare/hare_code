@@ -118,6 +118,7 @@ async def serve(
         rules=rules,
         instructions=config.instructions,
         memory_dir=config.memory_dir,
+        skills_dir=config.skills_dir,
     )
     tap = TraceTap(tracer) if tracer is not None else NULL_TAP
     server = SocketServer(build_dispatcher(sessions), config.host, config.port, tap=tap)

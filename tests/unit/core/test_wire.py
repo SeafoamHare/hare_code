@@ -20,6 +20,8 @@ from hare_code.agent.events import (
     Record,
     SessionResumed,
     SessionStarted,
+    SkillsLoaded,
+    SkillSource,
     SubagentFinished,
     SubagentStarted,
     ToolFinished,
@@ -143,9 +145,39 @@ LOADED = MemoryLoaded(
 )
 
 
+SKILLS = SkillsLoaded(
+    sources=(
+        SkillSource(
+            layer="project",
+            name="release",
+            path="/work/.hare/skills/release/SKILL.md",
+            status="listed",
+            size=140,
+            sha256="b" * 64,
+            error=None,
+        ),
+        SkillSource(
+            layer="global",
+            name="broken",
+            path="~/.hare/skills/broken/SKILL.md",
+            status="error",
+            size=9,
+            sha256="c" * 64,
+            error="description is missing",
+        ),
+    )
+)
+
+
 def test_every_agent_event_type_is_covered() -> None:
     union = typing.get_args(typing.get_args(AgentEvent.__value__)[0])
-    assert {type(e) for e in [*ONE_OF_EACH, *SESSION_EVENTS, LOADED]} == set(union)
+    assert {type(e) for e in [*ONE_OF_EACH, *SESSION_EVENTS, LOADED, SKILLS]} == set(union)
+
+
+def test_skills_loaded_carries_every_source_field_for_field() -> None:
+    got = wire_event(SKILLS)
+    assert isinstance(got, wire.SkillsLoadedEvent)
+    assert got.model_dump() == SKILLS.model_dump()
 
 
 def test_memory_loaded_carries_every_source_field_for_field() -> None:

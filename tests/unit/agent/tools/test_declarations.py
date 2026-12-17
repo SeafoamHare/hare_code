@@ -29,6 +29,8 @@ DECLARED: dict[str, tuple[Effect, bool]] = {
     "agent": (Effect.SESSION, False),
     # Reads what a subagent already said: the same answer every time.
     "agent_result": (Effect.READ, True),
+    # Reads one file into the context; what it says changes no permission (skills.md 5, 7).
+    "skill": (Effect.READ, True),
 }
 
 BUILT_IN: tuple[Tool[Any], ...] = built_in_tools()

@@ -443,7 +443,8 @@ def _run_local(
     memory = agent_setup.load_memory(
         config.instructions, config.memory_dir, context.workspace, rules
     )
-    context = dataclasses.replace(context, memory=memory)
+    skills = agent_setup.load_skills(config.skills_dir, context.workspace, rules)
+    context = dataclasses.replace(context, memory=memory, skills=skills)
     bus = EventBus(last_seq=restored.last_seq if restored else 0)
     runner = AgentRunner(
         llm=llm,
@@ -463,6 +464,7 @@ def _run_local(
             bash=shell is not None,
             write=write != "off",
             memory=memory,
+            skills=skills,
             subagents=settings.subagents,
         ),
         bus=bus,
@@ -470,6 +472,7 @@ def _run_local(
         recorder=recorder,
         opening=opening,
         memory=memory.event(),
+        skills=skills.event(),
         restored=restored,
         compactor=agent_setup.compactor(config),
     )

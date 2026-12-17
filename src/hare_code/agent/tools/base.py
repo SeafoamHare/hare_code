@@ -39,6 +39,7 @@ from hare_code.agent.tools.shell import Shell
 
 if TYPE_CHECKING:  # agent.memory reaches agent.llm, which imports this package
     from hare_code.agent.memory import Memory
+    from hare_code.agent.skills import SkillSet
     from hare_code.agent.subagents.spawner import Spawner  # it imports this package
 
 # The tool-name rule of the Anthropic API.
@@ -109,6 +110,9 @@ class ToolContext:
     `memory` is what the session started with (agent/memory.py); the memory tools are
     offered only when its root is set.
 
+    `skills` is what the session found (agent/skills.py); the skill tool is offered only
+    when it has a skill to load.
+
     `policy` decides whether each call runs, is refused, or waits for a person
     (agent/policy.py); by default only DEFAULT_RULES, and every tool that needs approval
     asks. `approver` is that person (agent/approval.py). None: nobody can answer, so the
@@ -125,6 +129,7 @@ class ToolContext:
     policy: Policy = field(default_factory=Policy)
     memory: "Memory | None" = None
     subagents: "Spawner | None" = None
+    skills: "SkillSet | None" = None
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()

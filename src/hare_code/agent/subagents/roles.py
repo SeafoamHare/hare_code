@@ -82,7 +82,7 @@ class Role:
             raise ValueError(f"role {self.name} can write files, so it cannot run in background")
 
 
-_READ = frozenset({"read_file", "list_dir"})
+_READ = frozenset({"read_file", "list_dir", "skill"})
 
 ROLES: Mapping[RoleName, Role] = MappingProxyType(
     {

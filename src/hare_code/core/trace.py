@@ -53,6 +53,7 @@ from hare_code.agent.events import (
     SessionResumed,
     SessionSettings,
     SessionStarted,
+    SkillsLoaded,
     SubagentFinished,
     SubagentStarted,
     ToolFinished,
@@ -417,7 +418,9 @@ class SessionTrace:
                     session_id=self.session_id,
                     seq=record.seq,
                     type=event.type,
-                    turn=None if isinstance(event, SessionSettings | MemoryLoaded) else event.turn,
+                    turn=None
+                    if isinstance(event, SessionSettings | MemoryLoaded | SkillsLoaded)
+                    else event.turn,
                     step=self._step,
                     detail=detail,
                 )
@@ -470,6 +473,13 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
             return {
                 "sources": [
                     s.model_dump(include={"kind", "path", "size", "truncated", "error"})
+                    for s in event.sources
+                ]
+            }
+        case SkillsLoaded():
+            return {
+                "sources": [
+                    s.model_dump(include={"name", "layer", "status", "size", "error"})
                     for s in event.sources
                 ]
             }

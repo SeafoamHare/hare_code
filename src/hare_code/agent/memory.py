@@ -139,7 +139,7 @@ class Memory:
             MemorySource(
                 layer=s.layer,
                 kind=s.kind,
-                path=_shown(s.path),
+                path=shown(s.path),
                 size=s.size,
                 sha256=s.sha256,
                 truncated=s.truncated,
@@ -198,7 +198,7 @@ def _load(layer: Layer, kind: SourceKind, path: Path, max_bytes: int) -> Source:
     if not path.is_file():  # a directory, or a FIFO that would block the read
         return _unreadable(layer, kind, path, "not a regular file")
     try:
-        head, size, sha256 = _read_head(path, max_bytes)
+        head, size, sha256 = read_head(path, max_bytes)
     except OSError as exc:
         return _unreadable(layer, kind, path, exc.strerror or str(exc))
     truncated = size > max_bytes
@@ -216,7 +216,7 @@ def _load(layer: Layer, kind: SourceKind, path: Path, max_bytes: int) -> Source:
     return Source(layer, kind, path, text, size, sha256, truncated)
 
 
-def _read_head(path: Path, max_bytes: int) -> tuple[bytes, int, str]:
+def read_head(path: Path, max_bytes: int) -> tuple[bytes, int, str]:
     """The first max_bytes, and the size and SHA-256 of the whole file."""
     digest = hashlib.sha256()
     head = bytearray()
@@ -238,7 +238,7 @@ def _unreadable(layer: Layer, kind: SourceKind, path: Path, error: str) -> Sourc
 def _instructions_section(source: Source) -> str:
     assert source.text is not None
     if source.layer == "global":
-        name = _shown(source.path)
+        name = shown(source.path)
         title = f"## {name} (the user's, for every project)"
         rest = "ask the user for the rest"
     else:
@@ -266,7 +266,7 @@ def _index_section(source: Source) -> str:
     return "\n".join(parts)
 
 
-def _shown(path: Path) -> str:
+def shown(path: Path) -> str:
     """The path with the home directory written as ~."""
     try:
         return f"~/{path.relative_to(Path.home()).as_posix()}"

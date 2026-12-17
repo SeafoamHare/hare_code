@@ -102,6 +102,7 @@ from hare_code.protocol.events import (
     MemoryFile,
     MemoryLoadedEvent,
     SessionResumedEvent,
+    SkillsLoadedEvent,
     SubagentFinishedEvent,
     SubagentStartedEvent,
     TokenUsage,
@@ -258,6 +259,15 @@ class TerminalRenderer:
                 for source in sources:
                     if source.error is not None:
                         self._line(f"! memory: {_memory_name(source)} not read: {source.error}")
+            case SkillsLoadedEvent(sources=sources):
+                usable = [s for s in sources if s.status == "listed"]
+                if names := [
+                    s.name + (" (project)" if s.layer == "project" else "") for s in usable
+                ]:
+                    self._line(f"skills: {', '.join(names)}")
+                for skill in sources:
+                    if skill.status == "error":
+                        self._line(f"! skills: {skill.name} not loaded: {skill.error}")
             case _:
                 pass  # session.started, llm.requested, and hare-core's overview events
 

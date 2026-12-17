@@ -21,6 +21,8 @@ from hare_code.agent.events import (
     MemorySource,
     Record,
     SessionStarted,
+    SkillsLoaded,
+    SkillSource,
 )
 from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.messages import (
@@ -362,6 +364,64 @@ async def test_memory_loaded_comes_right_after_the_opening(tools: ToolRegistry) 
     await run(runner, "hello")
     await runner.aclose()
     assert [r.event.type for r in seen.records][:2] == ["memory.loaded", "turn.started"]
+
+
+async def test_skills_loaded_comes_after_memory_loaded_and_before_any_turn(
+    tools: ToolRegistry,
+) -> None:
+    opening = SessionStarted(
+        session_id="s-1",
+        workspace="/work",
+        llm="echo",
+        model=None,
+        bash="off",
+        write="off",
+        max_steps=20,
+        task_list=None,
+    )
+    memory = MemoryLoaded(
+        sources=(
+            MemorySource(
+                layer="project",
+                kind="instructions",
+                path="/work/HARE.md",
+                size=5,
+                sha256="0" * 64,
+                truncated=False,
+                error=None,
+            ),
+        )
+    )
+    skills = SkillsLoaded(
+        sources=(
+            SkillSource(
+                layer="global",
+                name="pdf-report",
+                path="~/.hare/skills/pdf-report/SKILL.md",
+                status="listed",
+                size=90,
+                sha256="1" * 64,
+                error=None,
+            ),
+        )
+    )
+    runner = AgentRunner(
+        llm=ScriptedLLM([assistant("hi")]),
+        tools=tools,
+        system=SYSTEM,
+        opening=opening,
+        memory=memory,
+        skills=skills,
+    )
+    seen = Collect()
+    runner.subscribe(seen, since_seq=runner.opening_seq)
+    await run(runner, "hello")
+    await runner.aclose()
+    assert [r.event.type for r in seen.records][:3] == [
+        "memory.loaded",
+        "skills.loaded",
+        "turn.started",
+    ]
 
 
 def test_without_an_opening_there_is_no_opening_seq(tools: ToolRegistry) -> None:

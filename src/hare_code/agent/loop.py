@@ -127,15 +127,21 @@ async def run_turn(
     max_steps: int = DEFAULT_MAX_STEPS,
     events: EventSink = NULL_SINK,
     compactor: Compactor | None = None,
+    skill: str | None = None,
+    typed: str | None = None,
 ) -> Message:
     """Run turn number `turn` and return the final assistant message (also the last entry
-    of history)."""
+    of history).
+
+    skill and typed: the turn was started by the user asking for a skill, and user_text is
+    what that made of it (TurnStarted); they only go into turn.started.
+    """
     if turn < 1:
         raise ValueError("turn must be at least 1")
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
     add_user_text(history, user_text)
-    events.emit(TurnStarted(turn=turn, text=user_text))
+    events.emit(TurnStarted(turn=turn, text=user_text, skill=skill, typed=typed))
     usages: list[Usage | None] = []  # one per reply, summed on every way out of the turn
     failures: Failures = Counter()
     specs = tools.specs()

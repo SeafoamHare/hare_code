@@ -23,6 +23,7 @@ from hare_code.agent.events import (
     MemoryLoaded,
     Record,
     SessionResumed,
+    SkillsLoaded,
     SubagentFinished,
     SubagentStarted,
     TurnFinished,
@@ -30,6 +31,7 @@ from hare_code.agent.events import (
 )
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
 from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
+from hare_code.agent.policy import parse_rules
 from hare_code.agent.recorder import read_records
 from hare_code.agent.tools import ToolSpec
 from hare_code.agent_setup import system_prompt
@@ -1154,6 +1156,108 @@ async def test_a_session_with_a_memory_directory_gets_the_memory_tools(
     assert "## global/MEMORY.md\n- preferences.md: short answers" in first.system
 
 
+def add_skill(directory: Path, name: str, description: str = "use it for x") -> None:
+    path = directory / name / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"---\nname: {name}\ndescription: {description}\n---\n\nDo it.\n")
+
+
+def no_files_config() -> Config:
+    return Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off")
+
+
+async def test_a_session_with_skills_gets_the_skill_tool_and_the_index(
+    tmp_path: Path, workspace: Path
+) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report", "for PDFs")
+    add_skill(workspace / ".hare" / "skills", "release", "for releases")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(no_files_config(), make_llm=make_llm, skills_dir=mine)
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    first = llm.calls[0]
+    assert [t.name for t in first.tools] == [
+        "read_file",
+        "list_dir",
+        "skill",
+        "agent",
+        "agent_result",
+    ]
+    assert "- pdf-report (global): for PDFs\n- release (project): for releases" in first.system
+
+
+async def test_a_session_without_a_skills_dir_has_no_skills_not_even_the_projects(
+    workspace: Path,
+) -> None:
+    add_skill(workspace / ".hare" / "skills", "release")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(no_files_config(), make_llm=make_llm)
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    first = llm.calls[0]
+    assert "skill" not in [t.name for t in first.tools]
+    assert "# Skills" not in first.system
+
+
+async def test_a_registry_reads_no_users_skills_unless_told(
+    tmp_path: Path, workspace: Path
+) -> None:
+    # The config names a skills folder that exists, but only hare-core passes it on.
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report")
+    llm, make_llm = scripted(assistant("done"))
+    config = no_files_config().model_copy(update={"skills_dir": mine})
+    registry = SessionRegistry(config, make_llm=make_llm)
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    assert "pdf-report" not in llm.calls[0].system
+
+
+async def test_two_workspaces_see_their_own_project_skills(tmp_path: Path, workspace: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    add_skill(workspace / ".hare" / "skills", "release", "this project's")
+    add_skill(other / ".hare" / "skills", "deploy", "the other project's")
+    llm, make_llm = scripted(assistant("done"), assistant("done"))
+    registry = SessionRegistry(no_files_config(), make_llm=make_llm, skills_dir=tmp_path / "skills")
+    try:
+        await run_one_turn(registry, workspace)
+        await run_one_turn(registry, other)
+    finally:
+        await registry.aclose()
+    first, second = llm.calls
+    assert "release (project)" in first.system and "deploy" not in first.system
+    assert "deploy (project)" in second.system and "release" not in second.system
+
+
+async def test_a_skill_deny_rule_keeps_the_skill_out_of_the_session(
+    tmp_path: Path, workspace: Path
+) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "db-migration")
+    add_skill(mine, "pdf-report")
+    llm, make_llm = scripted(assistant("done"))
+    registry = SessionRegistry(
+        no_files_config(),
+        make_llm=make_llm,
+        skills_dir=mine,
+        rules=parse_rules(deny=["skill(db-migration)"]),
+    )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    system = llm.calls[0].system
+    assert "pdf-report" in system and "db-migration" not in system
+
+
 async def test_a_registry_reads_no_users_instructions_unless_told(
     tmp_path: Path, workspace: Path
 ) -> None:
@@ -1300,6 +1404,75 @@ async def test_a_session_with_no_instructions_records_no_memory_loaded(
     await registry.aclose()
     (path,) = sessions_dir.glob("*.jsonl")
     assert "memory.loaded" not in [r.event.type for r in read_records(path)]
+
+
+async def test_a_resumed_session_reads_the_skills_as_they_are_now(
+    sessions_dir: Path, workspace: Path, tmp_path: Path
+) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report", "the old way")
+    llm = Remembering(assistant("first answer"), assistant("second answer"))
+
+    def registry() -> SessionRegistry:
+        config = Config(session_dir=sessions_dir, log_dir=None, task_dir=None)
+        return SessionRegistry(config, make_llm=llm, skills_dir=mine)
+
+    first = registry()
+    session_id = await create(first, workspace)
+    await one_turn(first, session_id, "first")
+    await first.aclose()
+
+    (mine / "pdf-report" / "SKILL.md").write_text(
+        "---\nname: pdf-report\ndescription: the new way\n---\n\nDo it.\n"
+    )
+    second = registry()
+    await resume(second, session_id=session_id)
+    await one_turn(second, session_id, "second")
+    await second.aclose()
+
+    assert "the old way" in llm.llm.calls[0].system
+    assert "the new way" in llm.llm.calls[1].system
+    assert "the old way" not in llm.llm.calls[1].system
+    # Each opening is followed by what it found: skills.loaded, after memory.loaded if any.
+    (path,) = sessions_dir.glob("*.jsonl")
+    events = [r.event for r in read_records(path)]
+    opened = [n for n, e in enumerate(events) if e.type in ("session.started", "session.resumed")]
+    assert [events[n + 1].type for n in opened] == ["skills.loaded", "skills.loaded"]
+    loaded = [e for e in events if isinstance(e, SkillsLoaded)]
+    assert [(s.name, s.status) for e in loaded for s in e.sources] == [("pdf-report", "listed")] * 2
+    assert loaded[0].sources[0].sha256 != loaded[1].sources[0].sha256
+
+
+async def test_a_broken_skill_is_recorded_and_the_session_still_starts(
+    sessions_dir: Path, workspace: Path, tmp_path: Path
+) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "good")
+    (mine / "bad").mkdir()
+    (mine / "bad" / "SKILL.md").write_text("no frontmatter\n")
+    llm = Remembering(assistant("answer"))
+    config = Config(session_dir=sessions_dir, log_dir=None, task_dir=None)
+    registry = SessionRegistry(config, make_llm=llm, skills_dir=mine)
+    session_id = await create(registry, workspace)
+    await one_turn(registry, session_id, "hi")
+    await registry.aclose()
+    (path,) = sessions_dir.glob("*.jsonl")
+    (loaded,) = (r.event for r in read_records(path) if isinstance(r.event, SkillsLoaded))
+    assert [(s.name, s.status) for s in loaded.sources] == [("bad", "error"), ("good", "listed")]
+    assert "- good (global)" in llm.llm.calls[0].system
+    assert "bad" not in llm.llm.calls[0].system
+
+
+async def test_a_session_with_no_skills_records_no_skills_loaded(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(assistant("answer"))
+    registry = resuming(sessions_dir, llm)
+    session_id = await create(registry, workspace)
+    await one_turn(registry, session_id, "hi")
+    await registry.aclose()
+    (path,) = sessions_dir.glob("*.jsonl")
+    assert "skills.loaded" not in [r.event.type for r in read_records(path)]
 
 
 async def test_without_an_id_the_newest_session_not_open_is_resumed(

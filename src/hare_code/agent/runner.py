@@ -38,6 +38,7 @@ from hare_code.agent.events import (
     MemoryLoaded,
     Record,
     SessionEvent,
+    SkillsLoaded,
     TurnStarted,
 )
 from hare_code.agent.llm import LLM
@@ -45,6 +46,7 @@ from hare_code.agent.loop import DEFAULT_MAX_STEPS, run_turn
 from hare_code.agent.messages import Message
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.resume import Restored, closing_events
+from hare_code.agent.skills import SkillError
 from hare_code.agent.tools import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -81,6 +83,7 @@ class AgentRunner:
         replay_size: int = REPLAY_BUFFER_EVENTS,
         opening: SessionEvent | None = None,
         memory: MemoryLoaded | None = None,
+        skills: SkillsLoaded | None = None,
         restored: Restored | None = None,
         compactor: Compactor | None = None,
         bus: EventBus | None = None,
@@ -88,7 +91,7 @@ class AgentRunner:
         """opening: session.started, or session.resumed with `restored`, emitted at once,
         so it comes before any turn. A subscriber that comes later and wants it subscribes
         with since_seq=0. memory: memory.loaded, the files `system` was made with, emitted
-        right after it.
+        right after it; skills: skills.loaded, the skills it found, after that.
 
         restored: a session resumed from its file (agent.resume). The history, the turn
         count and the seq go on from it, and its last records are in the replay buffer.
@@ -136,6 +139,8 @@ class AgentRunner:
             self._opening_seq = self._bus.last_seq
         if memory is not None:
             self._bus.emit(memory)
+        if skills is not None:
+            self._bus.emit(skills)
 
     @property
     def opening_seq(self) -> int | None:
@@ -159,18 +164,31 @@ class AgentRunner:
     def history(self) -> tuple[Message, ...]:
         return tuple(self._history)
 
-    def start_turn(self, text: str) -> int:
-        """Start a turn and return its number. Call it from a running event loop."""
+    def start_turn(self, text: str, *, skill: str | None = None) -> int:
+        """Start a turn and return its number. Call it from a running event loop.
+
+        skill: the user asked for this skill (docs/design/skills.md 6.2) and `text` is what
+        they typed after its name, possibly nothing. The model is sent the skill's
+        instructions and those words. Raises SkillError, and starts nothing, when the
+        session has no such skill or it cannot be read.
+        """
         if self._closed:
             raise RunnerClosedError("the session is closed")
         if self.turn_running:
             raise TurnInProgressError(self._busy())
+        typed = None
+        if skill is not None:
+            skills = self._tools.context.skills
+            if skills is None:
+                raise SkillError(f"no skill named '{skill}'. Skills: none")
+            typed = text.strip() or None
+            text = skills.turn_text(skill, text)
         self._compacting = False
         turn = self._turns + 1
         # eager_start: run up to the loop's first await now, so turn.started is out (and
         # _turns updated) before this returns, and a cancel from here on reaches the loop.
         task = asyncio.Task(
-            self._run(text, turn), loop=asyncio.get_running_loop(), eager_start=True
+            self._run(text, turn, skill, typed), loop=asyncio.get_running_loop(), eager_start=True
         )
         self._task = task
         task.add_done_callback(self._turn_done)
@@ -248,7 +266,7 @@ class AgentRunner:
             self._recorder.close()
             self._recorder = None
 
-    async def _run(self, text: str, turn: int) -> None:
+    async def _run(self, text: str, turn: int, skill: str | None, typed: str | None) -> None:
         await run_turn(
             self._history,
             text,
@@ -259,6 +277,8 @@ class AgentRunner:
             max_steps=self._max_steps,
             events=self._bus,
             compactor=self._compactor,
+            skill=skill,
+            typed=typed,
         )
 
     async def _compact(self, compactor: Compactor, focus: str | None) -> None:

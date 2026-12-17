@@ -20,10 +20,11 @@ hare_code.core.wire translates one into the other. Session files keep them, thou
 session is resumed from its file (docs/design/session-resume.md), so a change must still
 read the files recorded before it.
 
-Three events belong to no turn. session.started is the first record of every session and
+Four events belong to no turn. session.started is the first record of every session and
 holds what the session was built with; session.resumed is written each time it is resumed
 from its file, with the settings it goes on with. memory.loaded follows either one when
-the session found instruction or memory files: which, not what they said.
+the session found instruction or memory files: which, not what they said. skills.loaded
+follows that when it found skills (docs/design/skills.md 8).
 
 Every other event belongs to an agent, named by its `agent`: None for the session's own
 agent (the root), a path such as "1" or "1.2" for a subagent and the subagents it starts
@@ -144,16 +145,51 @@ class MemoryLoaded(_Model):
     sources: tuple[MemorySource, ...] = Field(min_length=1)
 
 
+class SkillSource(_Model):
+    """One skill a session found as it started (agent/skills.py's Found, without its text).
+
+    name: the folder's name. path: the SKILL.md, the home directory written as ~. status:
+    listed (offered to the model and the user), overridden (a project skill has the same
+    name), denied (a skill(name) rule) or error (`error` says why). size and sha256: of
+    the whole file, so the version read can be found again; 0 and None when it could not
+    be read.
+    """
+
+    layer: Literal["global", "project"]
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    status: Literal["listed", "overridden", "denied", "error"]
+    size: NonNegativeInt
+    sha256: str | None
+    error: str | None
+
+
+class SkillsLoaded(_Model):
+    """After memory.loaded (or the opening): the skills the session found, whether or not
+    they could be used (docs/design/skills.md 8). Not written when it found none."""
+
+    type: Literal["skills.loaded"] = "skills.loaded"
+    sources: tuple[SkillSource, ...] = Field(min_length=1)
+
+
 class _Event(_Model):
     turn: PositiveInt  # 1 for the first turn of a session, or of a subagent
     agent: str | None = Field(default=None, pattern=AGENT_PATH)  # None: the root
 
 
 class TurnStarted(_Event):
-    """The user's text is in the history."""
+    """The user's text is in the history.
+
+    text: what the model was sent, which resuming a session uses to rebuild the history.
+    When the user asked for a skill (docs/design/skills.md 6.2) it is the skill's
+    instructions and the user's words, and `skill` names the skill and `typed` is what the
+    user typed after its name (None: nothing), for showing the turn as `/skill typed`.
+    """
 
     type: Literal["turn.started"] = "turn.started"
     text: str
+    skill: str | None = None
+    typed: str | None = None
 
 
 class LLMRequested(_Event):
@@ -374,6 +410,7 @@ type AgentEvent = Annotated[
     SessionStarted
     | SessionResumed
     | MemoryLoaded
+    | SkillsLoaded
     | TurnStarted
     | LLMRequested
     | LLMReplied
@@ -394,7 +431,7 @@ type AgentEvent = Annotated[
 
 def agent_of(event: AgentEvent) -> str | None:
     """The subagent `event` is of, by its path; None for the root agent's, and for those
-    of no agent at all (session.started, memory.loaded)."""
+    of no agent at all (session.started, memory.loaded, skills.loaded)."""
     return event.agent if isinstance(event, _Event) else None
 
 
