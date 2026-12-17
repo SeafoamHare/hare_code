@@ -1,6 +1,6 @@
 # MCP：讓 agent 用外部 server 提供的工具
 
-狀態：設計中，尚未實作。
+狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 2。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
 
 前提：每個工具都要聲明 `params_model`、`effect`、`idempotent`，沒聲明的就當成最危險的 `Effect.SYSTEM`、不 idempotent
 （[tool-safety](tool-safety.md) 2、5）。每次呼叫由 `Policy` 判定放行、拒絕或問人（[tool-policy](tool-policy.md) 2）。
@@ -99,7 +99,7 @@ trust_annotations = true
 | `servers.<name>` | | | `name` 要符合 `[a-z0-9][a-z0-9-]{0,23}`：沒有 `_`，`mcp__<server>__<tool>` 才拆得開；長度上限是為了替工具名稱留空間 |
 | `command` | 是 | | 要執行的程式，用 `PATH` 找 |
 | `args` | | `[]` | 字串的陣列；不經過 shell |
-| `env` | | `{}` | 加在 hare 自己的環境上。值裡的 `${VAR}` 從 hare 的環境展開；VAR 不存在時，這個 server 是錯誤，不啟動 |
+| `env` | | `{}` | 加在 bash 拿到的那份環境上（`PASSED_ENV` 和 `LC_*`，不是 hare 的全部環境）。值裡的 `${VAR}` 從 hare 的環境展開；VAR 不存在時，這個 server 是錯誤，不啟動 |
 | `cwd` | | hare 啟動時的目錄 | `~` 會展開 |
 | `timeout_s` | | `60` | 單次 `tools/call` 的上限，成為 `Tool.timeout_s` |
 | `trust_annotations` | | `false` | `true` 時才用 server 的 `readOnlyHint` 和 `idempotentHint`（[5.3](#53-effect-和-idempotent)） |
@@ -148,13 +148,13 @@ hare 不宣告任何 client capability，所以不支援 sampling、elicitation�
 
 ### 4.4 關閉
 
-先關 stdin，等 2 秒；還沒結束就送 SIGTERM，再等 2 秒；最後送 SIGKILL。規格只說「合理的時間」，2 秒是 hare 自己定的。
+先關 stdin，等 2 秒；還沒結束就對它的 process group 送 SIGTERM，再等 2 秒；最後對 group 送 SIGKILL。規格只說「合理的時間」，2 秒是 hare 自己定的。
 
 ### 4.5 server 中途結束
 
 - 進行中的呼叫拿到 `ToolError`：`MCP server github exited (code 1) during the call. <rerun_note>`。
 - 下一次呼叫時重新啟動並重新握手，因為規格建議 client 重新啟動意外結束的 server。每個 server 在一個 process 裡最多重啟 3 次，
-  超過就一直回 `ToolError`：`MCP server github is not running: it exited 4 times`。
+  超過就一直回 `ToolError`：`MCP server github is not running: it stopped 4 times, and hare starts it again at most 3 times`。
 - 重啟後**不更新**這個 session 的工具清單（[2](#2-原則)）。已經消失的工具，呼叫時由 server 自己回錯誤。
 
 ## 5. 從 MCP 工具到 `Tool`（`agent/mcp/adapter.py`）
@@ -448,6 +448,33 @@ def load_mcp_config(config: Config) -> tuple[ServerConfig, ...]: ...  # ConfigEr
 - **NIM 對 schema 的接受度**：`openai_chat.py` 把 `input_schema` 原樣放進 `parameters`。要先用幾個常見 server 的 schema
   （含 `$ref`、`anyOf`、`additionalProperties`）實際打一次 NIM，看會不會被拒絕。會的話，adapter 要先把 schema 簡化。
 - **工具數量**：一個 server 可能有幾十個工具。要觀察 token 用量，再決定要不要預設只開設定檔裡列出的工具（白名單）。
+
+## 實作時的決定
+
+和上面的設計不同或上面沒寫到的地方，依步驟記下。
+
+### 步驟 2：`McpClient` 和假的 server
+
+- **server 拿不到 hare 的全部環境。** 原本寫「加在 hare 自己的環境上」，這樣 `NVIDIA_API_KEY` 和使用者 shell 裡的其他秘密，
+  會交給 `npx` 下載來的程式。改成跟 bash 用同一份白名單（`shell.PASSED_ENV` 和 `LC_*`），再加上設定檔的 `env`
+  （`client.server_environment`）。server 需要的變數，由使用者在 `env` 裡用 `${VAR}` 明確轉過去。
+- **server 跑在自己的 session（`start_new_session=True`）。** `hare chat --local` 用 Ctrl+C 停一個 turn 時，終端機送出的 SIGINT
+  不會打到 server。關閉時信號送給整個 process group，所以 `npx` 帶起來的 `node` 也會一起結束（[4.4](#44-關閉)）。
+- **接受的版本**：`2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25`。hare 用到的三個方法在這幾版之間沒有差別，
+  只有結果裡的 `structuredContent` 和 `resource_link` 是後來才加的，adapter 本來就會處理「沒有這個欄位」的情況。
+- **錯誤分成三種**，讓 adapter（步驟 3）各自轉換：`ServerError` 是 server 回了 JSON-RPC 錯誤，帶 `code`；`ServerExited`
+  是 server 在回答前停了；`ProtocolError` 是 server 送了 MCP 不允許的東西。它們都是 `McpError`，訊息都以 `MCP server <name>` 開頭。
+- **`ServerExited` 的訊息**：`exited (code 3)`、`exited (signal 9)`、`closed its output and was stopped`（stdout 關了，process 卻還活著）、
+  `sent a line over 4194304 bytes and was stopped`。重啟上限的訊息寫「stopped」不寫「exited」，因為重啟本身也可能失敗。
+- **stderr 直接交給子行程**：開好 log 檔，當成子行程的 stderr，hare 不用另外開 task 去讀，也就不會因為沒讀 stderr 而讓 pipe 塞滿。
+- **`tools/list` 最多翻 100 頁**（`MAX_PAGES`），避免 server 的 cursor 永遠不結束，讓 hare 一直等下去。
+- **取消的判斷**：task 被取消時，它正在等的 future 也會一起被取消，所以「還沒收到回答」要看 `future.cancelled() or not future.done()`，
+  不能只看 `not future.done()`，否則 `notifications/cancelled` 永遠不會送出。測試抓到了這個問題。
+- **`clientInfo.version` 從套件的 metadata 讀**：`hare_code.agent` 不能 import `hare_code` 的其他部分（`test_dependencies.py`），
+  所以不用 `hare_code.__version__`。
+- **測試**：假的 server 在 `tests/fixtures/fake_mcp_server.py`；integration 測試在 `tests/integration/agent/test_mcp_client.py`；
+  不用 server 的部分（環境、讀工具清單）在 `tests/unit/agent/test_mcp_client.py`。關閉的三種情況（stdin 關掉就結束、要 SIGTERM、
+  要 SIGKILL）用 0.5 秒的 grace 測，三次都穩定通過。
 
 ## 參考
 
