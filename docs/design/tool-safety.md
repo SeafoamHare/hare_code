@@ -2,7 +2,7 @@
 
 狀態：已實作（S5，分支 `S5`）：第一步，每個工具聲明三件事（[2](#2-三個聲明)–[5](#5-沒聲明的工具)）；第二步，依 `effect` 決定要不要核准
 （[6](#6-依-effect-決定要不要核准)）；第三步，依 `idempotent` 告訴模型能不能安全重做（[7](#7-依-idempotent-告訴模型能不能重做)）。
-之後補上：把工作交給子 agent 的工具怎麼聲明（[6.3](#63-委派effect-只算工具自己做的事)，S7）。
+之後補上：把工作交給子 agent 的工具怎麼聲明（[6.3](#63-委派effect-只算工具自己做的事)，S8）。
 
 前提：工具是凍結 dataclass `Tool` 的實例（`agent/tools/base.py`），由 `ToolRegistry` 統一查找、驗證、核准、限時
 （`agent/tools/registry.py`）。要不要核准，目前由每個工具自己的 `needs_approval` 決定；`read_only` 寫了但還沒人用。
@@ -153,7 +153,7 @@ approver，不再回傳 `None`；`allow_all` 只留給測試。`ToolContext.appr
 
 ### 6.3 委派：effect 只算工具自己做的事
 
-> S7 加上的（[subagents 4.2](subagents.md#42-effect-為什麼是-session)）。
+> S8 加上的（[subagents 4.2](subagents.md#42-effect-為什麼是-session)）。
 
 `agent` 工具派出一個子 agent。照 2.2 的字面讀，派出 executor 最後會改到 workspace，`agent` 應該是 `WORKSPACE` 以上，每派一次都要問。
 這裡定一條例外：

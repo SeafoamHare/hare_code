@@ -2,7 +2,7 @@
 
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
-目前在 **S7**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
 工具有讀檔的 `read_file`、看目錄的 `list_dir`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
 AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
@@ -15,6 +15,8 @@ AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新�
 也有自己的記憶：用 `memory_read`、`memory_write` 記下下次還用得到的事，每次寫入都要你核准，見[設計](docs/design/memory.md)。
 對話聊久了、快超過模型一次讀得進的量時，先清掉舊的工具結果，還不夠就把較早的對話換成摘要；
 記錄檔仍然一字不少，見[設計](docs/design/compaction.md)。
+模型也可以把一塊工作交給子 agent（planner、executor、reviewer）：子 agent 只拿到模型寫給它的說明，
+讀過的檔案不會回到主對話，回來的只有結論；它的工具呼叫一樣要你核准，見[設計](docs/design/subagents.md)。
 
 ## 快速開始
 
