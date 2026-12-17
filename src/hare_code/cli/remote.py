@@ -30,6 +30,7 @@ from typing import Self
 
 from pydantic import BaseModel
 
+from hare_code.agent.skills import parse_skill_request
 from hare_code.protocol.commands import (
     EmptyResult,
     SessionCloseCommand,
@@ -51,6 +52,7 @@ from hare_code.protocol.events import (
     ApprovalResolvedEvent,
     CallKey,
     EventParams,
+    SkillsLoadedEvent,
     TurnCancelledEvent,
     TurnFailedEvent,
     TurnFinishedEvent,
@@ -79,6 +81,7 @@ class RemoteSession:
         # The newest turn hare-core said started, and the newest it said ended.
         self._started = 0
         self._ended = 0
+        self._skills: frozenset[str] = frozenset()  # those skills.loaded lists as usable
         self._changed = asyncio.Event()
         self._lost: str | None = None  # how the connection ended, once it has
         self._leaving = False
@@ -130,7 +133,13 @@ class RemoteSession:
     async def run_turn(self, text: str) -> None:
         """Start a turn and return once it has ended, however it ended."""
         try:
-            command = TurnStartCommand(session_id=self.session_id, text=text)
+            request = parse_skill_request(text, self._skills)
+            if request is None:
+                command = TurnStartCommand(session_id=self.session_id, text=text)
+            else:
+                command = TurnStartCommand(
+                    session_id=self.session_id, text=request[1], skill=request[0]
+                )
             started = await self._call(TurnStartCommand.METHOD, command, TurnStartResult)
             await self._until_ended(started.turn)
         except asyncio.CancelledError:
@@ -170,6 +179,8 @@ class RemoteSession:
         if self._created is None or params.session_id != self.session_id:
             return  # not ours (this connection subscribes to nothing else)
         event = params.event
+        if isinstance(event, SkillsLoadedEvent):
+            self._skills = frozenset(f.name for f in event.sources if f.status == "listed")
         # The turns counted are the session's own: a subagent's run inside one of them.
         if isinstance(event, TurnStartedEvent) and event.agent is None:
             self._started = max(self._started, event.turn)

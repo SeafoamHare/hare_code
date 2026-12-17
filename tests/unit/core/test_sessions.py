@@ -1710,3 +1710,78 @@ async def test_a_session_hands_work_to_a_subagent_and_resumes_after_it(
         ("2", "no findings"),
         (None, "reviewed"),
     ]
+
+
+# ---- turn.start with a skill (skills.md 6.2)
+
+
+def skilled(sessions_dir: Path, llm: Remembering, skills_dir: Path) -> SessionRegistry:
+    config = Config(session_dir=sessions_dir, log_dir=None, task_dir=None)
+    return SessionRegistry(config, make_llm=llm, skills_dir=skills_dir)
+
+
+async def test_a_turn_that_asks_for_a_skill_sends_the_model_the_skill(
+    sessions_dir: Path, workspace: Path, tmp_path: Path
+) -> None:
+    add_skill(tmp_path / "skills", "release")
+    llm = Remembering(assistant("done"))
+    registry = skilled(sessions_dir, llm, tmp_path / "skills")
+    session_id = await create(registry, workspace)
+    connection = FakeConnection()
+    await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+    command = TurnStartCommand(session_id=session_id, text=" v1.2 ", skill="release")
+    await registry.start_turn(command, connection)
+    await connection.until("turn.finished")
+    await registry.aclose()
+
+    sent = repr(llm.llm.calls[0].messages)
+    assert "Do it." in sent and "v1.2" in sent  # the skill's body, then the user's words
+    (started,) = (r.event for r in connection.records if r.event.type == "turn.started")
+    assert isinstance(started, TurnStarted)
+    assert (started.skill, started.typed) == ("release", "v1.2")
+    assert "Do it." in started.text  # what the model was sent, which a resume rebuilds from
+
+
+async def test_a_skill_the_session_does_not_have_is_refused_and_starts_no_turn(
+    sessions_dir: Path, workspace: Path, tmp_path: Path
+) -> None:
+    add_skill(tmp_path / "skills", "release")
+    llm = Remembering(assistant("done"))
+    registry = skilled(sessions_dir, llm, tmp_path / "skills")
+    session_id = await create(registry, workspace)
+    connection = FakeConnection()
+    command = TurnStartCommand(session_id=session_id, text="", skill="nope")
+    with pytest.raises(RpcError) as caught:
+        await registry.start_turn(command, connection)
+    assert caught.value.code == INVALID_PARAMS
+    assert isinstance(caught.value.data, dict) and "no skill named 'nope'" in str(
+        caught.value.data["error"]
+    )
+    # Nothing started: the next turn is turn 1.
+    started = await registry.start_turn(
+        TurnStartCommand(session_id=session_id, text="hi"), connection
+    )
+    assert started.turn == 1
+    await registry.aclose()
+
+
+async def test_a_resumed_session_remembers_the_skill_it_was_asked_for(
+    sessions_dir: Path, workspace: Path, tmp_path: Path
+) -> None:
+    add_skill(tmp_path / "skills", "release")
+    llm = Remembering(assistant("first"), assistant("second"))
+    first = skilled(sessions_dir, llm, tmp_path / "skills")
+    session_id = await create(first, workspace)
+    connection = FakeConnection()
+    await first.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+    await first.start_turn(
+        TurnStartCommand(session_id=session_id, text="", skill="release"), connection
+    )
+    await connection.until("turn.finished")
+    await first.aclose()
+
+    second = skilled(sessions_dir, llm, tmp_path / "skills")
+    await resume(second, session_id=session_id)
+    await one_turn(second, session_id, "and then?")
+    await second.aclose()
+    assert "Do it." in repr(llm.llm.calls[1].messages)  # the skill is still in the history

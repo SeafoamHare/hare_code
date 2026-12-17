@@ -50,7 +50,7 @@ import importlib
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 from hare_code import agent_setup
@@ -65,6 +65,7 @@ from hare_code.agent.llm import LLM
 from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
 from hare_code.agent.resume import Restored, ResumeError, open_to_resume
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS, AgentRunner
+from hare_code.agent.skills import SkillError, parse_skill_request
 from hare_code.agent.tools import ToolContext
 from hare_code.agent_setup import LLMChoice, make_llm, system_prompt, task_store
 from hare_code.cli.approval_prompt import TerminalApprover, TerminalPrompt, no_terminal
@@ -515,7 +516,7 @@ def _run_local(
     def turn(text: str) -> None:
         # Ctrl+C makes asyncio.run cancel _turn, then every task left, the turn's
         # included, and wait for them; so turn.cancelled is shown before KeyboardInterrupt.
-        asyncio.run(_turn(runner, text))
+        asyncio.run(_turn(runner, text, {f.name for f in skills.listed}))
 
     try:
         return _repl(turn, interactive, input)
@@ -523,10 +524,19 @@ def _run_local(
         asyncio.run(runner.aclose())  # closes the session file
 
 
-async def _turn(runner: AgentRunner, text: str) -> None:
+async def _turn(runner: AgentRunner, text: str, skills: Collection[str] = ()) -> None:
     """One turn, start to end. A failed turn does not raise: the runner logs it and the
-    renderer shows turn.failed."""
-    runner.start_turn(text)
+    renderer shows turn.failed. `/name words` with `name` one of `skills` asks for that
+    skill (docs/design/skills.md 6.2)."""
+    request = parse_skill_request(text, skills)
+    try:
+        if request is None:
+            runner.start_turn(text)
+        else:
+            runner.start_turn(request[1], skill=request[0])
+    except SkillError as exc:  # the skill's file changed or went since the session began
+        print(f"hare: {exc}", file=sys.stderr)
+        return
     await runner.wait()
 
 

@@ -418,3 +418,29 @@ def test_remote_chat_asks_hare_core_for_its_bash_mode() -> None:
     assert session_command(args).bash is None
     args = build_parser(get_config()).parse_args(["chat", "--bash", "allow"])
     assert session_command(args).bash == "allow"
+
+
+def test_a_slash_name_asks_for_a_listed_skill_in_a_local_chat(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    skills = tmp_path / "my-skills" / "release"
+    skills.mkdir(parents=True)
+    (skills / "SKILL.md").write_text(
+        "---\nname: release\ndescription: cut a release\n---\n\nTag it.\n"
+    )
+    monkeypatch.setenv("HARE_SKILLS_DIR", str(tmp_path / "my-skills"))
+    pipe(monkeypatch, "/release v1.2\n/tmp/file\n")  # only the first names a skill
+
+    assert main(["chat", "--local"]) == 0
+
+    out, _ = capsys.readouterr()
+    assert "skills: release\n" in out
+    assert "> /release v1.2\n" in out  # what was typed, not the skill's instructions
+    assert "> /tmp/file\n" in out
+    (session,) = (home / "sessions").glob("*.jsonl")
+    started = [r.event for r in read_records(session) if isinstance(r.event, TurnStarted)]
+    assert [(s.skill, s.typed) for s in started] == [("release", "v1.2"), (None, None)]
+    assert "Tag it." in started[0].text and started[1].text == "/tmp/file"

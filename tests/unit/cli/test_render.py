@@ -296,6 +296,12 @@ def test_failed_and_cancelled_turns() -> None:
     assert render(TurnCancelled(turn=1)) == "! cancelled\n\n"
 
 
+def test_a_turn_that_asked_for_a_skill_shows_what_the_user_typed() -> None:
+    both = TurnStarted(turn=1, text="(the skill, then words)", skill="release", typed="v1.2")
+    alone = TurnStarted(turn=2, text="(the skill)", skill="release", typed=None)
+    assert render(both, alone) == "> /release v1.2\n> /release\n"
+
+
 def test_an_event_cut_to_fit_a_line_says_so() -> None:
     out = io.StringIO()
     renderer = TerminalRenderer(out)

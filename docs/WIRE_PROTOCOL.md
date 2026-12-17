@@ -1535,6 +1535,7 @@ Start a turn. Answered as soon as it is running; its progress arrives as events.
 |---|---|---|---|---|
 | `session_id` | `string` | 是 |  | 長度 ≥ 1 |
 | `text` | `string` | 是 |  |  |
+| `skill` | `string` \| `null` | 否 | `null` | 長度 ≥ 1 |
 
 <details><summary>JSON Schema</summary>
 
@@ -1553,9 +1554,23 @@ Start a turn. Answered as soon as it is running; its progress arrives as events.
       "$ref": "#/$defs/SessionId"
     },
     "text": {
-      "description": "Sent to the model as typed; must not be blank",
+      "description": "Sent to the model as typed; must not be blank unless `skill` is given, and then it is the words after the skill's name, which may be none",
       "title": "Text",
       "type": "string"
+    },
+    "skill": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The user asks for this skill, one of those the session's skills.loaded lists with status listed: the model is sent the skill's instructions, then `text`. An error, and no turn, when the session has no such skill",
+      "title": "Skill"
     }
   },
   "required": [
@@ -1979,6 +1994,132 @@ say is not sent.
 
 </details>
 
+### `skills.loaded`
+
+#### event: `SkillsLoadedEvent`
+
+After memory.loaded, when the session found any skill: which, and whether each can
+be used. What they say is not sent. The skills with status listed are the names a
+user may ask for with turn.start's `skill`.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `type` | `"skills.loaded"` | 是 | `"skills.loaded"` |  |
+| `sources` | array[`SkillFile`] | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SkillFile": {
+      "additionalProperties": false,
+      "description": "A skill a session found as it started: a folder with a SKILL.md.",
+      "properties": {
+        "layer": {
+          "description": "global: the user's own, for every project; project: this workspace's",
+          "enum": [
+            "global",
+            "project"
+          ],
+          "title": "Layer",
+          "type": "string"
+        },
+        "name": {
+          "description": "The skill's name, which is its folder's",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its SKILL.md; the home directory as ~",
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "status": {
+          "description": "listed: the model and the user can use it; overridden: a project skill of the same name is used instead; denied: a rule refuses it; error: it is not well formed or cannot be read",
+          "enum": [
+            "listed",
+            "overridden",
+            "denied",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes in the whole file; 0 when not read",
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Of the whole file; null when not read",
+          "title": "Sha256"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it cannot be used; null unless status is error",
+          "title": "Error"
+        }
+      },
+      "required": [
+        "layer",
+        "name",
+        "path",
+        "status",
+        "size",
+        "sha256",
+        "error"
+      ],
+      "title": "SkillFile",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "After memory.loaded, when the session found any skill: which, and whether each can\nbe used. What they say is not sent. The skills with status listed are the names a\nuser may ask for with turn.start's `skill`.",
+  "properties": {
+    "type": {
+      "const": "skills.loaded",
+      "default": "skills.loaded",
+      "title": "Type",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SkillFile"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sources"
+  ],
+  "title": "SkillsLoadedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `turn.started`
 
 #### event: `TurnStartedEvent`
@@ -1992,6 +2133,7 @@ The user's text is in the history.
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"turn.started"` | 是 | `"turn.started"` |  |
 | `text` | `string` | 是 |  |  |
+| `skill` | `string` \| `null` | 否 | `null` |  |
 
 <details><summary>JSON Schema</summary>
 
@@ -2033,8 +2175,22 @@ The user's text is in the history.
       "type": "string"
     },
     "text": {
+      "description": "What the user typed. For a turn that asked for a skill: the words after the skill's name, not the skill's instructions, which the model was sent as well",
       "title": "Text",
       "type": "string"
+    },
+    "skill": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The skill the user asked for with turn.start's `skill`; null: none",
+      "title": "Skill"
     }
   },
   "required": [
@@ -5023,6 +5179,110 @@ session.close, or hare-core shutting down, ended the session.
       "title": "SessionUpdatedEvent",
       "type": "object"
     },
+    "SkillFile": {
+      "additionalProperties": false,
+      "description": "A skill a session found as it started: a folder with a SKILL.md.",
+      "properties": {
+        "layer": {
+          "description": "global: the user's own, for every project; project: this workspace's",
+          "enum": [
+            "global",
+            "project"
+          ],
+          "title": "Layer",
+          "type": "string"
+        },
+        "name": {
+          "description": "The skill's name, which is its folder's",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its SKILL.md; the home directory as ~",
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "status": {
+          "description": "listed: the model and the user can use it; overridden: a project skill of the same name is used instead; denied: a rule refuses it; error: it is not well formed or cannot be read",
+          "enum": [
+            "listed",
+            "overridden",
+            "denied",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes in the whole file; 0 when not read",
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Of the whole file; null when not read",
+          "title": "Sha256"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it cannot be used; null unless status is error",
+          "title": "Error"
+        }
+      },
+      "required": [
+        "layer",
+        "name",
+        "path",
+        "status",
+        "size",
+        "sha256",
+        "error"
+      ],
+      "title": "SkillFile",
+      "type": "object"
+    },
+    "SkillsLoadedEvent": {
+      "additionalProperties": false,
+      "description": "After memory.loaded, when the session found any skill: which, and whether each can\nbe used. What they say is not sent. The skills with status listed are the names a\nuser may ask for with turn.start's `skill`.",
+      "properties": {
+        "type": {
+          "const": "skills.loaded",
+          "default": "skills.loaded",
+          "title": "Type",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SkillFile"
+          },
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sources"
+      ],
+      "title": "SkillsLoadedEvent",
+      "type": "object"
+    },
     "StopReason": {
       "enum": [
         "end_turn",
@@ -5644,8 +5904,22 @@ session.close, or hare-core shutting down, ended the session.
           "type": "string"
         },
         "text": {
+          "description": "What the user typed. For a turn that asked for a skill: the words after the skill's name, not the skill's instructions, which the model was sent as well",
           "title": "Text",
           "type": "string"
+        },
+        "skill": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The skill the user asked for with turn.start's `skill`; null: none",
+          "title": "Skill"
         }
       },
       "required": [
@@ -5670,6 +5944,7 @@ session.close, or hare-core shutting down, ended the session.
       "session.resumed": "#/$defs/SessionResumedEvent",
       "session.started": "#/$defs/SessionStartedEvent",
       "session.updated": "#/$defs/SessionUpdatedEvent",
+      "skills.loaded": "#/$defs/SkillsLoadedEvent",
       "subagent.finished": "#/$defs/SubagentFinishedEvent",
       "subagent.started": "#/$defs/SubagentStartedEvent",
       "tool.finished": "#/$defs/ToolFinishedEvent",
@@ -5690,6 +5965,9 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/MemoryLoadedEvent"
+    },
+    {
+      "$ref": "#/$defs/SkillsLoadedEvent"
     },
     {
       "$ref": "#/$defs/TurnStartedEvent"

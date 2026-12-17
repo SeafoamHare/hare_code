@@ -180,9 +180,9 @@ class TerminalRenderer:
 
     def _show(self, event: Event) -> None:
         match event:
-            case TurnStartedEvent(text=text):
+            case TurnStartedEvent(text=text, skill=asked):
                 if self._show_user_text:
-                    self._line(f"> {text}")
+                    self._line(f"> /{asked} {text}".rstrip() if asked else f"> {text}")
                     self._note_if_cut(event)
             case LLMRepliedEvent(text=text, tool_uses=calls, stop_reason=stop_reason, usage=usage):
                 if text:

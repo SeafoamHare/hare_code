@@ -40,6 +40,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel
 
 from hare_code.agent.approval import denied
+from hare_code.agent.skills import parse_skill_request
 from hare_code.cli.render import TerminalRenderer
 from hare_code.protocol.commands import (
     CoreSubscribeCommand,
@@ -70,6 +71,7 @@ from hare_code.protocol.events import (
     SessionClosedEvent,
     SessionCreatedEvent,
     SessionUpdatedEvent,
+    SkillsLoadedEvent,
     TurnCancelledEvent,
     TurnFailedEvent,
     TurnFinishedEvent,
@@ -91,6 +93,7 @@ HELP = (
     "               KEEP: what the summary should keep in particular",
     "/close         close the session being watched",
     "/quit          quit; the sessions started here are closed",
+    "/NAME [words]  ask for the skill NAME, if the session lists it",
     "//text         send text that starts with /",
 )
 
@@ -163,6 +166,7 @@ class TuiController:
         self._watching: str | None = None
         # Per session, the last event in the transcript (tui-scrollback.md 4).
         self._shown: dict[str, int] = {}
+        self._skills: dict[str, frozenset[str]] = {}  # per session: the skills a user may ask for
         self._seen_seq = 0  # the last event of the watched session taken in since watching
         # The watched session's tool calls that wait for approval, oldest first.
         self._approvals: dict[CallKey, ApprovalRequestedEvent] = {}
@@ -301,6 +305,18 @@ class TuiController:
                 for line in HELP:
                     self._view.show_line(line)
             case _:
+                # A skill the watched session lists, asked for as /name words; the commands
+                # above come first (docs/design/skills.md 6.2).
+                names = self._skills.get(self._watching or "", frozenset())
+                request = parse_skill_request(text.strip(), names)
+                if self._watching is not None and request is not None:
+                    command = TurnStartCommand(
+                        session_id=self._watching, text=request[1], skill=request[0]
+                    )
+                    return (
+                        await self._ask(TurnStartCommand.METHOD, command, TurnStartResult)
+                        is not None
+                    )
                 self._view.inform(f"unknown command {name}; /help lists them", error=True)
                 return False
         return True
@@ -409,6 +425,10 @@ class TuiController:
         if session_id != self._watching or params.seq <= self._seen_seq:
             return
         self._seen_seq = params.seq
+        if isinstance(params.event, SkillsLoadedEvent):
+            self._skills[session_id] = frozenset(
+                f.name for f in params.event.sources if f.status == "listed"
+            )
         # Every replayed event counts for the approvals waiting, but only those not
         # shown before are printed again (tui-scrollback.md 4).
         if params.seq > self._shown.get(session_id, 0):

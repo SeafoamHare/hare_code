@@ -15,6 +15,7 @@ from hare_code.agent.skills import (
     Found,
     SkillError,
     SkillSet,
+    parse_skill_request,
 )
 
 
@@ -583,3 +584,44 @@ def test_a_huge_file_still_lists_by_its_frontmatter(workspace: Path, skills_dir:
     found = one(load(workspace, skills_dir), "huge")
     assert found.status == "listed"
     assert found.size == path.stat().st_size
+
+
+# ---- the user asks for a skill (skills.md 6.2)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("/release", ("release", "")),
+        ("/release v1.2", ("release", "v1.2")),
+        ("/release   many   words ", ("release", "many   words")),
+        ("/unknown words", None),
+        ("/tmp/x", None),
+        ("release", None),
+        ("//release", None),
+        ("/", None),
+        ("", None),
+    ],
+)
+def test_a_slash_name_asks_for_a_skill_only_when_it_is_one(
+    text: str, expected: tuple[str, str] | None
+) -> None:
+    assert parse_skill_request(text, {"release"}) == expected
+
+
+def test_the_turn_text_is_the_skill_then_the_words(workspace: Path, skills_dir: Path) -> None:
+    add(skills_dir, "release")
+    skills = load(workspace, skills_dir)
+    both = skills.turn_text("release", "  v1.2 ")
+    assert both.startswith('The user asked you to use the skill "release".\n\n')
+    assert skills.read("release") in both
+    assert both.endswith("The user's words after the skill name:\nv1.2")
+    alone = skills.turn_text("release", "   ")
+    assert alone == f'The user asked you to use the skill "release".\n\n{skills.read("release")}'
+
+
+def test_the_turn_text_of_a_skill_that_is_not_there_is_an_error(
+    workspace: Path, skills_dir: Path
+) -> None:
+    with pytest.raises(SkillError, match="no skill named 'nope'"):
+        load(workspace, skills_dir).turn_text("nope", "")

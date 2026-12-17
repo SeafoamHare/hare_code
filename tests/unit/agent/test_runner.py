@@ -23,6 +23,7 @@ from hare_code.agent.events import (
     SessionStarted,
     SkillsLoaded,
     SkillSource,
+    TurnStarted,
 )
 from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.messages import (
@@ -34,6 +35,7 @@ from hare_code.agent.messages import (
 )
 from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
+from hare_code.agent.skills import SkillError, SkillSet
 from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools
 
 SYSTEM = "You are hare."
@@ -590,3 +592,30 @@ def test_a_bus_from_outside_must_go_on_from_the_restored_seq(tools: ToolRegistry
     runner.subscribe(seen.append)
     bus.emit(TurnStarted(agent="1", turn=1, text="a subagent's"))
     assert [r.seq for r in seen] == [1]
+
+
+async def test_a_turn_for_a_skill_sends_it_and_records_what_was_typed(tmp_path: Path) -> None:
+    folder = tmp_path / "skills" / "release"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: release\ndescription: cut one\n---\n\nTag it.\n")
+    skills = SkillSet.load(skills_dir=tmp_path / "skills", workspace=tmp_path)
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
+    runner = scripted(tools, assistant("done"))
+    seen = Collect()
+    runner.subscribe(seen)
+    runner.start_turn(" v1.2 ", skill="release")
+    await runner.wait()
+    await runner.aclose()
+    (started,) = (r.event for r in seen.records if isinstance(r.event, TurnStarted))
+    assert (started.skill, started.typed) == ("release", "v1.2")
+    assert "Tag it." in started.text and started.text.endswith("v1.2")
+
+
+async def test_a_skill_the_session_lacks_starts_no_turn(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("done"))
+    with pytest.raises(SkillError):
+        runner.start_turn("", skill="release")
+    assert not runner.turn_running
+    runner.start_turn("hi")  # still turn 1: the refused one did not count
+    await runner.wait()
+    await runner.aclose()
