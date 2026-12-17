@@ -1,6 +1,6 @@
 # Skills：把「怎麼做某類工作」寫成檔案，用到才載入
 
-狀態：設計中（尚未實作）。實作時改變或補充的決定，之後記在「實作時的決定」一節。
+狀態：已實作（分支 `feat/S9-skills`）。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
 
 前提：一個 session 的 system prompt 由 `agent_setup.system_prompt` 每次重新組出來，不寫進 session 檔，session 中不改
 （[memory](memory.md) 第 2 節）；工具都聲明 `effect`、`idempotent`、`subject`（[tool-safety](tool-safety.md)），
@@ -9,7 +9,7 @@
 和角色的 `allowed_tools` 的交集，system prompt 的尾巴是父 agent 的 `Memory.render()`（[subagents](subagents.md) 3、5）。
 `turn.started` 的 `text` 是恢復時重建 user message 的唯一來源（`agent/resume.py`）。
 
-對應程式碼（預計）：新增 `agent/skills.py`（`Found`、`SkillSet`、`SkillError`）、`agent/tools/skills.py`（`skill`）；
+對應程式碼：新增 `agent/skills.py`（`Found`、`SkillSet`、`SkillError`）、`agent/tools/skills.py`（`skill`）；
 修改 `agent/tools/base.py`（`ToolContext.skills`）、`agent/tools/__init__.py`（`skill_tools()`、`built_in_tools`）、
 `agent/policy.py`（`SubjectKind` 多了 `skill`）、`agent/subagents/roles.py`（角色可以用 `skill`）、`agent/events.py`
 （`SkillsLoaded`、`TurnStarted.skill`、`TurnStarted.typed`）、`agent/runner.py`、`agent/resume.py`、`config.py`（`skills_dir`）、
@@ -424,6 +424,27 @@ class SkillSet:
 5. `SkillsLoaded` 事件、`resume.py` 認得它、`core/wire.py` 和 `protocol/events.py`；`hare chat`、`hare tui`、`hare replay` 各印一行。
 6. 使用者指定：`turn.start` 的 `skill`、`TurnStarted.skill` 和 `typed`、`AgentRunner` 的展開、`resume.py` 的測試、`hare chat` 和 `hare tui` 解析 `/名稱`。
 7. RUNBOOK 加「Skills」一節，README 加簡介，`make docs` 重新產生 `WIRE_PROTOCOL.md`。
+
+## 實作時的決定
+
+和上面的設計不同或上面沒寫到的地方：
+
+- **`resume.py` 沒改。** `skills.loaded` 不屬於任何 turn，重建 history 時本來就只看 `turn.started` 等會進 history 的事件，不認得的類型會略過；
+  `test_sessions.py` 的恢復測試確認恢復的 session 讀的是當下的 skill，不是上次記的。
+- **線上的 `turn.started` 和 session 檔不一樣。** session 檔的 `text` 是展開後送給模型的完整文字（恢復要用），另有 `skill` 和 `typed`；
+  線上的 `TurnStartedEvent` 沒有 `typed`：`text` 就是使用者打的字（`typed`，沒打就是空字串），再加 `skill`。client 不需要也不該收到整份本文，
+  所以 `core/wire.py` 在翻譯時換掉。
+- **`turn.start` 的 `skill` 不對時回 `INVALID_PARAMS`**，`data.error` 是 `SkillError` 的訊息（`no skill named 'x'. Skills: ...`），不開始 turn、不佔 turn 編號。
+  `AgentRunner.start_turn(text, skill=...)` 在開始 turn 之前就展開，所以失敗時什麼事件也沒有。
+- **解析和展開放在 `agent/skills.py`**：`parse_skill_request(text, names)` 給三個 client 共用，`SkillSet.turn_text(name, typed)` 給 runner。
+  `hare chat --local` 的名稱來自 `SkillSet.listed`，遠端的 `hare chat` 和 `hare tui` 來自收到的 `skills.loaded`（`hare tui` 按 session 各記一份）。
+  `hare tui` 的內建指令（`/new`、`/quit` 等）先比對，所以同名的 skill 在 TUI 裡要改名才叫得到；`//text` 照舊是送出以 `/` 開頭的字。
+- **請求不再送沒設的欄位。** `turn.start` 多了選填的 `skill`，序列化成 `"skill": null` 會改變每個 client 送出的 params，
+  也讓剛好最大長度的請求超過 1 MiB；`rpc_client.py` 改成 `model_dump(exclude_unset=True)`。
+- **`SessionRegistry` 多一個 `skills_dir` 參數**（和 `memory_dir` 一樣由 `config.skills_dir` 傳入，預設 `None`＝不讀），所以只有明確傳入的地方才有 skill；
+  測試的 `home` 夾具把 `HARE_SKILLS_DIR` 設成空字串，不會讀到開發者自己的 `~/.hare/skills`。
+- **`memory.py` 的 `read_head` 和 `shown` 改成公開**，`skills.py` 重用同樣的「讀檔頭、路徑顯示成 `~`」，不另寫一份。
+- **`skills.loaded` 不放說明和本文**，只有名稱、層、狀態、大小、sha256 和錯誤，和 `memory.loaded` 一樣。
 
 ## 參考
 
