@@ -23,6 +23,7 @@
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
+| `HARE_SUBAGENTS` | `true` | 新的 session 能不能把工作交給子 agent（`agent` 和 `agent_result` 工具，角色有 planner、executor、reviewer）。`false` 就關閉。恢復的 session 照它開始時的設定，所以這之前的 session 檔恢復後也沒有子 agent。`hare chat --local` 的子 agent 不能在背景跑。透過 `hare-core` 時看 `hare-core` 的設定。見 [子 agent 設計](design/subagents.md) |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |

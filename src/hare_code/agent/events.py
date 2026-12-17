@@ -85,6 +85,8 @@ class SessionSettings(_Model):
     session_id: hare-core's id; `local-<pid>` for `hare chat --local`.
     model: the model the LLM uses, the configured one already filled in; None for echo.
     task_list: the name of the session's task directory; None when it has no task list.
+    subagents: it has the agent and agent_result tools. A file from before they existed
+    has no such field: its session had none, and goes on without them.
     The system prompt is not kept: it is made again from these, by the code of the day.
     """
 
@@ -96,6 +98,7 @@ class SessionSettings(_Model):
     write: ToolMode
     max_steps: PositiveInt
     task_list: str | None
+    subagents: bool = False
 
     def settings(self) -> "SessionSettings":
         """Only the settings, without the event's type."""

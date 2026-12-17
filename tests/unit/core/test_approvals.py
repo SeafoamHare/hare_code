@@ -198,7 +198,7 @@ async def test_a_client_denies_a_command(tmp_path: Path) -> None:
     (finished,) = watcher.events(ToolFinished)
     assert finished.result.content == "bash was not run: the user denied it: keep build"
     assert watcher.states == ["idle", "running", "waiting", "running", "idle"]
-    assert llm.calls[0].system.endswith(BASH_PROMPT)
+    assert BASH_PROMPT in llm.calls[0].system
     assert "bash" in [tool.name for tool in llm.calls[0].tools]
 
 

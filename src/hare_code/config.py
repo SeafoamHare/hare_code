@@ -56,6 +56,7 @@ ENV_VARS = {
     "memory_dir": "HARE_MEMORY_DIR",
     "approval_timeout_s": "HARE_APPROVAL_TIMEOUT",
     "max_steps": "HARE_MAX_STEPS",
+    "subagents": "HARE_SUBAGENTS",
     # The provider's own variable name, so a key already exported for other tools works.
     "nim_api_key": "NVIDIA_API_KEY",
     "nim_model": "HARE_NIM_MODEL",
@@ -121,6 +122,9 @@ class Config(BaseModel):
     # and task_update is one unless the model asks for several at once. The default is
     # agent/loop.py's DEFAULT_MAX_STEPS.
     max_steps: int = Field(default=20, ge=1)
+    # Whether a new session may hand work to subagents, its agent and agent_result tools
+    # (docs/design/subagents.md). A resumed session keeps what it was started with.
+    subagents: bool = True
 
     # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
     nim_api_key: SecretStr | None = None

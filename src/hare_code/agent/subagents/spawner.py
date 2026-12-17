@@ -171,6 +171,11 @@ class Spawner:
             raise ToolError(
                 f"the {role.name} cannot run in the background; run it in the foreground."
             )
+        if self._max_background == 0:
+            raise ToolError(
+                f"this session cannot keep subagents running in the background; run the "
+                f"{role.name} in the foreground."
+            )
         running = self.running
         if len(running) >= self._max_background:
             many = (
@@ -182,10 +187,9 @@ class Spawner:
                 f"{many} already running ({', '.join(running)}); "
                 "wait for one with agent_result first."
             )
+        loop = asyncio.get_running_loop()  # before subagent.started: it must get an end
         child = self._prepare(role, description, prompt, background=True)
-        task = asyncio.get_running_loop().create_task(
-            self._execute(child, prompt), name=f"subagent {child.path}"
-        )
+        task = loop.create_task(self._execute(child, prompt), name=f"subagent {child.path}")
         self._running[child.path] = _Background(task, child)
         task.add_done_callback(partial(self._background_done, child))
         return child.path

@@ -115,6 +115,7 @@ SETTINGS = dict[str, typing.Any](
     write="off",
     max_steps=20,
     task_list="20261216-101530-s-1a2b3c4d",
+    subagents=True,
 )
 SESSION_EVENTS: list[AgentEvent] = [SessionStarted(**SETTINGS), SessionResumed(**SETTINGS)]
 

@@ -83,6 +83,7 @@ class AgentRunner:
         memory: MemoryLoaded | None = None,
         restored: Restored | None = None,
         compactor: Compactor | None = None,
+        bus: EventBus | None = None,
     ) -> None:
         """opening: session.started, or session.resumed with `restored`, emitted at once,
         so it comes before any turn. A subscriber that comes later and wants it subscribes
@@ -96,6 +97,11 @@ class AgentRunner:
 
         compactor: makes room in the history as it nears the context window
         (agent/compact.py); None never does, and the history only grows.
+
+        bus: the session's, when something in `tools` needs it before the runner exists:
+        the root Spawner sends its subagents' events to it (agent_setup.tool_registry). It
+        must go on from restored's last seq and have nobody subscribed yet. None: one of
+        the runner's own.
         """
         # Checked here: inside the turn task an error would only show up as turn.failed.
         if max_steps < 1:
@@ -113,7 +119,10 @@ class AgentRunner:
         self._task: asyncio.Task[None] | None = None  # the running turn, or compaction
         self._compacting = False
         self._closed = False
-        self._bus = EventBus(last_seq=restored.last_seq if restored else 0)
+        last_seq = restored.last_seq if restored else 0
+        if bus is not None and bus.last_seq != last_seq:
+            raise ValueError(f"the bus goes on from seq {bus.last_seq}, not {last_seq}")
+        self._bus = bus if bus is not None else EventBus(last_seq=last_seq)
         self._buffer: deque[Record] = deque(restored.tail if restored else (), maxlen=replay_size)
         self._bus.subscribe(self._observe)
         if recorder is not None:

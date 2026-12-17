@@ -53,6 +53,7 @@ from hare_code.agent.compact import CompactionError
 from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
+    EventBus,
     HistoryCompacted,
     Record,
     SessionResumed,
@@ -74,7 +75,7 @@ from hare_code.agent.runner import (
     RunnerClosedError,
     TurnInProgressError,
 )
-from hare_code.agent.tools import ToolContext, ToolRegistry
+from hare_code.agent.tools import ToolContext
 from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config
 from hare_code.core.approvals import PendingApprovals
@@ -313,6 +314,7 @@ class SessionRegistry:
             write=command.write or self._config.write,
             max_steps=command.max_steps or self._config.max_steps,
             task_list=name,
+            subagents=self._config.subagents,
         )
 
         def open_recorder() -> JsonlRecorder | None:
@@ -404,12 +406,26 @@ class SessionRegistry:
                 self._instructions, self._memory_dir, context.workspace, self._rules
             )
             context = replace(context, memory=memory)
+            bus = EventBus(last_seq=restored.last_seq if restored else 0)
             runner = AgentRunner(
                 llm=llm,
-                tools=ToolRegistry(agent_setup.session_tools(context, write=writes), context),
-                system=agent_setup.system_prompt(
-                    tasks=tasks is not None, bash=shell is not None, write=writes, memory=memory
+                tools=agent_setup.tool_registry(
+                    self._config,
+                    context,
+                    llm=llm,
+                    events=bus,
+                    write=writes,
+                    subagents=settings.subagents,
+                    restored=restored,
                 ),
+                system=agent_setup.system_prompt(
+                    tasks=tasks is not None,
+                    bash=shell is not None,
+                    write=writes,
+                    memory=memory,
+                    subagents=settings.subagents,
+                ),
+                bus=bus,
                 max_steps=settings.max_steps,
                 recorder=recorder,
                 opening=opening,

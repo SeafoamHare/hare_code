@@ -140,6 +140,8 @@ class Restored:
     last_outcome: Outcome | None = None
     usage: Usage | None = None
     lost: tuple[LostSubagent, ...] = ()  # in the order they started
+    # How the root's own subagents that ended did, as the file says (root_subagents).
+    subagents: tuple[SubagentFinished, ...] = ()
 
 
 class _Rebuild:
@@ -255,6 +257,7 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
     root = _Run()
     subagents: dict[str, _Run] = {}  # by path
     started: dict[str, SubagentStarted] = {}  # not finished yet
+    ended: list[SubagentFinished] = []  # the root's own
     settings: SessionEvent = records[0].event
     turns = 0
     last_outcome: Outcome | None = None
@@ -266,6 +269,8 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
                 started[path] = event
             case SubagentFinished(id=path):
                 started.pop(path, None)
+                if event.agent is None:
+                    ended.append(event)
             case _:
                 pass
         agent = agent_of(event)
@@ -299,7 +304,16 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
         last_outcome=last_outcome,
         usage=spent,
         lost=tuple(_lost(event, subagents.get(path)) for path, event in started.items()),
+        subagents=tuple(ended),
     )
+
+
+def root_subagents(restored: Restored) -> tuple[SubagentFinished, ...]:
+    """How every subagent the root started ended: as the file says, then the ones
+    closing_events ends as lost. What the root's Spawner goes on from (its `earlier`)."""
+    closing = closing_events(restored)
+    lost = (e for e in closing if isinstance(e, SubagentFinished) and e.agent is None)
+    return restored.subagents + tuple(lost)
 
 
 def _lost(started: SubagentStarted, run: _Run | None) -> LostSubagent:

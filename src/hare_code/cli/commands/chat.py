@@ -54,13 +54,19 @@ from collections.abc import Callable
 from pathlib import Path
 
 from hare_code import agent_setup
-from hare_code.agent.events import Record, SessionResumed, SessionSettings, SessionStarted
+from hare_code.agent.events import (
+    EventBus,
+    Record,
+    SessionResumed,
+    SessionSettings,
+    SessionStarted,
+)
 from hare_code.agent.llm import LLM
 from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
 from hare_code.agent.resume import Restored, ResumeError, open_to_resume
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS, AgentRunner
-from hare_code.agent.tools import ToolContext, ToolRegistry
-from hare_code.agent_setup import LLMChoice, make_llm, session_tools, system_prompt, task_store
+from hare_code.agent.tools import ToolContext
+from hare_code.agent_setup import LLMChoice, make_llm, system_prompt, task_store
 from hare_code.cli.approval_prompt import TerminalApprover, TerminalPrompt, no_terminal
 from hare_code.cli.remote import Ask, RemoteSession
 from hare_code.cli.render import TerminalRenderer
@@ -359,6 +365,7 @@ def _run_local(
             max_steps=args.max_steps or config.max_steps,
             # The pid keeps two chats started in the same second apart.
             task_list=agent_setup.session_name(str(pid)),
+            subagents=config.subagents,
         )
         restored = None
     else:
@@ -434,12 +441,28 @@ def _run_local(
         config.instructions, config.memory_dir, context.workspace, rules
     )
     context = dataclasses.replace(context, memory=memory)
+    bus = EventBus(last_seq=restored.last_seq if restored else 0)
     runner = AgentRunner(
         llm=llm,
-        tools=ToolRegistry(session_tools(context, write=write != "off"), context),
-        system=system_prompt(
-            tasks=tasks is not None, bash=shell is not None, write=write != "off", memory=memory
+        tools=agent_setup.tool_registry(
+            config,
+            context,
+            llm=llm,
+            events=bus,
+            write=write != "off",
+            subagents=settings.subagents,
+            # Each turn has its own asyncio.run, which cancels what is left when it ends.
+            background=False,
+            restored=restored,
         ),
+        system=system_prompt(
+            tasks=tasks is not None,
+            bash=shell is not None,
+            write=write != "off",
+            memory=memory,
+            subagents=settings.subagents,
+        ),
+        bus=bus,
         max_steps=settings.max_steps,
         recorder=recorder,
         opening=opening,

@@ -82,6 +82,9 @@ class _SessionSettings(_Model):
     task_list: str | None = Field(
         description="The session's task directory, under hare-core's task_dir; null for none"
     )
+    subagents: bool = Field(
+        description="It may hand work to subagents (the agent and agent_result tools)"
+    )
 
 
 class SessionStartedEvent(_SessionSettings):

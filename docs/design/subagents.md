@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 6 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
+狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 7 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -506,7 +506,7 @@ def spawner(
    連同三個 client 的 key、session 摘要和 turn 數，以及步驟 8 的本機提示標籤一起做了，見 14.6。
 5. ✅ `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。見 14.7。
 6. ✅ 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。見 14.8。
-7. `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。
+7. ✅ `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。見 14.9。
 8. `cli/render.py`、`cli/approval_prompt.py`：子 agent 的顯示（連線格式已在步驟 2 完成，本機提示的 `[agent 1.2]` 已在步驟 4 完成）。
 9. tool-safety.md 補「委派」一節；README 和 RUNBOOK 補用法。
 
@@ -625,3 +625,26 @@ def spawner(
   背景子 agent 會在派出它的 turn 一結束就被取消。要嘛整個 chat 用同一個 event loop，要嘛 `--local` 不給背景模式。
 - **背景子 agent 在 turn 之間發出的事件**：session 摘要的 `running` 只看根的 turn（14.6），所以背景子 agent 在跑時 overview 顯示 `idle`；
   trace 裡它的 LLM 呼叫算在根當時的 step（14.4）。顯示上怎麼標出「還有背景子 agent 在跑」，留給步驟 8。
+
+### 14.9 組裝（步驟 7）
+
+- **`agent_setup.tool_registry(...)` 一次做完**：`session_tools`、有子 agent 時建根的 Spawner 放進 context、包成 `ToolRegistry`。
+  hare-core 和 `hare chat --local` 都改用它，不必各自寫一次。第 9 節的 `spawner(...)` 沒有單獨出現。
+- **`session_tools` 用參數 `subagents=True` 決定要不要給 `agent` 和 `agent_result`**，不看 `context.subagents`：
+  Spawner 要先拿到這份工具清單才建得出來，那時 context 裡還沒有它。
+- **bus 照第 9 節由外面建**：`AgentRunner(bus=...)`。runner 檢查它的 `last_seq` 和 `restored` 對得上，對不上就 `ValueError`，
+  否則恢復的 session 的 seq 會重複。
+- **恢復時接上之前的子 agent**：`Restored.subagents` 是 session 檔裡根的子 agent 的 `subagent.finished`；
+  `resume.root_subagents(restored)` 再加上 `closing_events` 補上的 `lost`，交給根的 Spawner 當 `earlier`（14.8）。
+  所以恢復後新派的子 agent 從下一個編號開始，session 檔裡的路徑不會重複，之前的結果也還拿得到。
+- **`hare chat --local` 的根 Spawner 不能派背景子 agent**（`max_background=0`）：它每個 turn 各跑一次 `asyncio.run`，
+  turn 結束時背景子 agent 會被取消（14.8）。改成整個 chat 用同一個 event loop 要重寫輸入和 Ctrl+C 的處理，不值得在這一步做。
+  模型照樣看得到 `background` 參數，用了會得到 `this session cannot keep subagents running in the background; run the reviewer in the foreground.`。
+  上限也傳給子 Spawner，所以 executor 在 `--local` 裡也不能派背景孫 agent。
+- **`HARE_SUBAGENTS` 預設開**，新 session 的 `SessionSettings.subagents` 從它來；恢復的 session 照檔案記的值，
+  舊檔沒有這個欄位就是 `false`（第 9 節）。連線上的 `session.started` 和 `session.resumed` 多一個 `subagents`。
+  `session.create` 沒有對應的參數，由 hare-core 的 `HARE_SUBAGENTS` 決定；要讓 client 每個 session 自己選，之後再加。
+- **`AGENT_PROMPT` 放在記憶內容之前**，和其他固定的工具說明放在一起，整個 session 不變，快取照樣有效。
+- **子 agent 的 system prompt 結尾是 `memory.render()`**：使用者和專案的 HARE.md、記憶索引。工具的說明（`BASH_PROMPT` 等）不給子 agent，
+  角色的 prompt 已經說了該怎麼用它的工具。
+- **`Spawner.start` 先取得 event loop，才發出 `subagent.started`**：沒有 loop 時直接失敗，不會留下一個沒有結尾的 `subagent.started`。

@@ -127,6 +127,7 @@ SESSION_EXAMPLES: list[Event] = [
         write="ask",
         max_steps=20,
         task_list="20261216-101530-s-1",
+        subagents=True,
     ),
     SessionResumedEvent(
         workspace="/work",
@@ -136,6 +137,7 @@ SESSION_EXAMPLES: list[Event] = [
         write="allow",
         max_steps=5,
         task_list=None,
+        subagents=False,
     ),
     MemoryLoadedEvent(
         sources=(

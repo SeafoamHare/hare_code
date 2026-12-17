@@ -19,9 +19,13 @@ from pydantic import SecretStr
 from hare_code.agent.compact import SUMMARY_PROMPT
 from hare_code.agent.events import (
     HistoryCompacted,
+    LLMReplied,
     MemoryLoaded,
     Record,
     SessionResumed,
+    SubagentFinished,
+    SubagentStarted,
+    TurnFinished,
     TurnStarted,
 )
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
@@ -1062,8 +1066,10 @@ async def test_each_session_gets_its_own_task_list(tmp_path: Path, workspace: Pa
         "task_get",
         "task_update",
         "task_list",
+        "agent",
+        "agent_result",
     ]
-    assert first.system == system_prompt(tasks=True)
+    assert first.system == system_prompt(tasks=True, subagents=True)
 
 
 async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
@@ -1072,6 +1078,25 @@ async def test_no_task_dir_means_no_task_tools(workspace: Path) -> None:
         Config(session_dir=None, log_dir=None, task_dir=None, bash="off", write="off"),
         make_llm=make_llm,
     )
+    try:
+        await run_one_turn(registry, workspace)
+    finally:
+        await registry.aclose()
+    assert [t.name for t in llm.calls[0].tools] == [
+        "read_file",
+        "list_dir",
+        "agent",
+        "agent_result",
+    ]
+    assert llm.calls[0].system == system_prompt(tasks=False, subagents=True)
+
+
+async def test_with_subagents_off_a_session_has_no_agent_tools(workspace: Path) -> None:
+    llm, make_llm = scripted(assistant("done"))
+    config = Config(
+        session_dir=None, log_dir=None, task_dir=None, bash="off", write="off", subagents=False
+    )
+    registry = SessionRegistry(config, make_llm=make_llm)
     try:
         await run_one_turn(registry, workspace)
     finally:
@@ -1097,7 +1122,7 @@ async def test_a_session_starts_with_the_users_and_its_projects_instructions(
     finally:
         await registry.aclose()
     system = llm.calls[0].system
-    assert system.startswith(system_prompt(tasks=False) + "\n\n# Instructions")
+    assert system.startswith(system_prompt(tasks=False, subagents=True) + "\n\n# Instructions")
     assert system.index("Traditional Chinese") < system.index("make verify")
 
 
@@ -1118,7 +1143,14 @@ async def test_a_session_with_a_memory_directory_gets_the_memory_tools(
     finally:
         await registry.aclose()
     first = llm.calls[0]
-    assert [t.name for t in first.tools] == ["read_file", "list_dir", "memory_read", "memory_write"]
+    assert [t.name for t in first.tools] == [
+        "read_file",
+        "list_dir",
+        "memory_read",
+        "memory_write",
+        "agent",
+        "agent_result",
+    ]
     assert "## global/MEMORY.md\n- preferences.md: short answers" in first.system
 
 
@@ -1144,7 +1176,7 @@ async def test_a_registry_reads_no_users_instructions_unless_told(
         await run_one_turn(registry, workspace)
     finally:
         await registry.aclose()
-    assert llm.calls[0].system == system_prompt(tasks=False)
+    assert llm.calls[0].system == system_prompt(tasks=False, subagents=True)
 
 
 # ---- session.resume ----
@@ -1441,3 +1473,67 @@ def test_the_summary_counts_the_root_s_turns_and_waits_for_any_agent() -> None:
         ("idle", 1),
     ]
     assert session.last_outcome == "finished"
+
+
+# ---- subagents (docs/design/subagents.md 9) ----
+
+
+def hand_off(id: str, role: str, prompt: str) -> Message:
+    return assistant(
+        ToolUseBlock(
+            id=id, name="agent", input={"role": role, "description": role, "prompt": prompt}
+        )
+    )
+
+
+async def root_turn(registry: SessionRegistry, session_id: str, text: str) -> FakeConnection:
+    """One turn, to the root's own turn.finished: a subagent's comes first."""
+    connection = FakeConnection()
+    await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+    await registry.start_turn(TurnStartCommand(session_id=session_id, text=text), connection)
+    async with asyncio.timeout(2):
+        while not any(
+            isinstance(r.event, TurnFinished) and r.event.agent is None for r in connection.records
+        ):
+            await asyncio.sleep(0.01)
+    return connection
+
+
+async def test_a_session_hands_work_to_a_subagent_and_resumes_after_it(
+    sessions_dir: Path, workspace: Path
+) -> None:
+    llm = Remembering(
+        hand_off("t1", "planner", "Look around"),
+        assistant("the plan"),  # the planner
+        assistant("planned"),
+        hand_off("t2", "reviewer", "Review it"),
+        assistant("no findings"),  # the reviewer
+        assistant("reviewed"),
+    )
+    first = resuming(sessions_dir, llm, bash="off")
+    session_id = await create(first, workspace)
+    connection = await root_turn(first, session_id, "plan it")
+    await first.aclose()
+
+    events = [r.event for r in connection.records]
+    [started] = [e for e in events if isinstance(e, SubagentStarted)]
+    assert (started.id, started.role, started.tools) == ("1", "planner", ("read_file", "list_dir"))
+    assert [e.turn for e in events if isinstance(e, TurnStarted) and e.agent == "1"] == [1]
+    [finished] = [e for e in events if isinstance(e, SubagentFinished)]
+    assert (finished.outcome, finished.result) == ("finished", "the plan")
+    planner = llm.llm.calls[1]
+    assert [m.text for m in planner.messages] == ["Look around"]  # nothing of the root's
+
+    second = resuming(sessions_dir, llm, bash="off")
+    await resume(second, session_id=session_id)
+    connection = await root_turn(second, session_id, "review it")
+    await second.aclose()
+
+    [started] = [r.event for r in connection.records if isinstance(r.event, SubagentStarted)]
+    assert started.id == "2"  # numbered after the one in the file
+    replies = [r.event for r in connection.records if isinstance(r.event, LLMReplied)]
+    assert [(e.agent, e.message.text) for e in replies] == [
+        (None, ""),
+        ("2", "no findings"),
+        (None, "reviewed"),
+    ]

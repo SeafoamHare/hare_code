@@ -1645,6 +1645,7 @@ The first event of every session: what it was built with.
 | `write` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
 | `max_steps` | `integer` | 是 |  | > 0 |
 | `task_list` | `string` \| `null` | 是 |  |  |
+| `subagents` | `boolean` | 是 |  |  |
 | `type` | `"session.started"` | 是 | `"session.started"` |  |
 
 <details><summary>JSON Schema</summary>
@@ -1712,6 +1713,11 @@ The first event of every session: what it was built with.
       "description": "The session's task directory, under hare-core's task_dir; null for none",
       "title": "Task List"
     },
+    "subagents": {
+      "description": "It may hand work to subagents (the agent and agent_result tools)",
+      "title": "Subagents",
+      "type": "boolean"
+    },
     "type": {
       "const": "session.started",
       "default": "session.started",
@@ -1726,7 +1732,8 @@ The first event of every session: what it was built with.
     "bash",
     "write",
     "max_steps",
-    "task_list"
+    "task_list",
+    "subagents"
   ],
   "title": "SessionStartedEvent",
   "type": "object"
@@ -1752,6 +1759,7 @@ Every event before it happened before the session was last closed.
 | `write` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
 | `max_steps` | `integer` | 是 |  | > 0 |
 | `task_list` | `string` \| `null` | 是 |  |  |
+| `subagents` | `boolean` | 是 |  |  |
 | `type` | `"session.resumed"` | 是 | `"session.resumed"` |  |
 
 <details><summary>JSON Schema</summary>
@@ -1819,6 +1827,11 @@ Every event before it happened before the session was last closed.
       "description": "The session's task directory, under hare-core's task_dir; null for none",
       "title": "Task List"
     },
+    "subagents": {
+      "description": "It may hand work to subagents (the agent and agent_result tools)",
+      "title": "Subagents",
+      "type": "boolean"
+    },
     "type": {
       "const": "session.resumed",
       "default": "session.resumed",
@@ -1833,7 +1846,8 @@ Every event before it happened before the session was last closed.
     "bash",
     "write",
     "max_steps",
-    "task_list"
+    "task_list",
+    "subagents"
   ],
   "title": "SessionResumedEvent",
   "type": "object"
@@ -4817,6 +4831,11 @@ session.close, or hare-core shutting down, ended the session.
           "description": "The session's task directory, under hare-core's task_dir; null for none",
           "title": "Task List"
         },
+        "subagents": {
+          "description": "It may hand work to subagents (the agent and agent_result tools)",
+          "title": "Subagents",
+          "type": "boolean"
+        },
         "type": {
           "const": "session.resumed",
           "default": "session.resumed",
@@ -4831,7 +4850,8 @@ session.close, or hare-core shutting down, ended the session.
         "bash",
         "write",
         "max_steps",
-        "task_list"
+        "task_list",
+        "subagents"
       ],
       "title": "SessionResumedEvent",
       "type": "object"
@@ -4888,6 +4908,11 @@ session.close, or hare-core shutting down, ended the session.
           "description": "The session's task directory, under hare-core's task_dir; null for none",
           "title": "Task List"
         },
+        "subagents": {
+          "description": "It may hand work to subagents (the agent and agent_result tools)",
+          "title": "Subagents",
+          "type": "boolean"
+        },
         "type": {
           "const": "session.started",
           "default": "session.started",
@@ -4902,7 +4927,8 @@ session.close, or hare-core shutting down, ended the session.
         "bash",
         "write",
         "max_steps",
-        "task_list"
+        "task_list",
+        "subagents"
       ],
       "title": "SessionStartedEvent",
       "type": "object"
