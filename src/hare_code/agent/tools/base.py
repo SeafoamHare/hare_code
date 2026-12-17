@@ -181,6 +181,11 @@ class Tool[I: BaseModel]:
     it they see the input as JSON. It may read what the call would change (write_file
     reads the file to show a diff), and may raise ToolError for a call that cannot
     succeed: the model gets that error and nobody is asked.
+
+    `input_schema`: the schema the model sees, sent as it is, in place of the one
+    `params_model` makes. For a tool whose schema comes from elsewhere, as an MCP
+    server's does (docs/design/mcp.md 5.2); its `params_model` then accepts any object,
+    and whoever runs the call checks the arguments.
     """
 
     name: str
@@ -192,6 +197,7 @@ class Tool[I: BaseModel]:
     timeout_s: float = 30.0
     describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
     subject: Callable[[I, "ToolContext"], Subject] | None = None
+    input_schema: dict[str, JsonValue] | None = field(default=None, hash=False)
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):
@@ -211,5 +217,9 @@ class Tool[I: BaseModel]:
         return ToolSpec(
             name=self.name,
             description=self.description,
-            input_schema=self.params_model.model_json_schema(),
+            input_schema=(
+                self.input_schema
+                if self.input_schema is not None
+                else self.params_model.model_json_schema()
+            ),
         )

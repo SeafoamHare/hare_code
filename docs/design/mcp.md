@@ -1,6 +1,6 @@
 # MCP：讓 agent 用外部 server 提供的工具
 
-狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 2。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
+狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 3。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
 
 前提：每個工具都要聲明 `params_model`、`effect`、`idempotent`，沒聲明的就當成最危險的 `Effect.SYSTEM`、不 idempotent
 （[tool-safety](tool-safety.md) 2、5）。每次呼叫由 `Policy` 判定放行、拒絕或問人（[tool-policy](tool-policy.md) 2）。
@@ -475,6 +475,25 @@ def load_mcp_config(config: Config) -> tuple[ServerConfig, ...]: ...  # ConfigEr
 - **測試**：假的 server 在 `tests/fixtures/fake_mcp_server.py`；integration 測試在 `tests/integration/agent/test_mcp_client.py`；
   不用 server 的部分（環境、讀工具清單）在 `tests/unit/agent/test_mcp_client.py`。關閉的三種情況（stdin 關掉就結束、要 SIGTERM、
   要 SIGKILL）用 0.5 秒的 grace 測，三次都穩定通過。
+
+### 步驟 3：`Tool.input_schema` 和 adapter
+
+- **`ToolOverride` 放在 `agent/mcp/adapter.py`**，不是第 10 節寫的 `hub.py`：adapter 先用到它，hub（步驟 5）再從 adapter 匯入。
+- **`Tool.input_schema` 用 `field(hash=False)`**：`Tool` 是 frozen dataclass，會用全部欄位算 hash，dict 不能算 hash。目前沒有地方
+  把 `Tool` 放進 set，這樣做是預防以後有人放。
+- **撞名的工具全部跳過**，不是只跳過後面那個，否則結果會因為 server 列出工具的順序而不同。原因寫成
+  `a.b: mcp__fake__a_b would also be the name of a_b`。非 ASCII 的字元每個都換成一個 `_`（`查詢` 變成 `__`）。
+- **錯誤怎麼轉換**：`ServerError` 和其他 `McpError`（例如「is not running」）原樣當成 `ToolError` 的訊息；`ServerExited` 後面加上
+  ` during the call. ` 和 `rerun_note(idempotent)`；`ProtocolError` 不轉換，交給 `ToolRegistry` 當成 bug，模型看到的是
+  `internal error in mcp__x__y: ProtocolError` 加上 `NO_RETRY_HINT`。
+- **結果**：`structuredContent` 只在工具沒有自己寫出任何文字時才補上，「自己寫的文字」包括內嵌 resource 的 `text`。這是因為規格建議
+  server 同時把 JSON 寫成 text，hare 不該送兩份。不認得的 content 類型寫成 `[<type> from the tool, not shown]`；
+  什麼都沒有時寫 `(the tool answered with no content)`，不送空字串；`isError` 但沒有說明時寫 `... failed and did not say why`。
+- **核准時顯示的 command**，跟 `ToolRegistry` 對沒有 `describe` 的工具顯示的一樣，是參數依鍵排序的 JSON。
+  `description` 則是 `MCP server <server>: <server 原本的工具名稱>`。
+- **測試**：unit 在 `tests/unit/agent/test_mcp_adapter.py`，用假的 call，涵蓋 5.1 到 5.6 的每一項，加上透過 `ToolRegistry` 的核准、
+  `allow` 和 `deny` 規則、逾時；integration 在 `tests/integration/agent/test_mcp_tools.py`，用真的假 server，涵蓋逾時時送出的取消通知，
+  以及 server 中途結束。`Tool.spec()` 原樣送出 `input_schema` 的測試加在 `tests/unit/agent/tools/test_base.py`。
 
 ## 參考
 
