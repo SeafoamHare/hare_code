@@ -40,6 +40,7 @@ from hare_code.agent.events import (
     Record,
     SessionResumed,
     SessionStarted,
+    SkillsLoaded,
     SubagentFinished,
     SubagentStarted,
     ToolFinished,
@@ -82,8 +83,13 @@ def _wire_event(event: AgentEvent) -> Event:
             return wire.SessionResumedEvent.model_validate(_settings(event))
         case MemoryLoaded():
             return wire.MemoryLoadedEvent.model_validate(event.model_dump())
+        case SkillsLoaded():
+            return wire.SkillsLoadedEvent.model_validate(event.model_dump())
         case TurnStarted():
-            return wire.TurnStartedEvent(turn=event.turn, text=event.text)
+            if event.skill is None:
+                return wire.TurnStartedEvent(turn=event.turn, text=event.text)
+            # The skill's instructions are the model's; a client shows what the user typed.
+            return wire.TurnStartedEvent(turn=event.turn, text=event.typed or "", skill=event.skill)
         case LLMRequested():
             return wire.LLMRequestedEvent(turn=event.turn, step=event.step)
         case LLMReplied():

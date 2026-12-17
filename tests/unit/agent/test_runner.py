@@ -21,6 +21,9 @@ from hare_code.agent.events import (
     MemorySource,
     Record,
     SessionStarted,
+    SkillsLoaded,
+    SkillSource,
+    TurnStarted,
 )
 from hare_code.agent.llm import LLMReply, ScriptedLLM
 from hare_code.agent.messages import (
@@ -32,7 +35,8 @@ from hare_code.agent.messages import (
 )
 from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
-from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools
+from hare_code.agent.skills import SkillError, SkillSet
+from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools, skill_tools
 
 SYSTEM = "You are hare."
 
@@ -364,6 +368,64 @@ async def test_memory_loaded_comes_right_after_the_opening(tools: ToolRegistry) 
     assert [r.event.type for r in seen.records][:2] == ["memory.loaded", "turn.started"]
 
 
+async def test_skills_loaded_comes_after_memory_loaded_and_before_any_turn(
+    tools: ToolRegistry,
+) -> None:
+    opening = SessionStarted(
+        session_id="s-1",
+        workspace="/work",
+        llm="echo",
+        model=None,
+        bash="off",
+        write="off",
+        max_steps=20,
+        task_list=None,
+    )
+    memory = MemoryLoaded(
+        sources=(
+            MemorySource(
+                layer="project",
+                kind="instructions",
+                path="/work/HARE.md",
+                size=5,
+                sha256="0" * 64,
+                truncated=False,
+                error=None,
+            ),
+        )
+    )
+    skills = SkillsLoaded(
+        sources=(
+            SkillSource(
+                layer="global",
+                name="pdf-report",
+                path="~/.hare/skills/pdf-report/SKILL.md",
+                status="listed",
+                size=90,
+                sha256="1" * 64,
+                error=None,
+            ),
+        )
+    )
+    runner = AgentRunner(
+        llm=ScriptedLLM([assistant("hi")]),
+        tools=tools,
+        system=SYSTEM,
+        opening=opening,
+        memory=memory,
+        skills=skills,
+    )
+    seen = Collect()
+    runner.subscribe(seen, since_seq=runner.opening_seq)
+    await run(runner, "hello")
+    await runner.aclose()
+    assert [r.event.type for r in seen.records][:3] == [
+        "memory.loaded",
+        "skills.loaded",
+        "turn.started",
+    ]
+
+
 def test_without_an_opening_there_is_no_opening_seq(tools: ToolRegistry) -> None:
     assert scripted(tools).opening_seq is None
 
@@ -530,3 +592,87 @@ def test_a_bus_from_outside_must_go_on_from_the_restored_seq(tools: ToolRegistry
     runner.subscribe(seen.append)
     bus.emit(TurnStarted(agent="1", turn=1, text="a subagent's"))
     assert [r.seq for r in seen] == [1]
+
+
+async def test_a_turn_for_a_skill_sends_it_and_records_what_was_typed(tmp_path: Path) -> None:
+    folder = tmp_path / "skills" / "release"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: release\ndescription: cut one\n---\n\nTag it.\n")
+    skills = SkillSet.load(skills_dir=tmp_path / "skills", workspace=tmp_path)
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
+    runner = scripted(tools, assistant("done"))
+    seen = Collect()
+    runner.subscribe(seen)
+    runner.start_turn(" v1.2 ", skill="release")
+    await runner.wait()
+    await runner.aclose()
+    (started,) = (r.event for r in seen.records if isinstance(r.event, TurnStarted))
+    assert (started.skill, started.typed) == ("release", "v1.2")
+    assert "Tag it." in started.text and started.text.endswith("v1.2")
+
+
+async def test_a_skill_the_session_lacks_starts_no_turn(tools: ToolRegistry) -> None:
+    runner = scripted(tools, assistant("done"))
+    with pytest.raises(SkillError):
+        runner.start_turn("", skill="release")
+    assert not runner.turn_running
+    runner.start_turn("hi")  # still turn 1: the refused one did not count
+    await runner.wait()
+    await runner.aclose()
+
+
+def _release_skills(tmp_path: Path) -> SkillSet:
+    folder = tmp_path / "skills" / "release"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: release\ndescription: cut one\n---\n\nTag it.\n")
+    return SkillSet.load(skills_dir=tmp_path / "skills", workspace=tmp_path)
+
+
+async def test_the_llm_is_sent_the_skill_and_the_typed_words(tmp_path: Path) -> None:
+    skills = _release_skills(tmp_path)
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
+    llm = ScriptedLLM([assistant("done")])
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM)
+    runner.start_turn(" v1.2 ", skill="release")
+    await runner.wait()
+    await runner.aclose()
+    (call,) = llm.calls
+    (first,) = call.messages
+    assert first.role == "user"
+    assert first.text.startswith('The user asked you to use the skill "release".')
+    assert "Tag it." in first.text
+    assert first.text.endswith("v1.2")
+    assert "/release" not in first.text and "$ARGUMENTS" not in first.text
+
+
+async def test_a_turn_without_the_skill_argument_sends_the_text_as_typed(tmp_path: Path) -> None:
+    skills = _release_skills(tmp_path)
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
+    llm = ScriptedLLM([assistant("done")])
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM)
+    runner.start_turn("/release v1.2")
+    await runner.wait()
+    await runner.aclose()
+    (first,) = llm.calls[0].messages
+    assert first.text == "/release v1.2"
+
+
+async def test_a_skill_the_model_loads_reaches_its_next_call(tmp_path: Path) -> None:
+    skills = _release_skills(tmp_path)
+    tools = ToolRegistry([*default_tools(), *skill_tools()], ToolContext(tmp_path, skills=skills))
+    llm = ScriptedLLM(
+        [
+            assistant(ToolUseBlock(id="t1", name="skill", input={"name": "release"})),
+            assistant("done"),
+        ]
+    )
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM + "\n\n" + skills.render())
+    runner.start_turn("cut a release")
+    await runner.wait()
+    await runner.aclose()
+    first, second = llm.calls
+    assert "- release (global): cut one" in first.system
+    assert "skill" in {spec.name for spec in first.tools}
+    (result,) = second.messages[-1].tool_results
+    assert result.tool_use_id == "t1" and not result.is_error
+    assert "Tag it." in result.content

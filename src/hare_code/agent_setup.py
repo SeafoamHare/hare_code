@@ -22,6 +22,7 @@ from hare_code.agent.memory import Memory
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, parse_rules
 from hare_code.agent.resume import Restored, root_subagents
+from hare_code.agent.skills import SkillSet
 from hare_code.agent.subagents.spawner import MAX_BACKGROUND, Spawner
 from hare_code.agent.tasks import TaskStore
 from hare_code.agent.tools import (
@@ -32,6 +33,7 @@ from hare_code.agent.tools import (
     bash_tools,
     default_tools,
     memory_tools,
+    skill_tools,
     task_tools,
     write_tools,
 )
@@ -181,8 +183,8 @@ def session_tools(
 ) -> tuple[Tool[Any], ...]:
     """The built-in tools, the task tools when the session has a task list, bash when it
     has a shell, write_file when it may write (its write mode is not off), the memory
-    tools when it has a memory directory, and agent and agent_result when it may start
-    subagents."""
+    tools when it has a memory directory, skill when it has a skill to load, and agent
+    and agent_result when it may start subagents."""
     tools = default_tools()
     if context.tasks is not None:
         tools += task_tools()
@@ -192,6 +194,8 @@ def session_tools(
         tools += write_tools()
     if context.memory is not None and context.memory.root is not None:
         tools += memory_tools()
+    if context.skills is not None and context.skills.listed:
+        tools += skill_tools()
     if subagents:
         tools += agent_tools()
     return tools
@@ -219,13 +223,12 @@ def tool_registry(
     """
     tools = session_tools(context, write=write, subagents=subagents)
     if subagents:
-        memory = context.memory
         spawner = Spawner(
             llm=llm,
             tools=tools,
             context=context,
             events=events,
-            system_tail=memory.render() if memory is not None else "",
+            system_tail=system_tail(context.memory, context.skills),
             compactor=lambda: compactor(config),
             max_background=MAX_BACKGROUND if background else 0,
             earlier=root_subagents(restored) if restored is not None else (),
@@ -234,16 +237,25 @@ def tool_registry(
     return ToolRegistry(tools, context)
 
 
+def system_tail(memory: Memory | None, skills: SkillSet | None) -> str:
+    """What follows the fixed parts of a system prompt: the instructions and memory index,
+    then the skills index; "" when there is none. A subagent's prompt ends with the same."""
+    texts = (memory.render() if memory is not None else "", skills.render() if skills else "")
+    return "\n\n".join(text for text in texts if text)
+
+
 def system_prompt(
     *,
     tasks: bool,
     bash: bool = False,
     write: bool = False,
     memory: Memory | None = None,
+    skills: SkillSet | None = None,
     subagents: bool = False,
 ) -> str:
     """The fixed parts for the tools the session has, then what `memory` adds
-    (docs/design/memory.md 4.2): the same for the whole session, so it caches well."""
+    (docs/design/memory.md 4.2) and the skills index (docs/design/skills.md 4): the same
+    for the whole session, so it caches well."""
     parts = [SYSTEM_PROMPT]
     if tasks:
         parts.append(TASKS_PROMPT)
@@ -255,8 +267,8 @@ def system_prompt(
         parts.append(MEMORY_PROMPT)
     if subagents:
         parts.append(AGENT_PROMPT)
-    if memory is not None and (text := memory.render()):
-        parts.append(text)
+    if tail := system_tail(memory, skills):
+        parts.append(tail)
     return "\n\n".join(parts)
 
 
@@ -274,6 +286,17 @@ def load_memory(
     return Memory.load(
         instructions=instructions, memory_dir=memory_dir, workspace=workspace, rules=rules
     )
+
+
+def load_skills(skills_dir: Path | None, workspace: Path, rules: Sequence[Rule]) -> SkillSet:
+    """The skills a session starts with: the user's (config.skills_dir; None: no skills at
+    all) and the workspace's .hare/skills (docs/design/skills.md 3). Read each time a
+    session starts or is resumed, so a resumed session gets them as they are now.
+
+    rules: the session's; a skill(name) deny rule leaves that skill out, and a read_file
+    deny rule keeps a project skill's SKILL.md out as it keeps any file out.
+    """
+    return SkillSet.load(skills_dir=skills_dir, workspace=workspace, rules=rules)
 
 
 def model_name(choice: LLMChoice, model: str | None, config: Config) -> str | None:

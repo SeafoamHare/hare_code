@@ -84,6 +84,7 @@ def start_agent(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]
                     "HARE_RULES": "",
                     "HARE_INSTRUCTIONS": "",
                     "HARE_MEMORY_DIR": "",
+                    "HARE_SKILLS_DIR": "",
                     "HARE_BASH": "off",
                     "HARE_WRITE": "off",
                     **(env or {}),
@@ -116,6 +117,7 @@ def hare_env(tmp_path: Path) -> dict[str, str]:
             "HARE_RULES": "",
             "HARE_INSTRUCTIONS": "",
             "HARE_MEMORY_DIR": "",
+            "HARE_SKILLS_DIR": "",
             "HARE_BASH": "off",
             "HARE_WRITE": "off",
         }

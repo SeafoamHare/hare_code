@@ -24,6 +24,8 @@ from hare_code.agent.events import (
     SessionResumed,
     SessionSettings,
     SessionStarted,
+    SkillsLoaded,
+    SkillSource,
     SubagentFinished,
     SubagentOutcome,
     SubagentStarted,
@@ -109,6 +111,28 @@ ONE_OF_EACH: list[AgentEvent] = [
                 sha256="5" * 64,
                 truncated=False,
                 error=None,
+            ),
+        )
+    ),
+    SkillsLoaded(
+        sources=(
+            SkillSource(
+                layer="project",
+                name="release",
+                path="/work/.hare/skills/release/SKILL.md",
+                status="listed",
+                size=140,
+                sha256="6" * 64,
+                error=None,
+            ),
+            SkillSource(
+                layer="global",
+                name="broken",
+                path="~/.hare/skills/broken/SKILL.md",
+                status="error",
+                size=9,
+                sha256="7" * 64,
+                error="description is missing",
             ),
         )
     ),

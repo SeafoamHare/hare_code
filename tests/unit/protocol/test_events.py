@@ -33,6 +33,8 @@ from hare_code.protocol.events import (
     SessionResumedEvent,
     SessionStartedEvent,
     SessionUpdatedEvent,
+    SkillFile,
+    SkillsLoadedEvent,
     StopReason,
     SubagentFinishedEvent,
     SubagentOutcome,
@@ -139,6 +141,28 @@ SESSION_EXAMPLES: list[Event] = [
         task_list=None,
         subagents=False,
     ),
+    SkillsLoadedEvent(
+        sources=(
+            SkillFile(
+                layer="project",
+                name="release",
+                path="/work/.hare/skills/release/SKILL.md",
+                status="listed",
+                size=140,
+                sha256="d" * 64,
+                error=None,
+            ),
+            SkillFile(
+                layer="global",
+                name="broken",
+                path="~/.hare/skills/broken/SKILL.md",
+                status="error",
+                size=9,
+                sha256=None,
+                error="description is missing",
+            ),
+        )
+    ),
     MemoryLoadedEvent(
         sources=(
             MemoryFile(
@@ -215,6 +239,7 @@ def test_event_types_match_the_agent_events() -> None:
         "session.started",
         "session.resumed",
         "memory.loaded",
+        "skills.loaded",
         "turn.started",
         "llm.requested",
         "llm.replied",

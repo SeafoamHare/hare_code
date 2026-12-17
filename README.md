@@ -13,6 +13,7 @@ AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新�
 哪些呼叫一律拒絕、哪些不問就放行，可以寫在自己的規則檔裡（`~/.hare/rules.toml`），見[設計](docs/design/tool-policy.md)。
 每個 session 開始時，模型會讀你和專案寫的指示（`~/.hare/HARE.md`、workspace 的 `HARE.md`），
 也有自己的記憶：用 `memory_read`、`memory_write` 記下下次還用得到的事，每次寫入都要你核准，見[設計](docs/design/memory.md)。
+「怎麼做某類工作」可以寫成 skill（`~/.hare/skills/<名稱>/SKILL.md`）：模型只先看到一行說明，用到才載入本文；你也可以用 `/名稱` 指定，見[設計](docs/design/skills.md)。
 對話聊久了、快超過模型一次讀得進的量時，先清掉舊的工具結果，還不夠就把較早的對話換成摘要；
 記錄檔仍然一字不少，見[設計](docs/design/compaction.md)。
 模型也可以把一塊工作交給子 agent（planner、executor、reviewer）：子 agent 只拿到模型寫給它的說明，
@@ -137,6 +138,23 @@ memory: ~/.hare/HARE.md, HARE.md, project/MEMORY.md
 寫之前先給你看 diff。專案的筆記只有這個專案的 session 看得到；全域的（`global/`）每個專案都看得到，所以每次都要你核准。
 指示和記憶只是說明，不會讓任何工具呼叫被放行。設定與規則見 [RUNBOOK](docs/RUNBOOK.md#指示檔)。
 
+### Skills
+
+某類工作的做法寫成一個 `SKILL.md`，放在 `~/.hare/skills/<名稱>/`（自己的）或 workspace 的 `.hare/skills/<名稱>/`（專案的，可以 commit）：
+
+```markdown
+---
+name: release-notes
+description: 使用者要寫 release notes 時用：從 git log 整理、分類、檢查清單
+---
+
+1. `git log --oneline <上一個 tag>..HEAD` 看有哪些改動。
+```
+
+session 開始時只有那一行說明進 system prompt，所以 skill 再多也不佔多少 context；模型覺得符合就呼叫 `skill` 讀本文，
+你也可以打 `/release-notes v1.2` 直接指定。Skill 只是說明，不會讓任何工具呼叫被放行。
+不想用就設 `HARE_SKILLS_DIR=`（空字串）。格式與限制見 [RUNBOOK](docs/RUNBOOK.md#skills)。
+
 ### 子 agent
 
 模型可以把一塊工作交給子 agent：planner 讀程式碼、寫出計畫；executor 照計畫改檔、跑指令；reviewer 檢查改動。
@@ -214,6 +232,7 @@ src/hare_code/
     transport.py  預設位址
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
     memory.py     session 開始時讀的指示檔和記憶索引
+    skills.py     session 開始時找到的 skill：索引放進 system prompt，本文按需讀
     tasks/        任務清單：模型、依賴規則、一個任務一個 JSON 檔的 TaskStore
   core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
@@ -244,4 +263,5 @@ scripts/
 - [記憶的分層](docs/design/memory.md)：global、project、session 三層；人寫的指示和模型寫的記憶
 - [對話紀錄的壓縮](docs/design/compaction.md)：context 快滿時清掉舊的工具結果、摘要較早的對話，以及手動的 `/compact`
 - [Subagents](docs/design/subagents.md)（實作中）：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
+- [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

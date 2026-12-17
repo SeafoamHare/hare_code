@@ -29,11 +29,13 @@ from hare_code.agent_setup import (
     compactor,
     load_memory,
     load_rules,
+    load_skills,
     make_llm,
     policy,
     resumed_settings,
     session_tools,
     system_prompt,
+    system_tail,
     task_store,
     tool_registry,
 )
@@ -138,6 +140,122 @@ def test_memory_tools_and_their_prompt_only_with_a_memory_directory(tmp_path: Pa
         "list_dir",
     ]
     assert MEMORY_PROMPT not in system_prompt(tasks=False, memory=without)
+
+
+def add_skill(directory: Path, name: str, description: str = "use it for x") -> None:
+    path = directory / name / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"---\nname: {name}\ndescription: {description}\n---\n\nDo it.\n")
+
+
+def test_load_skills_reads_the_users_and_the_workspaces(tmp_path: Path) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report")
+    workspace = tmp_path / "work"
+    add_skill(workspace / ".hare" / "skills", "release")
+    skills = load_skills(mine, workspace, DEFAULT_RULES)
+    assert [(f.layer, f.name) for f in skills.listed] == [
+        ("global", "pdf-report"),
+        ("project", "release"),
+    ]
+
+
+def test_no_skills_dir_means_no_skills_at_all(tmp_path: Path) -> None:
+    add_skill(tmp_path / ".hare" / "skills", "release")
+    assert load_skills(None, tmp_path, DEFAULT_RULES).found == ()
+
+
+def test_load_skills_goes_by_the_rules(tmp_path: Path) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "db-migration")
+    rules = (*DEFAULT_RULES, Rule("deny", "skill", "db-migration"))
+    assert load_skills(mine, tmp_path, rules).render() == ""
+
+
+def test_the_skill_tool_and_the_index_only_with_a_skill_to_load(tmp_path: Path) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report")
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    skills = load_skills(mine, workspace, DEFAULT_RULES)
+    with_skills = session_tools(ToolContext(workspace, skills=skills))
+    assert [t.name for t in with_skills] == ["read_file", "list_dir", "skill"]
+    assert system_prompt(tasks=False, skills=skills) == f"{SYSTEM_PROMPT}\n\n{skills.render()}"
+    assert "- pdf-report (global): use it for x" in skills.render()
+
+    nothing = load_skills(mine, workspace / "elsewhere", DEFAULT_RULES)
+    assert nothing.listed  # the user's own skills are everywhere
+    empty = load_skills(tmp_path / "none", workspace, DEFAULT_RULES)
+    assert [t.name for t in session_tools(ToolContext(workspace, skills=empty))] == [
+        "read_file",
+        "list_dir",
+    ]
+    assert system_prompt(tasks=False, skills=empty) == SYSTEM_PROMPT
+    assert system_prompt(tasks=False, skills=None) == SYSTEM_PROMPT
+
+
+def test_skills_come_after_memory_and_before_subagents_and_the_tools_last(tmp_path: Path) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report")
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    (workspace / "HARE.md").write_text("use uv\n")
+    memory = load_memory(None, None, workspace, DEFAULT_RULES)
+    skills = load_skills(mine, workspace, DEFAULT_RULES)
+    prompt = system_prompt(tasks=False, memory=memory, skills=skills, subagents=True)
+    assert prompt == f"{SYSTEM_PROMPT}\n\n{AGENT_PROMPT}\n\n{memory.render()}\n\n{skills.render()}"
+    tools = session_tools(ToolContext(workspace, memory=memory, skills=skills), subagents=True)
+    assert [t.name for t in tools] == ["read_file", "list_dir", "skill", "agent", "agent_result"]
+
+
+def test_the_tail_is_what_memory_and_skills_add(tmp_path: Path) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report")
+    (tmp_path / "HARE.md").write_text("use uv\n")
+    memory = load_memory(None, None, tmp_path, DEFAULT_RULES)
+    skills = load_skills(mine, tmp_path, DEFAULT_RULES)
+    assert system_tail(memory, skills) == f"{memory.render()}\n\n{skills.render()}"
+    assert system_tail(memory, None) == memory.render()
+    assert system_tail(None, skills) == skills.render()
+    assert system_tail(None, None) == ""
+
+
+async def test_a_subagent_ends_with_the_same_skills_index_and_may_load_one(
+    tmp_path: Path,
+) -> None:
+    mine = tmp_path / "skills"
+    add_skill(mine, "pdf-report")
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    skills = load_skills(mine, workspace, DEFAULT_RULES)
+    events = RecordingSink()
+    llm = ScriptedLLM([assistant("the plan")])
+    registry = tool_registry(
+        Config(context_tokens=0),
+        ToolContext(workspace, skills=skills),
+        llm=llm,
+        events=events,
+        subagents=True,
+    )
+    spawner = registry.context.subagents
+    assert spawner is not None
+    assert await spawner.run("planner", "p", "Plan it") == "the plan"
+    assert llm.calls[0].system.endswith(skills.render())
+    [started] = [e for e in events.events if isinstance(e, SubagentStarted)]
+    assert started.tools == ("read_file", "list_dir", "skill")
+
+
+async def test_a_subagent_has_no_skill_tool_when_its_parent_has_none(tmp_path: Path) -> None:
+    llm = ScriptedLLM([assistant("the plan")])
+    events = RecordingSink()
+    registry = tool_registry(
+        Config(context_tokens=0), ToolContext(tmp_path), llm=llm, events=events, subagents=True
+    )
+    spawner = registry.context.subagents
+    assert spawner is not None
+    await spawner.run("planner", "p", "Plan it")
+    [started] = [e for e in events.events if isinstance(e, SubagentStarted)]
+    assert "skill" not in started.tools
 
 
 def test_write_file_only_when_writing_is_on(tmp_path: Path) -> None:

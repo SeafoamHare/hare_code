@@ -90,3 +90,8 @@ def test_system_prompt_puts_the_parts_in_order() -> None:
 def test_system_prompt_leaves_out_an_empty_tail() -> None:
     role = ROLES["planner"]
     assert system_prompt(role) == f"{SUBAGENT_PROMPT}\n\n{role.system}"
+
+
+@pytest.mark.parametrize("role", ROLES.values(), ids=lambda role: role.name)
+def test_every_role_may_load_a_skill(role: Role) -> None:
+    assert "skill" in role.allowed_tools

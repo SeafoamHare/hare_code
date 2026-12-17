@@ -135,7 +135,10 @@ class RpcClient:
             )
         request_id = next(self._ids)
         request = JsonRpcRequest(
-            jsonrpc="2.0", id=request_id, method=method, params=params.model_dump(mode="json")
+            jsonrpc="2.0",
+            id=request_id,
+            method=method,
+            params=params.model_dump(mode="json", exclude_unset=True),
         )
         line = request.model_dump_json().encode() + b"\n"
         if len(line) > MAX_LINE_BYTES:

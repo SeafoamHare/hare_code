@@ -127,6 +127,33 @@ class MemoryLoadedEvent(_Model):
     sources: tuple[MemoryFile, ...] = Field(min_length=1)
 
 
+class SkillFile(_Model):
+    """A skill a session found as it started: a folder with a SKILL.md."""
+
+    layer: Literal["global", "project"] = Field(
+        description="global: the user's own, for every project; project: this workspace's"
+    )
+    name: str = Field(min_length=1, description="The skill's name, which is its folder's")
+    path: str = Field(min_length=1, description="Its SKILL.md; the home directory as ~")
+    status: Literal["listed", "overridden", "denied", "error"] = Field(
+        description="listed: the model and the user can use it; overridden: a project skill "
+        "of the same name is used instead; denied: a rule refuses it; error: it is not "
+        "well formed or cannot be read"
+    )
+    size: NonNegativeInt = Field(description="Bytes in the whole file; 0 when not read")
+    sha256: str | None = Field(description="Of the whole file; null when not read")
+    error: str | None = Field(description="Why it cannot be used; null unless status is error")
+
+
+class SkillsLoadedEvent(_Model):
+    """After memory.loaded, when the session found any skill: which, and whether each can
+    be used. What they say is not sent. The skills with status listed are the names a
+    user may ask for with turn.start's `skill`."""
+
+    type: Literal["skills.loaded"] = "skills.loaded"
+    sources: tuple[SkillFile, ...] = Field(min_length=1)
+
+
 class _TurnEvent(_Model):
     turn: PositiveInt = Field(description="1 for the first turn of a session, or of a subagent")
     agent: str | None = Field(
@@ -152,7 +179,14 @@ class TurnStartedEvent(_CuttableEvent):
     """The user's text is in the history."""
 
     type: Literal["turn.started"] = "turn.started"
-    text: str
+    text: str = Field(
+        description="What the user typed. For a turn that asked for a skill: the words after "
+        "the skill's name, not the skill's instructions, which the model was sent as well"
+    )
+    skill: str | None = Field(
+        default=None,
+        description="The skill the user asked for with turn.start's `skill`; null: none",
+    )
 
 
 class LLMRequestedEvent(_TurnEvent):
@@ -363,6 +397,7 @@ type Event = Annotated[
     SessionStartedEvent
     | SessionResumedEvent
     | MemoryLoadedEvent
+    | SkillsLoadedEvent
     | TurnStartedEvent
     | LLMRequestedEvent
     | LLMRepliedEvent

@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 type Kind = Literal["allow", "deny"]
 type Verdict = Literal["allow", "deny", "ask"]
-type SubjectKind = Literal["path", "command", "memory", "role"]
+type SubjectKind = Literal["path", "command", "memory", "role", "skill"]
 
 # The tool-name rule of the Anthropic API, as Tool checks it.
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -97,7 +97,7 @@ class Rule:
             return False
         if subject.kind in ("path", "memory"):  # memory paths match as file paths do
             return _path_glob(self.pattern).fullmatch(subject.text) is not None
-        if subject.kind == "role":
+        if subject.kind in ("role", "skill"):  # a name, matched as it is
             return self.pattern.strip() == subject.text
         if self.kind == "allow":
             return _simple(subject.text) and _matches_command(self.pattern, subject.text)

@@ -26,6 +26,8 @@ from hare_code.agent.events import (
     Record,
     SessionResumed,
     SessionStarted,
+    SkillsLoaded,
+    SkillSource,
     SubagentFinished,
     SubagentStarted,
     ToolFinished,
@@ -141,6 +143,51 @@ def test_memory_loaded_names_the_files_in_one_line() -> None:
     assert render(event) == "memory: ~/.hare/HARE.md, HARE.md (cut), project/MEMORY.md\n"
 
 
+def _skill(layer: str, name: str, status: str = "listed", **fields: object) -> SkillSource:
+    values: dict[str, object] = dict(
+        size=10, sha256="0" * 64, error=None, path=f"/skills/{name}/SKILL.md"
+    )
+    values.update(fields)
+    return SkillSource(layer=layer, name=name, status=status, **values)  # type: ignore[arg-type]
+
+
+def test_skills_loaded_names_the_usable_skills_in_one_line() -> None:
+    event = SkillsLoaded(
+        sources=(
+            _skill("global", "pdf-report"),
+            _skill("project", "release"),
+            _skill("global", "deploy", "overridden"),
+            _skill("global", "db-migration", "denied"),
+        )
+    )
+    assert render(event) == "skills: pdf-report, release (project)\n"
+
+
+def test_a_skill_that_could_not_be_loaded_is_flagged() -> None:
+    event = SkillsLoaded(
+        sources=(
+            _skill("global", "pdf-report"),
+            _skill(
+                "project",
+                "broken",
+                "error",
+                size=0,
+                sha256=None,
+                error="description is missing",
+            ),
+        )
+    )
+    assert render(event) == (
+        "skills: pdf-report\n! skills: broken not loaded: description is missing\n"
+    )
+
+
+def test_skills_that_are_all_unusable_print_only_what_is_wrong() -> None:
+    event = SkillsLoaded(sources=(_skill("global", "broken", "error", error="not UTF-8 text"),))
+    assert render(event) == "! skills: broken not loaded: not UTF-8 text\n"
+    assert render(SkillsLoaded(sources=(_skill("global", "x", "denied"),))) == ""
+
+
 def test_a_file_that_could_not_be_read_is_flagged() -> None:
     event = MemoryLoaded(
         sources=(
@@ -247,6 +294,12 @@ def test_failed_and_cancelled_turns() -> None:
         "! turn failed: ScriptExhaustedError: out\n\n"
     )
     assert render(TurnCancelled(turn=1)) == "! cancelled\n\n"
+
+
+def test_a_turn_that_asked_for_a_skill_shows_what_the_user_typed() -> None:
+    both = TurnStarted(turn=1, text="(the skill, then words)", skill="release", typed="v1.2")
+    alone = TurnStarted(turn=2, text="(the skill)", skill="release", typed=None)
+    assert render(both, alone) == "> /release v1.2\n> /release\n"
 
 
 def test_an_event_cut_to_fit_a_line_says_so() -> None:

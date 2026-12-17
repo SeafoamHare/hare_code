@@ -20,6 +20,7 @@
 | `HARE_RULES` | `~/.hare/rules.toml` | 你自己的工具呼叫規則：哪些一律拒絕、哪些不問就放行。設成空字串就只用內建的規則；檔案不存在也一樣。`hare-core` 啟動時、`hare chat --local` 開始時讀一次。見下面的 [規則檔](#規則檔) |
 | `HARE_INSTRUCTIONS` | `~/.hare/HARE.md` | 你自己寫給模型的指示，每個 session 都看得到。設成空字串就不讀；檔案不存在也一樣。每個 session 開始或恢復時讀一次，所以改了不用重啟 `hare-core`。透過 `hare-core` 時讀的是 `hare-core` 那邊的檔案。見下面的 [指示檔](#指示檔) |
 | `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
+| `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
@@ -603,6 +604,46 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
 - 記憶和指示檔一樣只是內容，不是權限，也會隨每個 session 送給 LLM 供應商：不要讓它記任何秘密。
 - 專案搬到別的路徑，目錄名的 hash 會變，記憶就找不到了；要沿用，把舊目錄改名成新的。
 
+### Skills
+
+Skill 是一個資料夾裡的 `SKILL.md`：寫著某類工作該怎麼做（用什麼指令、檢查清單、要注意的事）。
+session 開始時，模型只看到每個 skill 的一行說明；覺得用得上，才呼叫 `skill` 工具讀本文。你也可以自己指定（[設計](design/skills.md)）。
+
+```text
+~/.hare/skills/                  你自己的，每個專案都能用
+└── pdf-report/
+    └── SKILL.md
+<workspace>/.hare/skills/        這個專案的，可以 commit，團隊共用
+└── release-notes/
+    └── SKILL.md
+```
+
+```markdown
+---
+name: release-notes
+description: 使用者要寫 release notes 時用：從 git log 整理、分類、檢查清單
+---
+
+# 寫 release notes
+
+1. `git log --oneline <上一個 tag>..HEAD` 看有哪些改動。
+2. ...
+```
+
+- **名稱**：小寫字母、數字和 `-`，最長 64 字，而且要和資料夾名稱一樣。**說明**：一行，1 到 200 字，寫成「什麼時候用」，模型就靠這一行決定要不要用。
+  `>`、`|` 這種多行寫法和過長的說明都算錯誤，不會被截斷。其他欄位（例如 `allowed-tools`）一律忽略：skill 只是說明，不會讓任何工具呼叫被放行。
+- **兩個地方都有同名的 skill 時**，workspace 的優先，global 的不放進索引。
+- **誰來觸發**：模型依說明自己呼叫 `skill`；你在 `hare chat` 或 `hare tui` 打 `/名稱 後面的話` 也行，例如 `/release-notes v1.2`。
+  只有這個 session 列出的 skill 名稱才算，其他以 `/` 開頭的字（`/tmp/x 是什麼`）照打送給模型；`hare tui` 的內建指令（`/new`、`/quit` 等）優先於同名的 skill。
+  畫面上顯示成 `> /release-notes v1.2`，不會把整份本文印出來。
+- **session 開始時會顯示讀到哪些**：`skills: pdf-report, release-notes (project)`；讀不了的另外標出，例如
+  `! skills: broken not loaded: description is missing`。同名被蓋過的、被規則擋掉的不顯示。
+- **只在 session 開始時讀**：session 中新增或改的 skill 要下一個 session 才生效；恢復的 session 讀的是當下的檔案，不是上次的。
+- **想擋掉某個 skill**：用[規則檔](#規則檔)，`deny = ["skill(db-migration)"]`；名稱要完全一樣，不支援萬用字元。被擋的 skill 不在索引裡，也不能指定。
+- 本文最多 32 KiB（超過的部分在整行處截掉），索引最多 8 KiB；每個 `SKILL.md` 開頭的 `---` 區塊要在 4 KiB 內結束。
+  workspace 的 skill 必須真的在 workspace 裡（連到外面的不讀），global 的資料夾可以是連結。
+- skill 的內容會隨 session 送給 LLM 供應商：不要在裡面放秘密。子 agent 也看得到同一份索引、也能呼叫 `skill`。
+
 ### 子 agent
 
 模型可以用 `agent` 工具把一塊工作交給一個新的 agent，像呼叫函式一樣：它寫的 prompt 是參數，子 agent 最後一段話是回傳值
@@ -892,6 +933,11 @@ agent 沒有回應就斷線了。
 ### 模型收到 `the arguments of X are not a JSON object (cut off?)`
 
 模型給的工具參數不是合法的 JSON。通常也是被截斷，只是 API 沒有說；處理方式同上。
+
+### 啟動時印 `! skills: X not loaded: ...`
+
+那個 skill 沒讀進來，其他 skill 不受影響，session 照常開始。`:` 後面說了原因，常見的是 `description is missing`、名稱和資料夾名稱不一樣、
+說明超過 200 字或寫成多行、`---` 區塊沒有在 4 KiB 內結束。改好檔案，下一個 session 就會讀到。
 
 ### `bash was not run: no one approved it within 10m`
 

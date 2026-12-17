@@ -187,6 +187,20 @@ def test_memory_paths_match_as_paths_do(pattern: str, subject: str, matches: boo
     assert rule.matches("memory_write", Subject(subject, "memory")) is matches
 
 
+@pytest.mark.parametrize(
+    ("pattern", "subject", "matches"),
+    [
+        ("db-migration", "db-migration", True),
+        (" db-migration ", "db-migration", True),
+        ("db-migration", "db-migrations", False),
+        ("db-*", "db-migration", False),  # a name, not a glob (skills.md 7)
+    ],
+)
+def test_skill_names_match_as_they_are(pattern: str, subject: str, matches: bool) -> None:
+    rule = Rule("deny", "skill", pattern)
+    assert rule.matches("skill", Subject(subject, "skill")) is matches
+
+
 # ---- bash (3.3)
 
 

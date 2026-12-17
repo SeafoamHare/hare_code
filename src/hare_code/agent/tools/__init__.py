@@ -12,7 +12,8 @@ The task tools (tasks.py) are kept apart: a session offers them only when it has
 list, that is when its ToolContext has `tasks`. bash (bash.py) likewise needs `shell`, and
 write_file (write_file.py) a session whose --write is not off. Both ask for approval. The
 memory tools (memory.py) need a memory directory; memory_write asks too. agent and
-agent_result (agent.py) need a Spawner, the context's `subagents`.
+agent_result (agent.py) need a Spawner, the context's `subagents`. skill (skills.py) needs
+at least one skill in the context's `skills`; it only reads.
 """
 
 from typing import Any
@@ -24,6 +25,7 @@ from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.memory import MEMORY_READ, MEMORY_WRITE
 from hare_code.agent.tools.read_file import READ_FILE
 from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry, rerun_note
+from hare_code.agent.tools.skills import SKILL
 from hare_code.agent.tools.tasks import TASK_CREATE, TASK_GET, TASK_LIST, TASK_UPDATE
 from hare_code.agent.tools.write_file import WRITE_FILE
 
@@ -60,6 +62,11 @@ def agent_tools() -> tuple[Tool[Any], ...]:
     return (AGENT, AGENT_RESULT)
 
 
+def skill_tools() -> tuple[Tool[Any], ...]:
+    """skill, for a session whose ToolContext has skills to load (docs/design/skills.md 5)."""
+    return (SKILL,)
+
+
 def built_in_tools() -> tuple[Tool[Any], ...]:
     """Every tool a session can be given: all a session file can hold calls to."""
     return (
@@ -69,6 +76,7 @@ def built_in_tools() -> tuple[Tool[Any], ...]:
         *bash_tools(),
         *memory_tools(),
         *agent_tools(),
+        *skill_tools(),
     )
 
 
@@ -91,6 +99,7 @@ __all__ = [
     "MEMORY_READ",
     "MEMORY_WRITE",
     "READ_FILE",
+    "SKILL",
     "WRITE_FILE",
     "Effect",
     "Tool",
@@ -105,6 +114,7 @@ __all__ = [
     "is_idempotent",
     "memory_tools",
     "rerun_note",
+    "skill_tools",
     "task_tools",
     "write_tools",
 ]
