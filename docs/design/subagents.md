@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 7 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
+狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 8 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -395,11 +395,21 @@ class SubagentFinished(_Event):
 - `cli/render.py`：子 agent 的 `tool.started`、`tool.finished` 和核准依深度縮排，前面標上 `[1 reviewer]`；子 agent 的 `llm.replied` 文字不顯示，那是它工作過程中的話，最後的結果由 `subagent.finished` 顯示一次。
 
 ```text
-⏺ agent reviewer: Review the diff
-  [1 reviewer] read_file src/hare_code/agent/loop.py
-  [1 reviewer] bash uv run pytest tests/unit/agent   ← 需要核准，和平常一樣問
-  [1 reviewer] done in 6 steps
+  -> agent reviewer: Review the diff
+    [1 reviewer] -> read_file path=src/hare_code/agent/loop.py
+    [1 reviewer] ok read_file  2ms
+    [1 reviewer] -> bash command=uv run pytest tests/unit/agent description=Run the tests
+    [1 reviewer] ? bash wants to: Run the tests      ← 需要核准，和平常一樣問
+    [1 reviewer]   $ uv run pytest tests/unit/agent
+    [1 reviewer] approved (terminal)
+    [1 reviewer] ok bash  840ms  exit code 0
+    [1 reviewer] done in 6 steps
+    [1 reviewer]   No findings.
+    [1 reviewer]   subagent total  in 9000  out 400  cache read 0  cache write n/a
+  ok agent  15210ms
 ```
+
+實際的格式見 14.10。
 
 ## 8. 核准
 
@@ -417,7 +427,7 @@ class SubagentFinished(_Event):
 
 ### 8.2 `hare chat --local`
 
-終端機的核准提示（`cli/approval_prompt.py`）在第一行標出是哪個 agent：`[1 reviewer] bash wants to run: …`。
+終端機的核准提示（`cli/approval_prompt.py`）標出是哪個 agent，用和它的輸出一樣的標籤：`[1 reviewer] allow? [y] once …`。
 同一時間只有一個提示：背景子 agent 和根 agent 同時要核准時，第二個排隊等第一個答完。
 
 ## 9. 組裝
@@ -507,7 +517,7 @@ def spawner(
 5. ✅ `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。見 14.7。
 6. ✅ 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。見 14.8。
 7. ✅ `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。見 14.9。
-8. `cli/render.py`、`cli/approval_prompt.py`：子 agent 的顯示（連線格式已在步驟 2 完成，本機提示的 `[agent 1.2]` 已在步驟 4 完成）。
+8. ✅ `cli/render.py`、`cli/approval_prompt.py`、TUI：子 agent 的顯示（連線格式已在步驟 2 完成，本機提示的標籤已在步驟 4 完成）。見 14.10。
 9. tool-safety.md 補「委派」一節；README 和 RUNBOOK 補用法。
 
 ## 14. 實作時的決定
@@ -624,7 +634,7 @@ def spawner(
 - **步驟 7 要處理 `hare chat --local`**：它每個 turn 各跑一次 `asyncio.run`（`AgentRunner.wait` 的註解），`asyncio.run` 結束時會取消剩下的 task，
   背景子 agent 會在派出它的 turn 一結束就被取消。要嘛整個 chat 用同一個 event loop，要嘛 `--local` 不給背景模式。
 - **背景子 agent 在 turn 之間發出的事件**：session 摘要的 `running` 只看根的 turn（14.6），所以背景子 agent 在跑時 overview 顯示 `idle`；
-  trace 裡它的 LLM 呼叫算在根當時的 step（14.4）。顯示上怎麼標出「還有背景子 agent 在跑」，留給步驟 8。
+  trace 裡它的 LLM 呼叫算在根當時的 step（14.4）。顯示上怎麼標出「還有背景子 agent 在跑」，留給步驟 8（14.10）。
 
 ### 14.9 組裝（步驟 7）
 
@@ -648,3 +658,20 @@ def spawner(
 - **子 agent 的 system prompt 結尾是 `memory.render()`**：使用者和專案的 HARE.md、記憶索引。工具的說明（`BASH_PROMPT` 等）不給子 agent，
   角色的 prompt 已經說了該怎麼用它的工具。
 - **`Spawner.start` 先取得 event loop，才發出 `subagent.started`**：沒有 loop 時直接失敗，不會留下一個沒有結尾的 `subagent.started`。
+
+### 14.10 顯示（步驟 8）
+
+- **標籤是 `[路徑 角色]`**，例如 `[1.2 reviewer]`，縮排兩格乘上深度加一，所以子 agent 的行在派它的 `-> agent` 那行下面，孫 agent 再往右兩格。
+  背景子 agent 的行會夾在別的 agent 的行之間，所以每一行都標，不只第一行。
+- **子 agent 的 `turn.started`、`llm.replied`、`turn.finished/failed/cancelled` 不顯示**：它說的話和它每一步的 token 是它自己的事（7.4）。
+  `subagent.finished` 顯示一次怎麼結束：`done in 3 steps` 加上它的答案（最多 `MAX_OUTPUT_LINES` 行），或 `failed after …`、`cancelled after …`、`lost: …`，
+  再加一行 `subagent total`。失敗的原因只出現在這裡，不重複 `turn failed`。
+- **`agent` 呼叫那一行寫角色和用途**：`-> agent reviewer: Review the diff`，背景的是 `-> agent reviewer (in the background): …`，不列出整段 prompt。
+- **`TerminalRenderer.label(path)` 是標籤的唯一來源**：它從 `subagent.started` 記下角色（重播時 `remember` 也記）。
+  `hare chat`（兩種模式）的核准提示和 TUI 都用它，所以提示上的標籤和輸出的一樣。還沒看過 `subagent.started` 時（例如那段事件已經離開 hare-core 的緩衝），標籤是 `[1.2]`。
+  `TerminalApprover` 改成收 `label` 函式，`prompt_for` 收標籤而不是路徑；步驟 4 的 `[agent 1.2]` 不再用。
+- **還有背景子 agent 在跑時，根的 turn 結束前多一行** `... still running in the background: [1 reviewer]`，只列根自己的子 agent。
+  它們之後的行照樣出現，可能在下一個 turn 之前或之中。session 摘要的狀態不變（14.8 的 `idle`）：要在 overview 顯示，得改連線格式，現在不做。
+- **TUI**：提示和狀態列說是誰要核准（`A tool call of [1 reviewer] waits for approval`）。
+  順便修好一個步驟 4 留下的問題：以前只在「有沒有呼叫在等」改變時才更新提示，兩個呼叫在等、答完第一個時，提示還是第一個的工具。
+  現在看最舊的那個呼叫有沒有換。

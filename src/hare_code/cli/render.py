@@ -55,6 +55,28 @@ Only what tool.finished carries can be shown: its preview, the first PREVIEW_MAX
 characters. The rest is in the history the model reads and the session file. Other tools'
 results (a whole file for read_file) stay hidden; an error shows its first line.
 
+A subagent's work shows under the agent call that started it, every line labelled with
+its path and role and indented by its depth, since a background subagent's lines come
+between its parent's (docs/design/subagents.md 7.4). Its own replies, tokens and turn
+are not shown: what it says on the way is its own. How it ended shows once, with its
+answer, from subagent.finished:
+
+      -> agent reviewer: Review the change to loop.py
+        [1 reviewer] -> read_file path=src/loop.py
+        [1 reviewer] ok read_file  2ms
+        [1 reviewer] done in 2 steps
+        [1 reviewer]   No findings.
+        [1 reviewer]   subagent total  in 900  out 90  cache read 0  cache write n/a
+      ok agent  4210ms
+
+A turn that ends with subagents still at work in the background says so, before its
+total; their lines come later, between other turns' or after them:
+
+      -> agent reviewer (in the background): Review the change to loop.py
+      ok agent  3ms
+    Started the review.
+      ... still running in the background: [1 reviewer]
+
 llm.requested prints nothing: a line per step would bury the answer. A TUI that can redraw
 uses it for a "thinking" indicator instead.
 
@@ -64,6 +86,8 @@ terminal. Otherwise `\\x1b[2K\\x1b[1G` in a command would erase what came before
 line, and the person would approve a command they did not see whole.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TextIO
 
 from hare_code.protocol.common import Decision
@@ -78,6 +102,8 @@ from hare_code.protocol.events import (
     MemoryFile,
     MemoryLoadedEvent,
     SessionResumedEvent,
+    SubagentFinishedEvent,
+    SubagentStartedEvent,
     TokenUsage,
     ToolCall,
     ToolFinishedEvent,
@@ -93,6 +119,16 @@ MAX_SUMMARY_CHARS = 100
 MAX_OUTPUT_LINES = 20
 MAX_OUTPUT_LINE_CHARS = 200
 OUTPUT_SHOWN = frozenset({"bash"})  # tools whose result is shown, not only summed up
+
+# A subagent's events that are not shown: its replies are its own, and how its turn ended
+# shows once, from its subagent.finished.
+_SUBAGENT_CHATTER = (
+    TurnStartedEvent,
+    LLMRepliedEvent,
+    TurnFinishedEvent,
+    TurnFailedEvent,
+    TurnCancelledEvent,
+)
 
 # Every C0 control character but newline and tab, DEL, and the C1 controls (\x9b is CSI
 # on some terminals), as \x1b and the like.
@@ -118,8 +154,30 @@ class TerminalRenderer:
         self._out = out
         self._show_user_text = show_user_text
         self._asking: dict[CallKey, str] = {}  # (agent, call_id) -> tool, from approval.requested
+        self._roles: dict[str, str] = {}  # subagent path -> role, from subagent.started
+        self._running: list[str] = []  # the session's own subagents not finished yet
+        self._prefix = ""  # while a subagent's lines are printed: its indent and label
 
     def __call__(self, event: Event) -> None:
+        match event:
+            case SubagentStartedEvent():
+                self.remember(event)  # its parent's agent call is on screen already
+                return
+            case SubagentFinishedEvent(id=path):
+                self.remember(event)
+                with self._as(path):
+                    self._finished(event)
+                return
+            case _:
+                pass
+        agent: str | None = getattr(event, "agent", None)  # turn events have one
+        if agent is None:
+            self._show(event)
+        elif not isinstance(event, _SUBAGENT_CHATTER):
+            with self._as(agent):
+                self._show(event)
+
+    def _show(self, event: Event) -> None:
         match event:
             case TurnStartedEvent(text=text):
                 if self._show_user_text:
@@ -213,8 +271,52 @@ class TerminalRenderer:
                 self._asking[call_key(event)] = tool
             case ApprovalResolvedEvent():
                 self._asking.pop(call_key(event), None)
+            case SubagentStartedEvent(id=path, role=role, agent=None):
+                self._roles[path] = role
+                self._running.append(path)
+            case SubagentStartedEvent(id=path, role=role):
+                self._roles[path] = role
+            case SubagentFinishedEvent(id=path) if path in self._running:
+                self._running.remove(path)
             case _:
                 pass
+
+    def label(self, path: str) -> str:
+        """`[1.2 reviewer]`: how subagent `path`'s lines are marked; `[1.2]` before its
+        subagent.started was seen."""
+        role = self._roles.get(path)
+        return f"[{path} {role}]" if role is not None else f"[{path}]"
+
+    @contextmanager
+    def _as(self, path: str) -> Iterator[None]:
+        """Print the lines inside as subagent `path`'s: indented by its depth, labelled."""
+        depth = path.count(".") + 1
+        self._prefix = "  " * (depth + 1) + self.label(path) + " "
+        try:
+            yield
+        finally:
+            self._prefix = ""
+
+    def _finished(self, event: SubagentFinishedEvent) -> None:
+        """How a subagent ended, with its answer, and what it cost."""
+        steps = f"{event.steps} step" + ("" if event.steps == 1 else "s")
+        match event.outcome:
+            case "finished":
+                self._line(f"  done in {steps}")
+                result = (event.result or "").splitlines()
+                for line in result[:MAX_OUTPUT_LINES]:
+                    self._line(f"    {_cut(line, MAX_OUTPUT_LINE_CHARS)}")
+                if len(result) > MAX_OUTPUT_LINES:
+                    self._line(f"    ... first {MAX_OUTPUT_LINES} lines shown")
+            case "failed":
+                self._line(f"  failed after {steps}: {event.error}")
+            case "cancelled":
+                self._line(f"  cancelled after {steps}")
+            case "lost":
+                self._line(f"  lost: {event.error}")
+        self._note_if_cut(event)
+        if event.usage is not None:
+            self._line(f"    {describe_usage(event.usage, label='subagent total')}")
 
     def _output(self, event: ToolFinishedEvent) -> None:
         """The status line (bash's first line), then the output under it."""
@@ -231,6 +333,9 @@ class TerminalRenderer:
             )
 
     def _end_turn(self, usage: TokenUsage | None) -> None:
+        if self._running:
+            labels = ", ".join(self.label(path) for path in self._running)
+            self._line(f"  ... still running in the background: {labels}")
         if usage is not None:
             self._line(f"  {describe_usage(usage, label='turn total')}")
         self._line("")
@@ -241,12 +346,15 @@ class TerminalRenderer:
         | LLMRepliedEvent
         | TurnFailedEvent
         | ApprovalRequestedEvent
-        | HistoryCompactedEvent,
+        | HistoryCompactedEvent
+        | SubagentFinishedEvent,
     ) -> None:
         if event.truncated:
             self._line("! shown in part: too long to send whole")
 
     def _line(self, text: str) -> None:
+        if self._prefix:
+            text = self._prefix + text.removeprefix("  ")
         print(visible(text), file=self._out, flush=True)
 
 
@@ -307,7 +415,12 @@ def _count(value: int | None) -> str:
 
 
 def _describe(call: ToolCall) -> str:
-    """`read_file path=README.md limit=3`: the name and its arguments, cut to one line."""
+    """`read_file path=README.md limit=3`: the name and its arguments, cut to one line.
+    An agent call says the role and what it is for: `agent reviewer: Review the diff`."""
+    role, what = call.input.get("role"), call.input.get("description")
+    if call.name == "agent" and isinstance(role, str) and isinstance(what, str):
+        where = " (in the background)" if call.input.get("background") is True else ""
+        return _shorten(f"agent {role}{where}: {what}")
     args = " ".join(f"{key}={value}" for key, value in call.input.items())
     return _shorten(f"{call.name} {args}".rstrip())
 

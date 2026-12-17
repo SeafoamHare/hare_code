@@ -50,6 +50,7 @@ class FakeView:
         self.sessions: dict[str, SessionSummary] = {}
         self.status = ""
         self.waiting: str | None = None
+        self.waiting_label: str | None = None
         self.notices: list[tuple[str, bool]] = []
         self.failure: str | None = None
         self.quitted = False
@@ -69,8 +70,9 @@ class FakeView:
     def set_status(self, text: str) -> None:
         self.status = text
 
-    def set_waiting(self, tool: str | None) -> None:
+    def set_waiting(self, tool: str | None, label: str | None = None) -> None:
         self.waiting = tool
+        self.waiting_label = label
 
     def inform(self, message: str, *, error: bool = False) -> None:
         self.notices.append((message, error))
@@ -998,3 +1000,54 @@ async def test_compact_summarizes_the_watched_sessions_earlier_turns(
         await until(
             lambda: view.sessions[session_id].turns == 3 and state(view, session_id) == "idle"
         )
+
+
+async def test_a_subagent_waiting_is_named_then_the_next_call_is_asked(workspace: Path) -> None:
+    """docs/design/subagents.md 8.2: the oldest call is asked about first, saying whose."""
+    approved: list[dict[str, object]] = []
+
+    def asking(seq: int, agent: str | None, call_id: str) -> Message_:
+        body = {"type": "approval.requested", "turn": 1, "agent": agent, "call_id": call_id}
+        body |= {"tool": "bash", "command": "uv run pytest", "description": "Test"}
+        return event(seq, "s-1", body)
+
+    def answer(request: Request) -> list[Message_]:
+        match request["method"]:
+            case "core.subscribe":
+                return [reply(request, {"last_seq": 0, "sessions": []})]
+            case "session.create":
+                created = {"session_id": "s-1", "workspace": "/w", "llm_name": "fake LLM"}
+                return [
+                    event(1, "s-1", {"type": "session.created", "summary": summary("s-1")}),
+                    reply(request, {**created, "session_file": None, "opened_seq": 1}),
+                ]
+            case "session.subscribe":
+                started = {"type": "subagent.started", "turn": 1, "id": "1", "call_id": "t1"}
+                started |= {"role": "reviewer", "description": "Review", "prompt": "Review it"}
+                started |= {"background": True, "tools": ["bash"]}
+                return [  # replayed, then the reply
+                    event(2, "s-1", started),
+                    asking(3, "1", "t1"),
+                    asking(4, None, "t1"),  # the same call id: another agent's
+                    reply(request, {**SUBSCRIBED, "last_seq": 4, "turn_running": True}),
+                ]
+            case "tool.approve":
+                approved.append(request["params"])
+                resolved = {"type": "approval.resolved", "turn": 1, "agent": "1"}
+                resolved |= {"call_id": "t1", "decision": "allow", "by": "c1"}
+                return [event(5, "s-1", resolved), reply(request, {"accepted": True})]
+            case _:
+                return [reply(request, SUBSCRIBED)]
+
+    async with scripted_core(answer) as port, running(port, workspace) as (tui, view):
+        await tui.new_session()
+        await until(lambda: view.waiting == "bash")
+        assert view.waiting_label == "[1 reviewer]"
+        assert view.status.startswith("A tool call of [1 reviewer] waits for approval")
+
+        assert await tui.submit("y")
+        await until(lambda: view.waiting_label is None)
+        assert [(p["agent"], p["call_id"]) for p in approved] == [("1", "t1")]
+        assert view.waiting == "bash"  # the session's own call, asked about next
+        assert view.status.startswith("A tool call waits for approval")
+        assert "    [1 reviewer] ? bash wants to: Test" in view.transcript().splitlines()

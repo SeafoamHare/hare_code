@@ -112,8 +112,9 @@ class View(Protocol):
 
     def set_status(self, text: str) -> None: ...
 
-    def set_waiting(self, tool: str | None) -> None:
-        """The tool whose call waits for an answer in the watched session, or None."""
+    def set_waiting(self, tool: str | None, label: str | None = None) -> None:
+        """The tool whose call waits for an answer in the watched session, or None; and
+        the label of the subagent that asks (None: the session's own agent)."""
 
     def inform(self, message: str, *, error: bool = False) -> None:
         """Something the user should know that is not part of the transcript."""
@@ -418,7 +419,7 @@ class TuiController:
         self._track_approval(params.event)
 
     def _track_approval(self, event: object) -> None:
-        before = bool(self._approvals)
+        before = next(iter(self._approvals), None)  # the call the prompt asks about
         match event:
             case ApprovalRequestedEvent():
                 self._approvals[call_key(event)] = event
@@ -429,14 +430,19 @@ class TuiController:
                 self._approvals = {k: e for k, e in self._approvals.items() if k[0] != event.agent}
             case _:
                 return
-        if bool(self._approvals) != before:
+        # Another call is asked about: none, or the next once the first is answered.
+        if next(iter(self._approvals), None) != before:
             self._show_waiting()
 
     def _show_waiting(self) -> None:
         waiting = next(iter(self._approvals.values()), None)
-        self._view.set_waiting(None if waiting is None else waiting.tool)
+        label = None
+        if waiting is not None and waiting.agent is not None:
+            label = self.renderer.label(waiting.agent)
+        self._view.set_waiting(None if waiting is None else waiting.tool, label)
         if waiting is not None:
-            self._view.set_status("A tool call waits for approval: answer y, a or n [why] below")
+            whose = "A tool call" if label is None else f"A tool call of {label}"
+            self._view.set_status(f"{whose} waits for approval: answer y, a or n [why] below")
         elif self._watching is not None and self._watching in self._summaries:
             self._show_status(self._watching)
 

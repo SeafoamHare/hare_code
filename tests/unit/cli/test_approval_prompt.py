@@ -143,7 +143,7 @@ async def test_a_subagent_s_call_says_whose_it_is(terminal: tuple[int, int]) -> 
     approver = TerminalApprover(TerminalPrompt(out, read_fd), interactive=True)
     approval = await approver(replace(REQUEST, agent="1.2"))
     assert approval.decision == "allow"
-    assert out.getvalue() == f"  [agent 1.2] {PROMPT.lstrip()}"
+    assert out.getvalue() == f"  [1.2] {PROMPT.lstrip()}"  # its role is not known here
 
 
 async def test_two_agents_asking_at_once_are_asked_one_after_the_other(
@@ -162,4 +162,4 @@ async def test_two_agents_asking_at_once_are_asked_one_after_the_other(
     assert (await first).decision == "allow"
     os.write(write_fd, b"n\n\n")
     assert (await second).decision == "deny"
-    assert out.getvalue().startswith(PROMPT + f"  [agent 1] {PROMPT.lstrip()}")
+    assert out.getvalue().startswith(PROMPT + f"  [1] {PROMPT.lstrip()}")

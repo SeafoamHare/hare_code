@@ -147,7 +147,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                     command,
                     on_event=show,
                     timeout=args.timeout,
-                    ask=_asker(prompt, interactive),
+                    ask=_asker(prompt, interactive, renderer.label),
                 )
             )
         except KeyboardInterrupt:
@@ -245,13 +245,15 @@ def session_command(args: argparse.Namespace) -> SessionCreateCommand:
     )
 
 
-def _asker(prompt: TerminalPrompt, interactive: bool) -> Ask:
+def _asker(prompt: TerminalPrompt, interactive: bool, label: Callable[[str], str]) -> Ask:
     """How hare chat answers approval.requested: ask the terminal, or say nobody can."""
 
     async def ask(request: ApprovalRequestedEvent) -> tuple[Decision, str | None]:
         if not interactive:
             return "deny", no_terminal(request.tool)
-        return await prompt.ask(request.tool, request.agent)
+        return await prompt.ask(
+            request.tool, None if request.agent is None else label(request.agent)
+        )
 
     return ask
 
@@ -388,6 +390,7 @@ def _run_local(
         return 2
     interactive = sys.stdin.isatty()
     prompt = TerminalPrompt(sys.stderr)
+    renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
     bash, write = settings.bash, settings.write
     try:
         rules = agent_setup.load_rules(config)
@@ -402,7 +405,7 @@ def _run_local(
             Path(settings.workspace),
             tasks=tasks,
             shell=shell,
-            approver=TerminalApprover(prompt, interactive=interactive),
+            approver=TerminalApprover(prompt, interactive=interactive, label=renderer.label),
             policy=agent_setup.policy(rules, {"bash": bash, "write_file": write}),
         )
     except ValueError as exc:
@@ -470,7 +473,6 @@ def _run_local(
         restored=restored,
         compactor=agent_setup.compactor(config),
     )
-    renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
 
     def show(record: Record) -> None:
         prompt.break_line()
