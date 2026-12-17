@@ -11,8 +11,9 @@ on to this spawner's sink with its path as their `agent` (events.TaggedSink).
 Its tools are those of this agent's that its role allows (roles.Role.allowed_tools), so
 a subagent never has a tool its parent lacks; at MAX_DEPTH it has none of SPAWN_TOOLS
 either, so a grandchild cannot start anything. Its context is this agent's, with no task
-list and with a spawner of its own when it may start subagents. The Policy is the same
-object, so a call allowed for the rest of the session is allowed in every agent of it.
+list, with a spawner of its own when it may start subagents, and with this agent's
+approver told which subagent asks (approval.tagged). The Policy is the same object, so a
+call allowed for the rest of the session is allowed in every agent of it.
 
 Not imported by agent/subagents/__init__.py: this module imports the loop, which imports
 the tools, which import the roles through that package.
@@ -26,6 +27,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
+from hare_code.agent.approval import tagged
 from hare_code.agent.compact import Compactor
 from hare_code.agent.events import (
     AGENT_PATH,
@@ -123,7 +125,12 @@ class Spawner:
         path = str(self._started) if self._path is None else f"{self._path}.{self._started}"
         tools = self.tools_for(role)
         sink = TaggedSink(self._events, path)
-        context = replace(self._context, tasks=None)
+        approver = self._context.approver
+        context = replace(
+            self._context,
+            tasks=None,
+            approver=None if approver is None else tagged(approver, path),
+        )
         if any(tool.name in SPAWN_TOOLS for tool in tools):
             child = Spawner(
                 llm=self._llm,

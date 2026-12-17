@@ -134,3 +134,32 @@ async def test_a_write_says_what_a_covers(terminal: tuple[int, int]) -> None:
     assert await TerminalPrompt(out, read_fd).ask("write_file") == ("allow_session", None)
     assert out.getvalue() == WRITE_PROMPT
     assert "writes to this file for the session" in WRITE_PROMPT
+
+
+async def test_a_subagent_s_call_says_whose_it_is(terminal: tuple[int, int]) -> None:
+    read_fd, write_fd = terminal
+    os.write(write_fd, b"y\n")
+    out = io.StringIO()
+    approver = TerminalApprover(TerminalPrompt(out, read_fd), interactive=True)
+    approval = await approver(replace(REQUEST, agent="1.2"))
+    assert approval.decision == "allow"
+    assert out.getvalue() == f"  [agent 1.2] {PROMPT.lstrip()}"
+
+
+async def test_two_agents_asking_at_once_are_asked_one_after_the_other(
+    terminal: tuple[int, int],
+) -> None:
+    """A background subagent may ask while its parent does: both must not read one line."""
+    read_fd, write_fd = terminal
+    out = io.StringIO()
+    approver = TerminalApprover(TerminalPrompt(out, read_fd), interactive=True)
+    first = asyncio.create_task(approver(REQUEST))
+    second = asyncio.create_task(approver(replace(REQUEST, agent="1")))
+    await asyncio.sleep(0.05)
+    assert out.getvalue() == PROMPT  # only the first is on screen
+
+    os.write(write_fd, b"y\n")
+    assert (await first).decision == "allow"
+    os.write(write_fd, b"n\n\n")
+    assert (await second).decision == "deny"
+    assert out.getvalue().startswith(PROMPT + f"  [agent 1] {PROMPT.lstrip()}")

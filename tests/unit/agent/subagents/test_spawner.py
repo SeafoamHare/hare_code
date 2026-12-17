@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from hare_code.agent.approval import Approval, ApprovalRequest
 from hare_code.agent.compact import Budget, Compactor
 from hare_code.agent.events import (
     AgentEvent,
@@ -465,3 +466,79 @@ async def test_a_turn_started_by_a_subagent_is_its_own_turn_1(tmp_path: Path) ->
     root = Root(tmp_path, llm)
     await root.turn("go", turn=5)
     assert [(e.turn, e.agent) for e in root.of(TurnStarted)] == [(5, None), (1, "1")]
+
+
+# ---- approvals: the same person, told which agent asks (subagents.md 8.1) ----
+
+
+def bash_probe() -> Tool[Empty]:
+    """A bash that needs approval and changes nothing."""
+
+    async def run(args: Empty, ctx: ToolContext) -> str:
+        return "ran"
+
+    return Tool("bash", "probe", Empty, run, effect=Effect.SYSTEM, idempotent=False)
+
+
+async def test_a_subagent_asks_the_parent_s_approver_naming_itself(tmp_path: Path) -> None:
+    asked: list[ApprovalRequest] = []
+
+    async def approver(request: ApprovalRequest) -> Approval:
+        asked.append(request)
+        return Approval("allow", by="terminal")
+
+    # Both agents use the same call id t1: the request says whose it is.
+    llm = ScriptedLLM(
+        [
+            assistant(ToolUseBlock(id="t1", name="bash", input={})),
+            assistant(agent_call("t2", "executor")),
+            assistant(ToolUseBlock(id="t1", name="bash", input={})),
+            assistant("done"),
+            assistant("all done"),
+        ]
+    )
+    tools = (READ_FILE, LIST_DIR, bash_probe(), AGENT)
+    root = Root(tmp_path, llm, tools=tools, context=ToolContext(tmp_path, approver=approver))
+
+    await root.turn("Go")
+
+    assert [(r.agent, r.call_id, r.tool) for r in asked] == [
+        (None, "t1", "bash"),
+        ("1", "t1", "bash"),
+    ]
+
+
+async def test_a_grandchild_s_request_names_the_grandchild(tmp_path: Path) -> None:
+    asked: list[ApprovalRequest] = []
+
+    async def approver(request: ApprovalRequest) -> Approval:
+        asked.append(request)
+        return Approval("deny", by="terminal")
+
+    llm = ScriptedLLM(
+        [
+            assistant(agent_call("t1", "executor")),
+            assistant(ToolUseBlock(id="t1", name="bash", input={})),
+            assistant("gave up"),
+            assistant("it gave up"),
+        ]
+    )
+    tools = (READ_FILE, LIST_DIR, bash_probe(), AGENT)
+    root = Root(tmp_path, llm, tools=tools, context=ToolContext(tmp_path, approver=approver))
+
+    await root.spawner.run("executor", "e", "Delegate")
+
+    [request] = asked
+    assert request.agent == "1.1"
+
+
+async def test_with_nobody_to_ask_a_subagent_has_nobody_either(tmp_path: Path) -> None:
+    seen: list[ToolContext] = []
+    llm = ScriptedLLM(
+        [assistant(ToolUseBlock(id="t1", name="read_file", input={})), assistant("ok")]
+    )
+    root = Root(tmp_path, llm, tools=(probe(seen), AGENT))
+
+    await root.spawner.run("planner", "p", "Look")
+
+    assert seen[0].approver is None

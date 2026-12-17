@@ -268,8 +268,8 @@ class AgentRunner:
 
     def _observe(self, record: Record) -> None:
         self._buffer.append(record)
-        if isinstance(record.event, TurnStarted):
-            self._turns = record.event.turn
+        if isinstance(record.event, TurnStarted) and record.event.agent is None:
+            self._turns = record.event.turn  # a subagent's turns are its own
 
     def _turn_done(self, task: asyncio.Task[None]) -> None:
         # Retrieving the error here keeps asyncio from warning that it was never retrieved.

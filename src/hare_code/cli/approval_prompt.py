@@ -10,7 +10,9 @@ for, any warning); this only reads the answer:
       why not? (the model reads this; Enter to skip) > use uv instead
 
 For write_file, [a] says what it covers there: writes to this file for the session; for
-memory_write, writes to this memory file.
+memory_write, writes to this memory file. A subagent's call says whose it is:
+
+      [agent 1.2] allow? [y] once  [a] this command for the session  [n] no >
 
 `hare chat --local` uses TerminalApprover, an Approver (agent/approval.py) built on it;
 `hare chat` through hare-core sends the answer with tool.approve instead (cli/remote.py).
@@ -64,9 +66,11 @@ def no_terminal(tool: str) -> str:
     return NO_TERMINAL_WRITE if mode_flag(tool) == "--write" else NO_TERMINAL
 
 
-def prompt_for(tool: str) -> str:
-    """The y / a / n question, saying what [a] covers for `tool`."""
-    return {"write_file": WRITE_PROMPT, "memory_write": MEMORY_PROMPT}.get(tool, PROMPT)
+def prompt_for(tool: str, agent: str | None = None) -> str:
+    """The y / a / n question, saying what [a] covers for `tool`, and which subagent asks
+    (None: the session's own agent)."""
+    prompt = {"write_file": WRITE_PROMPT, "memory_write": MEMORY_PROMPT}.get(tool, PROMPT)
+    return prompt if agent is None else f"  [agent {agent}] {prompt.lstrip()}"
 
 
 ANSWERS: dict[str, Decision] = {
@@ -90,15 +94,17 @@ class TerminalPrompt:
         self._fd = stdin_fd
         self._open = False  # a prompt is on screen, waiting for its line
 
-    async def ask(self, tool: str = "bash") -> tuple[Decision, str | None]:
-        """The person's decision about a call of `tool`, and for deny what the model is
-        told (None: nothing).
+    async def ask(
+        self, tool: str = "bash", agent: str | None = None
+    ) -> tuple[Decision, str | None]:
+        """The person's decision about a call of `tool` by `agent` (None: the session's own),
+        and for deny what the model is told (None: nothing).
 
         End of input counts as no. Cancelling it ends the prompt's line first.
         """
         while True:
             try:
-                answer = (await self.read_line(prompt_for(tool))).strip().lower()
+                answer = (await self.read_line(prompt_for(tool, agent))).strip().lower()
             except EOFError:
                 return "deny", None
             decision = ANSWERS.get(answer)
@@ -145,16 +151,21 @@ class TerminalApprover:
 
     Without a terminal nobody can answer, so every command is denied, saying how to allow
     them instead.
+
+    One question at a time: a subagent in the background may ask while another agent
+    does, and both would read the same line. The second waits for the first answer.
     """
 
     def __init__(self, prompt: TerminalPrompt, *, interactive: bool) -> None:
         self._prompt = prompt
         self._interactive = interactive
+        self._one_at_a_time = asyncio.Lock()
 
     async def __call__(self, request: ApprovalRequest) -> Approval:
         if not self._interactive:
             return Approval("deny", by="terminal", reason=no_terminal(request.tool))
-        decision, reason = await self._prompt.ask(request.tool)
+        async with self._one_at_a_time:
+            decision, reason = await self._prompt.ask(request.tool, request.agent)
         return Approval(decision, by="terminal", reason=reason)
 
 

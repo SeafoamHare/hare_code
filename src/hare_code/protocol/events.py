@@ -41,6 +41,7 @@ from pydantic import (
     model_validator,
 )
 
+from hare_code.protocol.common import AGENT_PATH as AGENT_PATH
 from hare_code.protocol.common import Decision, SessionId, SessionSummary, ToolMode
 from hare_code.protocol.common import TokenUsage as TokenUsage
 from hare_code.protocol.envelope import JsonRpcError, JsonRpcSuccess
@@ -55,11 +56,10 @@ PREVIEW_MAX_CHARS: Final = 4096
 # A unit test fails when they drift apart. TokenUsage, in common.py, is the other copy.
 type StopReason = Literal["end_turn", "tool_use", "max_tokens"]
 
-# Copies of hare_code.agent.subagents.RoleName, and of hare_code.agent.events'
-# SubagentOutcome and AGENT_PATH, kept equal by unit tests like StopReason.
+# Copies of hare_code.agent.subagents.RoleName and hare_code.agent.events.SubagentOutcome,
+# kept equal by unit tests like StopReason.
 type RoleName = Literal["planner", "executor", "reviewer"]
 type SubagentOutcome = Literal["finished", "failed", "cancelled", "lost"]
-AGENT_PATH: Final = r"^[1-9][0-9]*(\.[1-9][0-9]*)*$"
 
 
 class _Model(BaseModel):
@@ -212,6 +212,15 @@ class ApprovalResolvedEvent(_TurnEvent):
         default=None,
         description="For deny: what the model was told. For an allow by rule: the rule",
     )
+
+
+type CallKey = tuple[str | None, str]
+"""A call waiting for approval, as (agent, call_id): a subagent's call ids may repeat its
+parent's, so a client keys what it waits for, and answers tool.approve, by both."""
+
+
+def call_key(event: "ApprovalRequestedEvent | ApprovalResolvedEvent") -> CallKey:
+    return (event.agent, event.call_id)
 
 
 class ToolFinishedEvent(_TurnEvent):

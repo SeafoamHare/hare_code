@@ -70,6 +70,7 @@ from hare_code.protocol.common import Decision
 from hare_code.protocol.events import (
     ApprovalRequestedEvent,
     ApprovalResolvedEvent,
+    CallKey,
     Event,
     HistoryClearedEvent,
     HistoryCompactedEvent,
@@ -85,6 +86,7 @@ from hare_code.protocol.events import (
     TurnFailedEvent,
     TurnFinishedEvent,
     TurnStartedEvent,
+    call_key,
 )
 
 MAX_SUMMARY_CHARS = 100
@@ -115,7 +117,7 @@ class TerminalRenderer:
         on screen after the prompt."""
         self._out = out
         self._show_user_text = show_user_text
-        self._asking: dict[str, str] = {}  # call_id -> tool, from approval.requested
+        self._asking: dict[CallKey, str] = {}  # (agent, call_id) -> tool, from approval.requested
 
     def __call__(self, event: Event) -> None:
         match event:
@@ -134,7 +136,7 @@ class TerminalRenderer:
             case ToolStartedEvent(call=call):
                 self._line(f"  -> {_describe(call)}")
             case ApprovalRequestedEvent():
-                self._asking[event.call_id] = event.tool
+                self._asking[call_key(event)] = event.tool
                 self._line(f"  ? {event.tool} wants to: {event.description}")
                 for n, line in enumerate(event.command.splitlines() or [""]):
                     if event.tool == "bash":
@@ -147,8 +149,8 @@ class TerminalRenderer:
                 self._note_if_cut(event)
                 for warning in event.warnings:
                     self._line(f"    ! {warning}")
-            case ApprovalResolvedEvent(call_id=call_id, decision=decision, by=by, reason=reason):
-                tool = self._asking.pop(call_id, "bash")
+            case ApprovalResolvedEvent(decision=decision, by=by, reason=reason):
+                tool = self._asking.pop(call_key(event), "bash")
                 self._line(f"  {describe_approval(decision, by, reason, tool)}")
             case ToolFinishedEvent(name=name) if name in OUTPUT_SHOWN:
                 self._output(event)
@@ -207,10 +209,10 @@ class TerminalRenderer:
         What a later event needs from it is kept: the tool an approval.requested is for.
         """
         match event:
-            case ApprovalRequestedEvent(call_id=call_id, tool=tool):
-                self._asking[call_id] = tool
-            case ApprovalResolvedEvent(call_id=call_id):
-                self._asking.pop(call_id, None)
+            case ApprovalRequestedEvent(tool=tool):
+                self._asking[call_key(event)] = tool
+            case ApprovalResolvedEvent():
+                self._asking.pop(call_key(event), None)
             case _:
                 pass
 

@@ -572,3 +572,15 @@ def test_a_skipped_compaction_is_said_whole() -> None:
         tokens_before=2622,
     )
     assert render(event) == f"── not compacted: {reason} ──\n"
+
+
+def test_two_agents_asking_with_one_call_id_keep_their_own_tools() -> None:
+    """A subagent's call ids may repeat its parent's (subagents.md 8.1)."""
+    asked_root = ApprovalRequested(turn=1, call_id="t1", tool="bash", command="ls", description="L")
+    asked_child = ApprovalRequested(
+        agent="1", turn=1, call_id="t1", tool="write_file", command="a.md", description="W"
+    )
+    resolved_root = ApprovalResolved(turn=1, call_id="t1", decision="allow", by="mode")
+    resolved_child = ApprovalResolved(agent="1", turn=1, call_id="t1", decision="allow", by="mode")
+    lines = render(asked_root, asked_child, resolved_root, resolved_child).splitlines()
+    assert lines[-2:] == ["  approved (--bash allow)", "  approved (--write allow)"]

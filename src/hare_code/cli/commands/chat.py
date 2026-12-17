@@ -245,7 +245,7 @@ def _asker(prompt: TerminalPrompt, interactive: bool) -> Ask:
     async def ask(request: ApprovalRequestedEvent) -> tuple[Decision, str | None]:
         if not interactive:
             return "deny", no_terminal(request.tool)
-        return await prompt.ask(request.tool)
+        return await prompt.ask(request.tool, request.agent)
 
     return ask
 

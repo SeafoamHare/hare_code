@@ -42,7 +42,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from pydantic import JsonValue
@@ -175,7 +175,8 @@ class _Session:
     llm_name: str
     turns: int = 0
     running: bool = False
-    waiting: bool = False  # for a command's approval
+    # The calls waiting for approval, as (agent, call_id): one per agent can wait at once.
+    asking: set[tuple[str | None, str]] = field(default_factory=set)
     last_outcome: TurnOutcome | None = None
     usage: Usage | None = None  # turns that reported none are left out
 
@@ -184,7 +185,7 @@ class _Session:
             session_id=self.session_id,
             workspace=self.workspace,
             llm_name=self.llm_name,
-            state="waiting" if self.waiting else "running" if self.running else "idle",
+            state="waiting" if self.asking else "running" if self.running else "idle",
             turns=self.turns,
             last_outcome=self.last_outcome,
             usage=wire_usage(self.usage),
@@ -194,19 +195,25 @@ class _Session:
         self.observe(record)
 
     def observe(self, record: Record) -> bool:
-        """Update the summary from one of the session's events; True when it changed."""
+        """Update the summary from one of the session's events; True when it changed.
+
+        Turns are the root agent's: a subagent's run within one of them. A subagent's call
+        waiting for approval makes the session wait all the same.
+        """
         match record.event:
-            case TurnStarted(turn=turn):
+            case ApprovalRequested(agent=agent, call_id=call_id):
+                self.asking.add((agent, call_id))
+            case ApprovalResolved(agent=agent, call_id=call_id):
+                self.asking.discard((agent, call_id))
+            case TurnFinished() | TurnFailed() | TurnCancelled() as end if end.agent is not None:
+                self._forget_asking(end.agent)
+            case TurnStarted(agent=None, turn=turn):
                 self.turns, self.running = turn, True
-            case ApprovalRequested():
-                self.waiting = True
-            case ApprovalResolved():
-                self.waiting = False
-            case TurnFinished(usage=usage):
+            case TurnFinished(agent=None, usage=usage):
                 self._ended("finished", usage)
-            case TurnFailed(usage=usage):
+            case TurnFailed(agent=None, usage=usage):
                 self._ended("failed", usage)
-            case TurnCancelled(usage=usage):
+            case TurnCancelled(agent=None, usage=usage):
                 self._ended("cancelled", usage)
             case HistoryCompacted(turn=None, usage=Usage() as usage):
                 # Asked for between turns: in no turn's total, so added here.
@@ -216,10 +223,16 @@ class _Session:
         return True
 
     def _ended(self, outcome: TurnOutcome, usage: Usage | None) -> None:
-        # Cancelled while waiting: no approval.resolved comes.
-        self.running, self.waiting, self.last_outcome = False, False, outcome
+        self.running, self.last_outcome = False, outcome
+        self._forget_asking(None)
         if usage is not None:
             self.usage = usage if self.usage is None else self.usage + usage
+
+    def _forget_asking(self, agent: str | None) -> None:
+        """agent's turn ended: a call it cancelled while waiting gets no approval.resolved.
+        A foreground subagent's own turn ends before its parent's; a background one may
+        outlive the turn that started it, and still waits."""
+        self.asking = {key for key in self.asking if key[0] != agent}
 
 
 class SessionRegistry:
@@ -569,11 +582,12 @@ class SessionRegistry:
         session = self._session(command.session_id)
         reason = command.reason if command.decision == "deny" else None
         approval = Approval(command.decision, by=connection.name, reason=reason)
-        accepted = session.approvals.answer(command.call_id, approval)
+        accepted = session.approvals.answer(command.call_id, approval, agent=command.agent)
         log.info(
             "tool.approve",
             extra={
                 "session_id": command.session_id,
+                "agent": command.agent,
                 "call_id": command.call_id,
                 "decision": command.decision,
                 "by": connection.name,

@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 3 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
+狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 4 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -502,11 +502,12 @@ def spawner(
    連同步驟 5 的「只重建根的事件」、步驟 8 的連線格式（`protocol/events.py`、`core/wire.py`、`WIRE_PROTOCOL.md`）
    和 `core/trace.py` 一起做了，見 14.2。
 3. ✅ `agent/subagents/spawner.py`：前景的 `run`、工具收窄、深度。`agent/tools/agent.py` 的 `agent`（只有前景）。見 14.5。
-4. `agent/approval.py` 和 `core/approvals.py`：`agent` 和新的 key；`protocol/commands.py` 的 `tool.approve`。
+4. ✅ `agent/approval.py` 和 `core/approvals.py`：`agent` 和新的 key；`protocol/commands.py` 的 `tool.approve`。
+   連同三個 client 的 key、session 摘要和 turn 數，以及步驟 8 的本機提示標籤一起做了，見 14.6。
 5. `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。
 6. 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。
 7. `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。
-8. `cli/render.py`、`cli/approval_prompt.py`：子 agent 的顯示（連線格式已在步驟 2 完成）。
+8. `cli/render.py`、`cli/approval_prompt.py`：子 agent 的顯示（連線格式已在步驟 2 完成，本機提示的 `[agent 1.2]` 已在步驟 4 完成）。
 9. tool-safety.md 補「委派」一節；README 和 RUNBOOK 補用法。
 
 ## 14. 實作時的決定
@@ -560,4 +561,24 @@ def spawner(
   `CHECK_CHANGES`。`--write off` 而且沒有 bash 的 executor 什麼都改不了，不該這樣提醒。
 - **`agent(...)` 規則比對整個角色名稱**，不支援萬用字元：`agent(exec*)` 不會擋 executor。角色只有三個，寫錯的規則應該什麼都不擋，而不是擋到沒想到的角色。
 - **`Spawner` 不從 `agent/subagents/__init__.py` 匯出。** `spawner.py` 匯入 loop，loop 匯入工具，工具又經過這個 package 匯入角色，從 `__init__` 匯出會形成循環匯入。
-- **核准還沒標出是哪個 agent。** 子 agent 的 context 目前直接用父 agent 的 approver；`ApprovalRequest.agent` 和 `(agent, call_id)` 的 key 是步驟 4。
+- **核准標出是哪個 agent，是步驟 4 做的**，見 14.6。
+
+### 14.6 核准（步驟 4）
+
+- **包裝 approver 的是 `approval.tagged(approver, path)`**，不是 8.1 寫的 `lambda`。它和 `TaggedSink`（14.1）一樣，
+  只替還沒有 `agent` 的請求補上路徑：孫 agent 的 approver 包著子 agent 的，請求先帶上 `1.1`，經過子 agent 那層時原樣傳上去。
+  父 agent 沒有 approver 時，子 agent 也沒有，需要核准的呼叫照樣直接被拒絕。
+- **「哪些呼叫在等」改成一組 `(agent, call_id)`，到處都一樣**：`PendingApprovals`、session 摘要、`cli/remote.py`、TUI、
+  `cli/render.py` 記工具名稱的表。三個 client 共用 `protocol/events.py` 的 `CallKey` 和 `call_key(event)`。
+  `AGENT_PATH` 搬到 `protocol/common.py`，因為 `tool.approve` 也要檢查它；`protocol/events.py` 再匯出一次，原本的匯入不用改。
+- **一個 agent 的 turn 結束，只清掉它自己在等的呼叫。** 取消時不會有 `approval.resolved`，所以本來是 turn 一結束就全部清掉。
+  前景子 agent 被取消時會先發出自己的 `turn.cancelled`，所以照 agent 清就夠了；背景子 agent（步驟 6）可能比派它的 turn 活得久，
+  根的 turn 結束時不能把它的等待一起清掉。
+- **session 的 turn 數只算根的 `turn.started`。** 子 agent 的 `turn.started` 都是 `turn=1`，`AgentRunner` 和 `cli/remote.py`
+  原本看到就照單全收：下一個 turn 的編號會錯，`hare chat` 也會把子 agent 的 `turn.finished` 當成自己的 turn 結束，提早回來。
+  現在還沒有 session 會派子 agent（步驟 7），所以這個問題還沒出現過；session 摘要也一起改了。
+- **本機提示標在問題那一行**：`[agent 1.2] allow? [y] once …`，不是 8.2 寫的 `[1 reviewer] bash wants to run: …`。
+  `cli/approval_prompt.py` 只讀答案，前面那幾行是 `cli/render.py` 印的，而 `ApprovalRequest` 也沒有角色。
+  在描述那一行標出角色，等步驟 8 由 renderer 從 `subagent.started` 記下路徑對應的角色。
+- **`TerminalApprover` 一次只問一個**，用一把 `asyncio.Lock`：兩個提示同時讀同一行，答案會給錯人。
+  `hare chat` 透過 hare-core 時本來就一次問一個（`RemoteSession._until_ended`），不用改。

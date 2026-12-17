@@ -1394,3 +1394,50 @@ async def test_a_turn_a_crash_left_open_counts_as_failed(
     assert summary is not None
     assert (summary.turns, summary.last_outcome, summary.state) == (1, "failed", "idle")
     assert [r.event.type for r in read_records(path)][2:] == ["turn.failed", "session.resumed"]
+
+
+# ---- a session's summary while subagents run (subagents.md 8.1) ----
+
+
+def test_the_summary_counts_the_root_s_turns_and_waits_for_any_agent() -> None:
+    from typing import cast
+
+    from hare_code.agent.events import (
+        AgentEvent,
+        ApprovalRequested,
+        ApprovalResolved,
+        Record,
+        TurnCancelled,
+        TurnFinished,
+        TurnStarted,
+    )
+    from hare_code.core.sessions import _Session
+
+    session = _Session("s1", cast(Any, None), cast(Any, None), cast(Any, None), "/w", "llm")
+    states: list[tuple[str, int]] = []
+
+    def seen(event: AgentEvent) -> None:
+        session.observe(Record(seq=len(states) + 1, at=AT, event=event))
+        states.append((session.summary().state, session.turns))
+
+    asked = ApprovalRequested(turn=1, call_id="t1", tool="bash", command="ls", description="d")
+    seen(TurnStarted(turn=1, text="go"))
+    seen(TurnStarted(agent="1", turn=4, text="look"))  # not the session's turn
+    seen(asked.model_copy(update={"agent": "1"}))
+    seen(asked.model_copy(update={"agent": "2"}))  # same call id, another agent
+    seen(ApprovalResolved(agent="1", turn=1, call_id="t1", decision="allow", by="c1"))
+    seen(TurnCancelled(agent="2", turn=1))  # cancelled while it waited
+    seen(TurnFinished(agent="1", turn=1, steps=1))
+    seen(TurnFinished(turn=1, steps=2))
+
+    assert states == [
+        ("running", 1),
+        ("running", 1),
+        ("waiting", 1),
+        ("waiting", 1),
+        ("waiting", 1),  # 2 still waits
+        ("running", 1),
+        ("running", 1),
+        ("idle", 1),
+    ]
+    assert session.last_outcome == "finished"

@@ -6,9 +6,11 @@ start a process. Approved commands that really run are in tests/integration/core
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from hare_code.agent.approval import Approval, ApprovalRequest
 from hare_code.agent.events import ApprovalRequested, ApprovalResolved, Record, ToolFinished
@@ -39,7 +41,7 @@ async def test_the_first_answer_counts() -> None:
     approvals = PendingApprovals(timeout_s=5)
     waiting = asyncio.create_task(approvals.ask(REQUEST))
     await asyncio.sleep(0)
-    assert approvals.waiting == {"t1"}
+    assert approvals.waiting == {(None, "t1")}
     assert approvals.answer("t1", Approval("allow", by="c1"))
     assert not approvals.answer("t1", Approval("deny", by="c2"))
     assert await waiting == Approval("allow", by="c1")
@@ -48,6 +50,23 @@ async def test_the_first_answer_counts() -> None:
 
 async def test_an_answer_for_nothing_is_not_accepted() -> None:
     assert not PendingApprovals(timeout_s=5).answer("t9", Approval("allow", by="c1"))
+
+
+async def test_calls_of_two_agents_with_one_id_are_two_calls() -> None:
+    """Each agent's LLM picks its own ids (docs/design/subagents.md 8.1)."""
+    approvals = PendingApprovals(timeout_s=5)
+    root = asyncio.create_task(approvals.ask(REQUEST))
+    child = asyncio.create_task(approvals.ask(replace(REQUEST, agent="1.2")))
+    await asyncio.sleep(0)
+    assert approvals.waiting == {(None, "t1"), ("1.2", "t1")}
+
+    assert approvals.answer("t1", Approval("deny", by="c1"), agent="1.2")
+    assert not approvals.answer("t1", Approval("deny", by="c1"), agent="1")
+    assert approvals.waiting == {(None, "t1")}
+    assert approvals.answer("t1", Approval("allow", by="c2"))
+
+    assert await child == Approval("deny", by="c1")
+    assert await root == Approval("allow", by="c2")
 
 
 async def test_nobody_answering_is_a_deny() -> None:
@@ -181,6 +200,32 @@ async def test_a_client_denies_a_command(tmp_path: Path) -> None:
     assert watcher.states == ["idle", "running", "waiting", "running", "idle"]
     assert llm.calls[0].system.endswith(BASH_PROMPT)
     assert "bash" in [tool.name for tool in llm.calls[0].tools]
+
+
+async def test_an_answer_names_the_agent_whose_call_it_is(tmp_path: Path) -> None:
+    """tool.approve answers (agent, call_id): the same id in another agent is another call."""
+    llm = ScriptedLLM([bash_call(), assistant("ok, I will not")])
+    registry = registry_with(llm)
+    watcher = Connection("c1")
+    try:
+        session_id = await start(registry, tmp_path, watcher)
+        await watcher.until("approval.requested")
+        for_a_subagent = ToolApproveCommand(
+            session_id=session_id, agent="1", call_id="t1", decision="allow"
+        )
+        assert not (await registry.approve(for_a_subagent, watcher)).accepted
+        for_the_session = ToolApproveCommand(session_id=session_id, call_id="t1", decision="deny")
+        assert (await registry.approve(for_the_session, watcher)).accepted
+        await watcher.until("turn.finished")
+    finally:
+        await registry.aclose()
+    (resolved,) = watcher.events(ApprovalResolved)
+    assert resolved.decision == "deny"
+
+
+def test_tool_approve_takes_only_an_agent_path() -> None:
+    with pytest.raises(ValidationError):
+        ToolApproveCommand(session_id="s", agent="0.1", call_id="t1", decision="allow")
 
 
 async def test_nobody_approving_in_time_is_a_deny(tmp_path: Path) -> None:

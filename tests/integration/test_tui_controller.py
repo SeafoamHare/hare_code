@@ -732,7 +732,8 @@ async def test_an_answer_from_another_client_ends_the_wait(workspace: Path) -> N
         await tui.submit("$ touch made")
         await until(lambda: view.waiting == "bash")
         (session_id,) = view.sessions
-        (call_id,) = tui.approvals
+        ((agent, call_id),) = tui.approvals
+        assert agent is None
         async with await RpcClient.connect("127.0.0.1", port) as other:
             deny = ToolApproveCommand(session_id=session_id, call_id=call_id, decision="deny")
             assert (await other.call(ToolApproveCommand.METHOD, deny, ToolApproveResult)).accepted
@@ -765,7 +766,7 @@ async def test_an_answer_while_away_is_shown_with_its_tool(workspace: Path) -> N
         await until(lambda: view.waiting == "write_file")
         waiting = tui.watching
         assert waiting is not None
-        (call_id,) = tui.approvals
+        ((_, call_id),) = tui.approvals
         await tui.new_session()
 
         async with await RpcClient.connect("127.0.0.1", port) as other:

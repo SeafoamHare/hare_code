@@ -1353,6 +1353,7 @@ machine only, and a client that can reach it can already start turns.
 |---|---|---|---|---|
 | `session_id` | `string` | 是 |  | 長度 ≥ 1 |
 | `call_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `decision` | `"allow"` \| `"allow_session"` \| `"deny"` | 是 |  |  |
 | `reason` | `string` \| `null` | 否 | `null` | 長度 ≤ 2000 |
 
@@ -1385,6 +1386,20 @@ machine only, and a client that can reach it can already start turns.
       "minLength": 1,
       "title": "Call Id",
       "type": "string"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "As in approval.requested: a subagent's call ids may repeat its parent's, so the call is the pair. null: the session's own agent",
+      "title": "Agent"
     },
     "decision": {
       "$ref": "#/$defs/Decision"
@@ -1429,7 +1444,7 @@ machine only, and a client that can reach it can already start turns.
   "additionalProperties": false,
   "properties": {
     "accepted": {
-      "description": "false: nothing waits for this call_id any more (answered already, timed out, cancelled) or it never did",
+      "description": "false: nothing waits for this agent's call_id any more (answered already, timed out, cancelled) or it never did",
       "title": "Accepted",
       "type": "boolean"
     }
