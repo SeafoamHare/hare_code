@@ -135,6 +135,24 @@ memory: ~/.hare/HARE.md, HARE.md, project/MEMORY.md
 寫之前先給你看 diff。專案的筆記只有這個專案的 session 看得到；全域的（`global/`）每個專案都看得到，所以每次都要你核准。
 指示和記憶只是說明，不會讓任何工具呼叫被放行。設定與規則見 [RUNBOOK](docs/RUNBOOK.md#指示檔)。
 
+### 子 agent
+
+模型可以把一塊工作交給子 agent：planner 讀程式碼、寫出計畫；executor 照計畫改檔、跑指令；reviewer 檢查改動。
+子 agent 只拿到模型寫給它的說明，看不到之前的對話；它讀過的檔案也不會進到主對話，回來的只有它最後的那段話，
+所以主對話的 context 不會被塞滿。畫面上，子 agent 的每一行都標出是誰：
+
+```text
+  -> agent reviewer: Review the change to loop.py
+    [1 reviewer] -> read_file path=src/hare_code/agent/loop.py
+    [1 reviewer] ok read_file  2ms
+    [1 reviewer] done in 2 steps
+    [1 reviewer]   No findings.
+  ok agent  4210ms
+```
+
+子 agent 的工具呼叫和平常一樣要你核准，規則一樣生效，提示上會標出是哪個子 agent 在問。
+不想用就設 `HARE_SUBAGENTS=false`。角色、背景執行和限制見 [RUNBOOK](docs/RUNBOOK.md#子-agent)。
+
 ### 終端機介面
 
 `hare tui` 也連到 `hare-core`，可以看 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），

@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 8 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
+狀態：已實作（S7，分支 `S7`）：第 13 節的步驟 1 到 9 都已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -190,7 +190,7 @@ AGENT = Tool(
 和同一個 approver。如果派出時也要核准，使用者會先核准「派一個 executor」，接著又核准它的每個寫檔，等於同一件事問兩次。
 而且第一次核准時，使用者還看不到具體會改什麼。
 
-實作時要在 tool-safety.md 補一節「委派」，寫下這條例外：**工具的 effect 只算它自己做的事；它交給別的工具做的事，由那些工具自己聲明、自己被核准。**
+tool-safety.md 補了一節「委派」（[6.3](tool-safety.md#63-委派effect-只算工具自己做的事)），寫下這條例外：**工具的 effect 只算它自己做的事；它交給別的工具做的事，由那些工具自己聲明、自己被核准。**
 
 ### 4.3 `agent_result`
 
@@ -518,7 +518,7 @@ def spawner(
 6. ✅ 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。見 14.8。
 7. ✅ `agent_setup.py`、`config.py`、`core/sessions.py`、`cli/commands/chat.py`：組裝、`AGENT_PROMPT`、`HARE_SUBAGENTS`。見 14.9。
 8. ✅ `cli/render.py`、`cli/approval_prompt.py`、TUI：子 agent 的顯示（連線格式已在步驟 2 完成，本機提示的標籤已在步驟 4 完成）。見 14.10。
-9. tool-safety.md 補「委派」一節；README 和 RUNBOOK 補用法。
+9. ✅ tool-safety.md 補「委派」一節（[6.3](tool-safety.md#63-委派effect-只算工具自己做的事)）；README 和 RUNBOOK 補用法（[RUNBOOK](../RUNBOOK.md#子-agent)）。
 
 ## 14. 實作時的決定
 
