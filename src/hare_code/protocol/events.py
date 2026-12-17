@@ -154,6 +154,39 @@ class SkillsLoadedEvent(_Model):
     sources: tuple[SkillFile, ...] = Field(min_length=1)
 
 
+class McpServerInfo(_Model):
+    """An MCP server set up for hare (docs/design/mcp.md 9.1): never its command, args or
+    env, any of which may hold a secret."""
+
+    name: str = Field(min_length=1, description="Its name in the MCP config")
+    status: Literal["ready", "error"] = Field(
+        description="ready: it started and listed its tools; error: it is not running"
+    )
+    protocol_version: str | None = Field(
+        description="The MCP version it speaks; null unless status is ready"
+    )
+    server: str | None = Field(
+        description='What it calls itself, such as "github-mcp 1.2.0"; null when it does not say'
+    )
+    tools: tuple[str, ...] = Field(
+        description="The tools the session got from it, by the session's names for them: "
+        "mcp__<server>__<tool>"
+    )
+    skipped: tuple[str, ...] = Field(
+        description='The tools the session did not get, as "<the server\'s name>: <why>": '
+        "turned off in the MCP config, denied by a rule, or a name or schema hare cannot use"
+    )
+    error: str | None = Field(description="Why it is not running; null unless status is error")
+
+
+class McpLoadedEvent(_Model):
+    """After skills.loaded, when any MCP server is set up: each, and the tools the session
+    got from it. The session keeps those tools until it ends, even if a server lists others."""
+
+    type: Literal["mcp.loaded"] = "mcp.loaded"
+    servers: tuple[McpServerInfo, ...] = Field(min_length=1)
+
+
 class _TurnEvent(_Model):
     turn: PositiveInt = Field(description="1 for the first turn of a session, or of a subagent")
     agent: str | None = Field(
@@ -398,6 +431,7 @@ type Event = Annotated[
     | SessionResumedEvent
     | MemoryLoadedEvent
     | SkillsLoadedEvent
+    | McpLoadedEvent
     | TurnStartedEvent
     | LLMRequestedEvent
     | LLMRepliedEvent

@@ -126,7 +126,29 @@ def test_no_servers_starts_no_thread() -> None:
     hub.start()
     assert len(hub_threads()) == before
     assert hub.snapshot().servers == ()
+    assert hub.snapshot().event() is None  # no mcp.loaded
     hub.close()
+
+
+def test_mcp_loaded_is_what_the_session_got(make_hub: Callable[..., McpHub]) -> None:
+    hub = make_hub(fake(), ServerConfig(name="gone", command="/no/such/program"))
+
+    event = hub.snapshot((Rule("deny", "mcp__fake__crash"),)).event()
+
+    assert event is not None
+    fake_server, gone = event.servers
+    assert fake_server.model_dump() == {
+        "name": "fake",
+        "status": "ready",
+        "protocol_version": "2025-11-25",
+        "server": "fake 0.1",
+        "tools": tuple(f"mcp__fake__{t}" for t in FAKE_TOOLS if t != "crash"),
+        "skipped": ("crash: denied by rule mcp__fake__crash",),
+        "error": None,
+    }
+    assert gone.status == "error"
+    assert gone.error == "MCP server gone: command not found: /no/such/program"
+    assert "/no/such" not in fake_server.model_dump_json()  # never a command
 
 
 def test_a_hub_starts_once(make_hub: Callable[..., McpHub]) -> None:
@@ -315,6 +337,7 @@ def test_a_local_chat_uses_the_tools_of_the_servers_set_up(
     assert main(["chat", "--local", "--no-record"]) == 0
 
     out = capsys.readouterr().out
+    assert "mcp: fake (9 tools)\n" in out
     assert "-> mcp__fake__echo text=one" in out
     assert "-> mcp__fake__echo text=two" in out  # in the second turn's own event loop
     first = llm.calls[0]

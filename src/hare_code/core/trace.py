@@ -48,6 +48,7 @@ from hare_code.agent.events import (
     HistoryCompacted,
     LLMReplied,
     LLMRequested,
+    McpLoaded,
     MemoryLoaded,
     Record,
     SessionResumed,
@@ -419,7 +420,7 @@ class SessionTrace:
                     seq=record.seq,
                     type=event.type,
                     turn=None
-                    if isinstance(event, SessionSettings | MemoryLoaded | SkillsLoaded)
+                    if isinstance(event, SessionSettings | MemoryLoaded | SkillsLoaded | McpLoaded)
                     else event.turn,
                     step=self._step,
                     detail=detail,
@@ -483,6 +484,8 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
                     for s in event.sources
                 ]
             }
+        case McpLoaded():
+            return {"servers": [s.model_dump() for s in event.servers]}  # no secret in it
         case TurnStarted():
             return {"text_chars": len(event.text)}
         case LLMRequested():

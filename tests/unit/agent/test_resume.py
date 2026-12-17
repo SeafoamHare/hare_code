@@ -21,6 +21,8 @@ from hare_code.agent.events import (
     HistoryCleared,
     HistoryCompacted,
     LLMReplied,
+    McpLoaded,
+    McpServer,
     Record,
     SessionResumed,
     SessionStarted,
@@ -556,6 +558,27 @@ def test_the_settings_are_the_last_ones() -> None:
     restored = restore(records(TurnStarted(turn=1, text="go"), resumed), tail_size=10)
     assert restored.settings == resumed.settings()
     assert restored.turns == 1
+
+
+def test_mcp_loaded_belongs_to_no_turn_and_is_passed_over() -> None:
+    loaded = McpLoaded(
+        servers=(
+            McpServer(
+                name="fetch",
+                status="error",
+                protocol_version=None,
+                server=None,
+                tools=(),
+                skipped=(),
+                error="MCP server fetch exited (code 1)",
+            ),
+        )
+    )
+    restored = restore(records(loaded, TurnStarted(turn=1, text="go")), tail_size=10)
+    assert restored.turns == 1
+    assert (
+        restored.history == restore(records(TurnStarted(turn=1, text="go")), tail_size=10).history
+    )
 
 
 # ---- subagents: their events are in the file, their history is not the session's ----

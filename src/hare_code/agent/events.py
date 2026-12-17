@@ -20,11 +20,12 @@ hare_code.core.wire translates one into the other. Session files keep them, thou
 session is resumed from its file (docs/design/session-resume.md), so a change must still
 read the files recorded before it.
 
-Four events belong to no turn. session.started is the first record of every session and
+Five events belong to no turn. session.started is the first record of every session and
 holds what the session was built with; session.resumed is written each time it is resumed
 from its file, with the settings it goes on with. memory.loaded follows either one when
 the session found instruction or memory files: which, not what they said. skills.loaded
-follows that when it found skills (docs/design/skills.md 8).
+follows that when it found skills (docs/design/skills.md 8), and mcp.loaded when MCP
+servers are set up (docs/design/mcp.md 9.1).
 
 Every other event belongs to an agent, named by its `agent`: None for the session's own
 agent (the root), a path such as "1" or "1.2" for a subagent and the subagents it starts
@@ -170,6 +171,32 @@ class SkillsLoaded(_Model):
 
     type: Literal["skills.loaded"] = "skills.loaded"
     sources: tuple[SkillSource, ...] = Field(min_length=1)
+
+
+class McpServer(_Model):
+    """One MCP server, as the session that wrote mcp.loaded got it (docs/design/mcp.md 9.1).
+
+    name: its name in mcp.toml. server: what it calls itself ("github-mcp 1.2.0"). tools:
+    the hare names of the tools the session got. skipped: "<the server's name for the
+    tool>: <why>", for those it did not. error: why it is not running, when status is
+    error. Neither its command, its args nor its env: any of them may hold a secret.
+    """
+
+    name: str = Field(min_length=1)
+    status: Literal["ready", "error"]
+    protocol_version: str | None
+    server: str | None
+    tools: tuple[str, ...]
+    skipped: tuple[str, ...]
+    error: str | None
+
+
+class McpLoaded(_Model):
+    """After skills.loaded (or memory.loaded, or the opening): every MCP server set up, and
+    the tools the session got from each. Not written when none is set up."""
+
+    type: Literal["mcp.loaded"] = "mcp.loaded"
+    servers: tuple[McpServer, ...] = Field(min_length=1)
 
 
 class _Event(_Model):
@@ -411,6 +438,7 @@ type AgentEvent = Annotated[
     | SessionResumed
     | MemoryLoaded
     | SkillsLoaded
+    | McpLoaded
     | TurnStarted
     | LLMRequested
     | LLMReplied
@@ -431,7 +459,7 @@ type AgentEvent = Annotated[
 
 def agent_of(event: AgentEvent) -> str | None:
     """The subagent `event` is of, by its path; None for the root agent's, and for those
-    of no agent at all (session.started, memory.loaded, skills.loaded)."""
+    of no agent at all (session.started, memory.loaded, skills.loaded, mcp.loaded)."""
     return event.agent if isinstance(event, _Event) else None
 
 

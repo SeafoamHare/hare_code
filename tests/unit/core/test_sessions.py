@@ -1046,13 +1046,16 @@ async def test_a_session_gets_the_tools_of_the_mcp_servers(workspace: Path) -> N
     try:
         session_id = await create(registry, workspace)
         connection = FakeConnection()
-        await registry.subscribe(SessionSubscribeCommand(session_id=session_id), connection)
+        await registry.subscribe(
+            SessionSubscribeCommand(session_id=session_id, since_seq=0), connection
+        )
         await registry.start_turn(TurnStartCommand(session_id=session_id, text="hi"), CONNECTION)
         await connection.until("turn.finished")
     finally:
         await registry.aclose()
         await asyncio.to_thread(hub.close)
 
+    assert connection.kinds[connection.kinds.index("mcp.loaded") + 1] == "turn.started"
     names = [tool.name for tool in llm.calls[0].tools]
     assert names[-1] == "mcp__fake__structured"
     assert "mcp__fake__echo" in names

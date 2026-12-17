@@ -1,6 +1,6 @@
 # MCP：讓 agent 用外部 server 提供的工具
 
-狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 5。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
+狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 6。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
 
 前提：每個工具都要聲明 `params_model`、`effect`、`idempotent`，沒聲明的就當成最危險的 `Effect.SYSTEM`、不 idempotent
 （[tool-safety](tool-safety.md) 2、5）。每次呼叫由 `Policy` 判定放行、拒絕或問人（[tool-policy](tool-policy.md) 2）。
@@ -527,6 +527,21 @@ def load_mcp_config(config: Config) -> tuple[ServerConfig, ...]: ...  # ConfigEr
   沒有 server 的 hub 不開 thread，所以一律建立 hub，不用分兩種情況。為了讓 `try` 包得住，建立 runner 的程式碼抽成 `_local_runner`。
 - **`hub.call` 遇到沒在跑的 server 會丟 `McpError`**，adapter 把它變成 `ToolError`，模型會看到 `MCP server X is not running`。
 - **fake server 的 `list_changed` 現在會多列一個 `added` 工具**，這樣才測得到新開的 session 拿到新清單、已經開始的 session 不受影響。
+
+### 步驟 6：`mcp.loaded`
+
+- **`McpSnapshot.event()` 產生 `McpLoaded`**，沒有設定任何 server 時回傳 `None`，所以不會寫出這筆事件。所有 server
+  都沒啟動成功時照樣寫，畫面上才看得到原因。
+- **wire event 叫 `McpLoadedEvent`，裡面每個 server 是 `McpServerInfo`**，欄位跟 agent 事件一一對應，**包括 `skipped`**。
+  9.1 節說 `skipped` 只出現在 trace 和 session 檔；實際上不印出來的只有三個畫面，wire 照樣帶著，留給之後想顯示的 client。
+  裡面沒有秘密：只有名稱和原因，沒有 `command`、`args`、`env`。
+- **畫面上拿掉錯誤訊息開頭的 `MCP server <name>`**，因為同一行已經寫了名稱，例如
+  `! mcp: slack not started: command not found: slack-mcp`。`${VAR}` 沒設定這種沒有前綴的訊息照原樣印出。
+  工具數是 1 時寫 `1 tool`，其他寫 `N tools`。
+- **hare chat、hare tui、hare replay 共用 `cli/render.py` 的 `TerminalRenderer`**，所以三個畫面都只改了這一個地方。
+- **trace 的 detail 放整個 `servers`**，跟 session 檔一樣，沒有秘密。
+- **恢復時略過 `mcp.loaded`**，跟 9.3 節說的一樣，不用改 `resume.py`；有一個測試確認這件事。
+- **`WIRE_PROTOCOL.md` 在這一步就重新產生了**（原本排在步驟 7），因為 `make verify` 會檢查它是不是最新的。
 
 ## 參考
 

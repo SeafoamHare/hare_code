@@ -2120,6 +2120,136 @@ user may ask for with turn.start's `skill`.
 
 </details>
 
+### `mcp.loaded`
+
+#### event: `McpLoadedEvent`
+
+After skills.loaded, when any MCP server is set up: each, and the tools the session
+got from it. The session keeps those tools until it ends, even if a server lists others.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `type` | `"mcp.loaded"` | 是 | `"mcp.loaded"` |  |
+| `servers` | array[`McpServerInfo`] | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "McpServerInfo": {
+      "additionalProperties": false,
+      "description": "An MCP server set up for hare (docs/design/mcp.md 9.1): never its command, args or\nenv, any of which may hold a secret.",
+      "properties": {
+        "name": {
+          "description": "Its name in the MCP config",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "description": "ready: it started and listed its tools; error: it is not running",
+          "enum": [
+            "ready",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "protocol_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The MCP version it speaks; null unless status is ready",
+          "title": "Protocol Version"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it calls itself, such as \"github-mcp 1.2.0\"; null when it does not say",
+          "title": "Server"
+        },
+        "tools": {
+          "description": "The tools the session got from it, by the session's names for them: mcp__<server>__<tool>",
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "skipped": {
+          "description": "The tools the session did not get, as \"<the server's name>: <why>\": turned off in the MCP config, denied by a rule, or a name or schema hare cannot use",
+          "items": {
+            "type": "string"
+          },
+          "title": "Skipped",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it is not running; null unless status is error",
+          "title": "Error"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "protocol_version",
+        "server",
+        "tools",
+        "skipped",
+        "error"
+      ],
+      "title": "McpServerInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "After skills.loaded, when any MCP server is set up: each, and the tools the session\ngot from it. The session keeps those tools until it ends, even if a server lists others.",
+  "properties": {
+    "type": {
+      "const": "mcp.loaded",
+      "default": "mcp.loaded",
+      "title": "Type",
+      "type": "string"
+    },
+    "servers": {
+      "items": {
+        "$ref": "#/$defs/McpServerInfo"
+      },
+      "minItems": 1,
+      "title": "Servers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "servers"
+  ],
+  "title": "McpLoadedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `turn.started`
 
 #### event: `TurnStartedEvent`
@@ -4789,6 +4919,115 @@ session.close, or hare-core shutting down, ended the session.
       "title": "LLMRequestedEvent",
       "type": "object"
     },
+    "McpLoadedEvent": {
+      "additionalProperties": false,
+      "description": "After skills.loaded, when any MCP server is set up: each, and the tools the session\ngot from it. The session keeps those tools until it ends, even if a server lists others.",
+      "properties": {
+        "type": {
+          "const": "mcp.loaded",
+          "default": "mcp.loaded",
+          "title": "Type",
+          "type": "string"
+        },
+        "servers": {
+          "items": {
+            "$ref": "#/$defs/McpServerInfo"
+          },
+          "minItems": 1,
+          "title": "Servers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "title": "McpLoadedEvent",
+      "type": "object"
+    },
+    "McpServerInfo": {
+      "additionalProperties": false,
+      "description": "An MCP server set up for hare (docs/design/mcp.md 9.1): never its command, args or\nenv, any of which may hold a secret.",
+      "properties": {
+        "name": {
+          "description": "Its name in the MCP config",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "description": "ready: it started and listed its tools; error: it is not running",
+          "enum": [
+            "ready",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "protocol_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The MCP version it speaks; null unless status is ready",
+          "title": "Protocol Version"
+        },
+        "server": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it calls itself, such as \"github-mcp 1.2.0\"; null when it does not say",
+          "title": "Server"
+        },
+        "tools": {
+          "description": "The tools the session got from it, by the session's names for them: mcp__<server>__<tool>",
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "skipped": {
+          "description": "The tools the session did not get, as \"<the server's name>: <why>\": turned off in the MCP config, denied by a rule, or a name or schema hare cannot use",
+          "items": {
+            "type": "string"
+          },
+          "title": "Skipped",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it is not running; null unless status is error",
+          "title": "Error"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "protocol_version",
+        "server",
+        "tools",
+        "skipped",
+        "error"
+      ],
+      "title": "McpServerInfo",
+      "type": "object"
+    },
     "MemoryFile": {
       "additionalProperties": false,
       "description": "An instruction or memory file the session found as it started.",
@@ -5938,6 +6177,7 @@ session.close, or hare-core shutting down, ended the session.
       "history.compacted": "#/$defs/HistoryCompactedEvent",
       "llm.replied": "#/$defs/LLMRepliedEvent",
       "llm.requested": "#/$defs/LLMRequestedEvent",
+      "mcp.loaded": "#/$defs/McpLoadedEvent",
       "memory.loaded": "#/$defs/MemoryLoadedEvent",
       "session.closed": "#/$defs/SessionClosedEvent",
       "session.created": "#/$defs/SessionCreatedEvent",
@@ -5968,6 +6208,9 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/SkillsLoadedEvent"
+    },
+    {
+      "$ref": "#/$defs/McpLoadedEvent"
     },
     {
       "$ref": "#/$defs/TurnStartedEvent"

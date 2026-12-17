@@ -445,6 +445,7 @@ class SessionRegistry:
                 opening=opening,
                 memory=memory.event(),
                 skills=skills.event(),
+                mcp=mcp.event(),
                 restored=restored,
                 compactor=agent_setup.compactor(self._config),
             )

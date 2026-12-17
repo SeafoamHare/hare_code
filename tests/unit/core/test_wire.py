@@ -15,6 +15,8 @@ from hare_code.agent.events import (
     HistoryCompacted,
     LLMReplied,
     LLMRequested,
+    McpLoaded,
+    McpServer,
     MemoryLoaded,
     MemorySource,
     Record,
@@ -169,9 +171,39 @@ SKILLS = SkillsLoaded(
 )
 
 
+MCP = McpLoaded(
+    servers=(
+        McpServer(
+            name="github",
+            status="ready",
+            protocol_version="2025-11-25",
+            server="github-mcp 1.2.0",
+            tools=("mcp__github__search_code",),
+            skipped=("delete_repository: turned off in the MCP config",),
+            error=None,
+        ),
+        McpServer(
+            name="slack",
+            status="error",
+            protocol_version=None,
+            server=None,
+            tools=(),
+            skipped=(),
+            error="MCP server slack: command not found: slack-mcp",
+        ),
+    )
+)
+
+
 def test_every_agent_event_type_is_covered() -> None:
     union = typing.get_args(typing.get_args(AgentEvent.__value__)[0])
-    assert {type(e) for e in [*ONE_OF_EACH, *SESSION_EVENTS, LOADED, SKILLS]} == set(union)
+    assert {type(e) for e in [*ONE_OF_EACH, *SESSION_EVENTS, LOADED, SKILLS, MCP]} == set(union)
+
+
+def test_mcp_loaded_carries_every_server_field_for_field() -> None:
+    got = wire_event(MCP)
+    assert isinstance(got, wire.McpLoadedEvent)
+    assert got.model_dump() == MCP.model_dump()
 
 
 def test_skills_loaded_carries_every_source_field_for_field() -> None:

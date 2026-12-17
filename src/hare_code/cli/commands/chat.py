@@ -553,6 +553,7 @@ def _local_runner(
         opening=opening,
         memory=memory.event(),
         skills=skills.event(),
+        mcp=mcp.event(),
         restored=restored,
         compactor=agent_setup.compactor(config),
     )

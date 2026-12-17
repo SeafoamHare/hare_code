@@ -35,6 +35,7 @@ from hare_code.agent.compact import CompactionError, Compactor, base_chars
 from hare_code.agent.events import (
     EventBus,
     Handler,
+    McpLoaded,
     MemoryLoaded,
     Record,
     SessionEvent,
@@ -84,6 +85,7 @@ class AgentRunner:
         opening: SessionEvent | None = None,
         memory: MemoryLoaded | None = None,
         skills: SkillsLoaded | None = None,
+        mcp: McpLoaded | None = None,
         restored: Restored | None = None,
         compactor: Compactor | None = None,
         bus: EventBus | None = None,
@@ -91,7 +93,8 @@ class AgentRunner:
         """opening: session.started, or session.resumed with `restored`, emitted at once,
         so it comes before any turn. A subscriber that comes later and wants it subscribes
         with since_seq=0. memory: memory.loaded, the files `system` was made with, emitted
-        right after it; skills: skills.loaded, the skills it found, after that.
+        right after it; skills: skills.loaded, the skills it found, after that; mcp:
+        mcp.loaded, its MCP servers and their tools, last.
 
         restored: a session resumed from its file (agent.resume). The history, the turn
         count and the seq go on from it, and its last records are in the replay buffer.
@@ -141,6 +144,8 @@ class AgentRunner:
             self._bus.emit(memory)
         if skills is not None:
             self._bus.emit(skills)
+        if mcp is not None:
+            self._bus.emit(mcp)
 
     @property
     def opening_seq(self) -> int | None:

@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from hare_code.agent.events import McpLoaded, McpServer
 from hare_code.agent.mcp.adapter import Adapted, McpArgs, adapt, hare_name
 from hare_code.agent.mcp.client import (
     CLOSE_GRACE_S,
@@ -71,6 +72,25 @@ class McpSnapshot:
 
     tools: tuple[Tool[McpArgs], ...] = ()
     servers: tuple[ServerStatus, ...] = ()
+
+    def event(self) -> McpLoaded | None:
+        """mcp.loaded for the session that gets these; None when no server is set up."""
+        if not self.servers:
+            return None
+        return McpLoaded(
+            servers=tuple(
+                McpServer(
+                    name=s.name,
+                    status=s.status,
+                    protocol_version=s.protocol_version,
+                    server=s.server,
+                    tools=s.tools,
+                    skipped=s.skipped,
+                    error=s.error,
+                )
+                for s in self.servers
+            )
+        )
 
 
 @dataclass(slots=True)

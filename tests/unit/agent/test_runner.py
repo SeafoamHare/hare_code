@@ -17,6 +17,8 @@ from hare_code.agent.compact import (
 )
 from hare_code.agent.events import (
     HistoryCompacted,
+    McpLoaded,
+    McpServer,
     MemoryLoaded,
     MemorySource,
     Record,
@@ -368,7 +370,7 @@ async def test_memory_loaded_comes_right_after_the_opening(tools: ToolRegistry) 
     assert [r.event.type for r in seen.records][:2] == ["memory.loaded", "turn.started"]
 
 
-async def test_skills_loaded_comes_after_memory_loaded_and_before_any_turn(
+async def test_skills_then_mcp_loaded_come_after_memory_loaded_and_before_any_turn(
     tools: ToolRegistry,
 ) -> None:
     opening = SessionStarted(
@@ -414,14 +416,28 @@ async def test_skills_loaded_comes_after_memory_loaded_and_before_any_turn(
         opening=opening,
         memory=memory,
         skills=skills,
+        mcp=McpLoaded(
+            servers=(
+                McpServer(
+                    name="fetch",
+                    status="ready",
+                    protocol_version="2025-11-25",
+                    server=None,
+                    tools=("mcp__fetch__fetch",),
+                    skipped=(),
+                    error=None,
+                ),
+            )
+        ),
     )
     seen = Collect()
     runner.subscribe(seen, since_seq=runner.opening_seq)
     await run(runner, "hello")
     await runner.aclose()
-    assert [r.event.type for r in seen.records][:3] == [
+    assert [r.event.type for r in seen.records][:4] == [
         "memory.loaded",
         "skills.loaded",
+        "mcp.loaded",
         "turn.started",
     ]
 

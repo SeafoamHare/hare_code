@@ -25,6 +25,8 @@ from hare_code.protocol.events import (
     HistoryCompactedEvent,
     LLMRepliedEvent,
     LLMRequestedEvent,
+    McpLoadedEvent,
+    McpServerInfo,
     MemoryFile,
     MemoryLoadedEvent,
     RoleName,
@@ -163,6 +165,28 @@ SESSION_EXAMPLES: list[Event] = [
             ),
         )
     ),
+    McpLoadedEvent(
+        servers=(
+            McpServerInfo(
+                name="github",
+                status="ready",
+                protocol_version="2025-11-25",
+                server="github-mcp 1.2.0",
+                tools=("mcp__github__search_code",),
+                skipped=("delete_repository: turned off in the MCP config",),
+                error=None,
+            ),
+            McpServerInfo(
+                name="slack",
+                status="error",
+                protocol_version=None,
+                server=None,
+                tools=(),
+                skipped=(),
+                error="MCP server slack: command not found: slack-mcp",
+            ),
+        )
+    ),
     MemoryLoadedEvent(
         sources=(
             MemoryFile(
@@ -240,6 +264,7 @@ def test_event_types_match_the_agent_events() -> None:
         "session.resumed",
         "memory.loaded",
         "skills.loaded",
+        "mcp.loaded",
         "turn.started",
         "llm.requested",
         "llm.replied",
