@@ -36,6 +36,7 @@ from hare_code.agent.events import (
     HistoryCompacted,
     LLMReplied,
     LLMRequested,
+    McpLoaded,
     MemoryLoaded,
     Record,
     SessionResumed,
@@ -85,6 +86,8 @@ def _wire_event(event: AgentEvent) -> Event:
             return wire.MemoryLoadedEvent.model_validate(event.model_dump())
         case SkillsLoaded():
             return wire.SkillsLoadedEvent.model_validate(event.model_dump())
+        case McpLoaded():
+            return wire.McpLoadedEvent.model_validate(event.model_dump())
         case TurnStarted():
             if event.skill is None:
                 return wire.TurnStartedEvent(turn=event.turn, text=event.text)

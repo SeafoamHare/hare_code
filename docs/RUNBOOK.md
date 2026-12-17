@@ -21,6 +21,7 @@
 | `HARE_INSTRUCTIONS` | `~/.hare/HARE.md` | 你自己寫給模型的指示，每個 session 都看得到。設成空字串就不讀；檔案不存在也一樣。每個 session 開始或恢復時讀一次，所以改了不用重啟 `hare-core`。透過 `hare-core` 時讀的是 `hare-core` 那邊的檔案。見下面的 [指示檔](#指示檔) |
 | `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
 | `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
+| `HARE_MCP_CONFIG` | `~/.hare/mcp.toml` | 要啟動哪些 MCP server，模型就能用它們的工具。設成空字串就關閉；檔案不存在也一樣。和 `HARE_RULES` 一樣，`hare-core` 啟動時、`hare chat --local` 開始時讀一次，改了要重啟。透過 `hare-core` 時，server 在 `hare-core` 那邊執行。見下面的 [MCP](#mcp) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
@@ -644,6 +645,70 @@ description: 使用者要寫 release notes 時用：從 git log 整理、分類�
   workspace 的 skill 必須真的在 workspace 裡（連到外面的不讀），global 的資料夾可以是連結。
 - skill 的內容會隨 session 送給 LLM 供應商：不要在裡面放秘密。子 agent 也看得到同一份索引、也能呼叫 `skill`。
 
+### MCP
+
+MCP（Model Context Protocol）server 是別人寫好的一組工具，例如操作 GitHub、抓網頁。把它寫進 `~/.hare/mcp.toml`，
+hare 就會啟動它，把它的工具交給模型（[設計](design/mcp.md)）。目前只支援在本機執行、用 stdin／stdout 溝通的 server。
+
+```toml
+# ~/.hare/mcp.toml（或 HARE_MCP_CONFIG 指定的檔案）
+[servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "${GITHUB_TOKEN}" }   # 從 hare 的環境變數取值
+
+[servers.github.tools.search_code]
+effect = "read"        # 只是查詢：不用問我
+idempotent = true
+
+[servers.github.tools.delete_repository]
+enabled = false        # 不交給模型
+
+[servers.fetch]
+command = "uvx"
+args = ["mcp-server-fetch"]
+```
+
+| 鍵 | 預設 | 說明 |
+|---|---|---|
+| `servers.<名稱>` | | 小寫字母、數字和 `-`，最長 24 字，例如 `github`。模型看到的工具名稱是 `mcp__<名稱>__<工具>` |
+| `command` | （必填） | 要執行的程式，從 `PATH` 找；`args` 是字串的陣列，不經過 shell |
+| `env` | `{}` | 給 server 的環境變數。server 從 hare 的環境只拿到 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR`（`HARE_BASH_ENV` 不算），其他都要寫在這裡。值裡的 `${VAR}` 從 hare 的環境取，所以秘密可以不寫在檔案裡 |
+| `cwd` | hare 啟動時的目錄 | 絕對路徑，或以 `~` 開頭 |
+| `timeout_s` | `60` | 一次工具呼叫最多等幾秒 |
+| `trust_annotations` | `false` | `true`：相信 server 自己說的「只讀」「重做安全」 |
+| `tools.<工具>.effect` | | `"read"`：不用問；`"system"`：要問。`<工具>` 寫 server 原本的名稱，不是 `mcp__...` |
+| `tools.<工具>.idempotent` | | `true`：重做一次安全 |
+| `tools.<工具>.enabled` | `true` | `false`：不交給模型 |
+
+- **預設每個呼叫都要你核准**，因為 hare 不知道外部的工具會做什麼。核准時看得到它要用的參數：
+
+  ```text
+    ? mcp__github__create_issue wants to: MCP server github: create_issue
+      {"body": "Steps to reproduce", "repo": "me/app", "title": "Crash on start"}
+    allow? [y] once  [a] this command for the session  [n] no >
+  ```
+
+  `a` 只放行參數完全一樣的呼叫。想讓某個工具一律不問，寫 `effect = "read"`，或在[規則檔](#規則檔)寫
+  `allow = ["mcp__github__search_code"]`；想完全不給，寫 `enabled = false`，或 `deny = ["mcp__github__delete_repository"]`。
+  MCP 工具的規則只能寫整個工具名稱，不能加 `(...)`。`--bash`、`--write` 不影響 MCP 工具。
+- **session 開始時會顯示每個 server 的狀態**；沒啟動的會另外標出原因：
+
+  ```text
+  mcp: github (12 tools), fetch (1 tool)
+  ! mcp: slack not started: command not found: slack-mcp
+  ```
+
+  沒交給模型的工具（`enabled = false`、被規則擋掉、名稱太長、跟別的工具撞名、參數格式 hare 不支援）不顯示，記在 session 檔和 trace 的 `mcp.loaded` 裡。
+- **啟動**：`hare-core` 啟動時、`hare chat --local` 開始時，所有 server 同時啟動，每個最多等 30 秒。
+  沒啟動的不影響其他 server。所有 session 共用同一組 server；改了設定檔要重啟 `hare-core` 才生效。
+- **server 中途結束**：下一次呼叫時 hare 會再啟動它，最多 3 次。正在進行的呼叫會失敗，模型會被告知它可能做到一半。
+- **server 換了工具清單**：之後新開的 session 拿到新的，已經開始的不變。
+- **log**：每個 server 寫到 stderr 的東西在 `HARE_LOG_DIR` 的 `mcp-<名稱>.log`；server 啟動不了時先看這裡。
+- **秘密**：`env` 的值只交給 server，不會出現在 log、session 檔、trace 或畫面上。
+  但 server 本身是你自己選的程式，跟在 shell 裡執行它一樣，hare 不會限制它能做什麼。
+- 工具回傳的內容會隨 session 送給 LLM 供應商。子 agent 拿不到 MCP 工具。
+
 ### 子 agent
 
 模型可以用 `agent` 工具把一塊工作交給一個新的 agent，像呼叫函式一樣：它寫的 prompt 是參數，子 agent 最後一段話是回傳值
@@ -815,6 +880,38 @@ lsof -nP -iTCP:7437 -sTCP:LISTEN
 ### `hare-core` 印出 `cannot open the trace in ...`
 
 `HARE_TRACE_DIR` 或 `--trace-dir` 的目錄無法建立，結束碼 2。改成可以寫的目錄，或者設成空字串關掉 trace。
+
+### `! mcp: github not started: command not found: npx`
+
+`command` 在 `PATH` 裡找不到。透過 `hare-core` 時，找的是 `hare-core` 的 `PATH`，不是你終端機的。
+改成絕對路徑（`which npx` 查得到），或從有這個 `PATH` 的 shell 啟動 `hare-core`。
+
+### `! mcp: github not started: did not answer initialize within 30s`
+
+server 啟動了，但 30 秒內沒回應。`npx`、`uvx` 第一次執行要先下載套件，常常超過 30 秒：先在終端機自己跑一次同樣的指令，
+等它下載完再重啟。還是不行就看 `HARE_LOG_DIR` 的 `mcp-github.log`，那裡有 server 自己印的錯誤。
+
+### `! mcp: github not started: exited (code 1)`
+
+server 啟動後馬上結束了，原因多半在 `mcp-github.log`，常見的是少了金鑰或參數不對。
+
+### `! mcp: github not started: env GITHUB_PERSONAL_ACCESS_TOKEN uses ${GITHUB_TOKEN}, which is not set`
+
+`env` 裡用到的環境變數沒有設定。透過 `hare-core` 時，要設在 `hare-core` 的環境（或它讀的 `.env`）裡，然後重啟它。
+
+### `hare: invalid config: HARE_MCP_CONFIG=~/.hare/mcp.toml: servers.github: unknown keys ['comand']`
+
+設定檔寫錯了，訊息會指出是哪個 server、哪個鍵（`hare-core` 印成 `hare-core: invalid config: ...`）。
+設定檔有錯時 `hare-core` 和 `hare chat --local` 都不會啟動，結束碼是 2。可用的鍵見 [MCP](#mcp)。
+
+### 模型收到 `MCP server github is not running: it stopped 4 times, and hare starts it again at most 3 times`
+
+server 一再結束，hare 不再重新啟動它。看 `mcp-github.log` 找原因，修好後重啟 `hare-core`（或重開 `hare chat --local`）。
+
+### 模型收到 `MCP server github exited (code 1) during the call. It may have partly completed: ...`
+
+server 在呼叫進行中結束了，hare 不知道它做了多少，所以讓模型先確認再決定要不要重做。
+下一次呼叫時 hare 會再啟動它。設了 `idempotent = true` 的工具，訊息會改成重做是安全的。
 
 ### `hare-core: cannot open the log file in ...`
 

@@ -17,6 +17,8 @@ from hare_code.agent.events import (
     HistoryCompacted,
     LLMReplied,
     LLMRequested,
+    McpLoaded,
+    McpServer,
     MemoryLoaded,
     MemorySource,
     Record,
@@ -100,6 +102,28 @@ ONE_OF_EACH: list[AgentEvent] = [
         result="No findings.",
         steps=3,
         usage=Usage(input_tokens=900, output_tokens=40),
+    ),
+    McpLoaded(
+        servers=(
+            McpServer(
+                name="github",
+                status="ready",
+                protocol_version="2025-11-25",
+                server="github-mcp 1.2.0",
+                tools=("mcp__github__search_code",),
+                skipped=("delete_repository: turned off in the MCP config",),
+                error=None,
+            ),
+            McpServer(
+                name="slack",
+                status="error",
+                protocol_version=None,
+                server=None,
+                tools=(),
+                skipped=(),
+                error="MCP server slack: command not found: slack-mcp",
+            ),
+        )
     ),
     MemoryLoaded(
         sources=(

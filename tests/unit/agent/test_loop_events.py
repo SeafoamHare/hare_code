@@ -21,6 +21,7 @@ from hare_code.agent.events import (
     HistoryCleared,
     LLMReplied,
     LLMRequested,
+    McpLoaded,
     MemoryLoaded,
     Record,
     RecordingSink,
@@ -133,7 +134,7 @@ async def test_turns_are_numbered(tools: ToolRegistry) -> None:
     await run_turn(history, "first", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=1)
     await run_turn(history, "second", llm=llm, tools=tools, system=SYSTEM, events=sink, turn=2)
 
-    no_turn = SessionSettings | MemoryLoaded | SkillsLoaded  # the runner's own
+    no_turn = SessionSettings | MemoryLoaded | SkillsLoaded | McpLoaded  # the runner's own
     assert [e.turn for e in sink.events if not isinstance(e, no_turn)] == [1] * 4 + [2] * 4
     assert not any(isinstance(e, no_turn) for e in sink.events)
 

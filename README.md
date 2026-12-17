@@ -18,6 +18,8 @@ AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新�
 記錄檔仍然一字不少，見[設計](docs/design/compaction.md)。
 模型也可以把一塊工作交給子 agent（planner、executor、reviewer）：子 agent 只拿到模型寫給它的說明，
 讀過的檔案不會回到主對話，回來的只有結論；它的工具呼叫一樣要你核准，見[設計](docs/design/subagents.md)。
+別人寫好的工具也接得上：在 `~/.hare/mcp.toml` 列出 MCP server，它們的工具就成為模型的工具（`mcp__github__search_code`），
+預設每個呼叫都要你核准，見[設計](docs/design/mcp.md)。
 
 ## 快速開始
 
@@ -155,6 +157,30 @@ session 開始時只有那一行說明進 system prompt，所以 skill 再多也
 你也可以打 `/release-notes v1.2` 直接指定。Skill 只是說明，不會讓任何工具呼叫被放行。
 不想用就設 `HARE_SKILLS_DIR=`（空字串）。格式與限制見 [RUNBOOK](docs/RUNBOOK.md#skills)。
 
+### MCP server
+
+MCP（Model Context Protocol）server 是別人寫好的一組工具。寫進 `~/.hare/mcp.toml`，hare 啟動時就會把它們一起啟動：
+
+```toml
+[servers.fetch]
+command = "uvx"
+args = ["mcp-server-fetch"]
+
+[servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "${GITHUB_TOKEN}" }   # 秘密從環境變數取，不用寫在檔案裡
+```
+
+session 開始時會顯示每個 server 拿到幾個工具，沒啟動的會標出原因：
+
+```text
+mcp: fetch (1 tool), github (12 tools)
+```
+
+hare 不知道外部的工具會做什麼，所以預設每個呼叫都要你核准；只是查詢的工具可以在設定檔標成 `effect = "read"`，
+不想給模型的標成 `enabled = false`。不想用就設 `HARE_MCP_CONFIG=`（空字串）。設定與故障排查見 [RUNBOOK](docs/RUNBOOK.md#mcp)。
+
 ### 子 agent
 
 模型可以把一塊工作交給子 agent：planner 讀程式碼、寫出計畫；executor 照計畫改檔、跑指令；reviewer 檢查改動。
@@ -233,6 +259,8 @@ src/hare_code/
   agent/        agent 迴圈：對話紀錄、LLM 介面、工具、事件匯流排；不依賴 hare_code 的其他部分
     memory.py     session 開始時讀的指示檔和記憶索引
     skills.py     session 開始時找到的 skill：索引放進 system prompt，本文按需讀
+    mcp/          MCP server：client.py 用 stdio 跟一個 server 說話，adapter.py 把它的工具變成 Tool，
+                  hub.py 在自己的 thread 上管理這個 process 的所有 server
     tasks/        任務清單：模型、依賴規則、一個任務一個 JSON 檔的 TaskStore
   core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
@@ -264,4 +292,5 @@ scripts/
 - [對話紀錄的壓縮](docs/design/compaction.md)：context 快滿時清掉舊的工具結果、摘要較早的對話，以及手動的 `/compact`
 - [Subagents](docs/design/subagents.md)（實作中）：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
+- [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

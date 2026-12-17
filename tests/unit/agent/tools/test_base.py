@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hare_code.agent.tools import Effect, Tool, ToolContext, ToolError
 
@@ -88,6 +88,17 @@ def test_spec_comes_from_the_params_model() -> None:
         "title": "Text",
         "type": "string",
     }
+
+
+def test_an_input_schema_given_is_sent_as_it_is() -> None:
+    """An MCP server's schema (docs/design/mcp.md 5.2): not rebuilt from params_model."""
+    schema: dict[str, JsonValue] = {
+        "type": "object",
+        "properties": {"q": {"$ref": "#/$defs/Query"}},
+        "$defs": {},
+    }
+    tool = Tool("search", "Search", NoteInput, note, input_schema=schema)
+    assert tool.spec().input_schema == schema
 
 
 @pytest.mark.parametrize("name", ["", "read file", "read.file", "x" * 65])

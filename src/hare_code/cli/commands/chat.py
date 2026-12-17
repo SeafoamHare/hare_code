@@ -62,6 +62,7 @@ from hare_code.agent.events import (
     SessionStarted,
 )
 from hare_code.agent.llm import LLM
+from hare_code.agent.mcp.hub import McpSnapshot
 from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
 from hare_code.agent.resume import Restored, ResumeError, open_to_resume
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS, AgentRunner
@@ -395,6 +396,7 @@ def _run_local(
     bash, write = settings.bash, settings.write
     try:
         rules = agent_setup.load_rules(config)
+        servers = agent_setup.load_mcp_config(config)
     except ConfigError as exc:
         print(f"hare: invalid config: {exc}", file=sys.stderr)
         return 2
@@ -446,37 +448,16 @@ def _run_local(
     )
     skills = agent_setup.load_skills(config.skills_dir, context.workspace, rules)
     context = dataclasses.replace(context, memory=memory, skills=skills)
-    bus = EventBus(last_seq=restored.last_seq if restored else 0)
-    runner = AgentRunner(
-        llm=llm,
-        tools=agent_setup.tool_registry(
-            config,
-            context,
-            llm=llm,
-            events=bus,
-            write=write != "off",
-            subagents=settings.subagents,
-            # Each turn has its own asyncio.run, which cancels what is left when it ends.
-            background=False,
-            restored=restored,
-        ),
-        system=system_prompt(
-            tasks=tasks is not None,
-            bash=shell is not None,
-            write=write != "off",
-            memory=memory,
-            skills=skills,
-            subagents=settings.subagents,
-        ),
-        bus=bus,
-        max_steps=settings.max_steps,
-        recorder=recorder,
-        opening=opening,
-        memory=memory.event(),
-        skills=skills.event(),
-        restored=restored,
-        compactor=agent_setup.compactor(config),
-    )
+    # Its own thread and loop: the servers outlive each turn's asyncio.run (mcp.md 6).
+    hub = agent_setup.mcp_hub(config, servers)
+    try:
+        hub.start()
+        runner = _local_runner(
+            config, settings, context, llm, recorder, opening, restored, hub.snapshot(rules)
+        )
+    except BaseException:
+        hub.close()
+        raise
 
     def show(record: Record) -> None:
         prompt.break_line()
@@ -512,16 +493,70 @@ def _run_local(
             "log_file": str(log_file) if log_file else None,
         },
     )
+    listed = {f.name for f in skills.listed}
 
     def turn(text: str) -> None:
         # Ctrl+C makes asyncio.run cancel _turn, then every task left, the turn's
         # included, and wait for them; so turn.cancelled is shown before KeyboardInterrupt.
-        asyncio.run(_turn(runner, text, {f.name for f in skills.listed}))
+        asyncio.run(_turn(runner, text, listed))
 
     try:
         return _repl(turn, interactive, input)
     finally:
-        asyncio.run(runner.aclose())  # closes the session file
+        try:
+            asyncio.run(runner.aclose())  # closes the session file
+        finally:
+            hub.close()
+
+
+def _local_runner(
+    config: Config,
+    settings: SessionSettings,
+    context: ToolContext,
+    llm: LLM,
+    recorder: JsonlRecorder | None,
+    opening: SessionStarted | SessionResumed,
+    restored: Restored | None,
+    mcp: McpSnapshot,
+) -> AgentRunner:
+    """The local chat's session, from what _run_local has read and checked."""
+    tasks, shell, memory, skills = context.tasks, context.shell, context.memory, context.skills
+    assert memory is not None and skills is not None
+    write = settings.write
+    bus = EventBus(last_seq=restored.last_seq if restored else 0)
+    return AgentRunner(
+        llm=llm,
+        tools=agent_setup.tool_registry(
+            config,
+            context,
+            llm=llm,
+            events=bus,
+            write=write != "off",
+            subagents=settings.subagents,
+            # Each turn has its own asyncio.run, which cancels what is left when it ends.
+            background=False,
+            restored=restored,
+            mcp=mcp.tools,
+        ),
+        system=system_prompt(
+            tasks=tasks is not None,
+            bash=shell is not None,
+            write=write != "off",
+            memory=memory,
+            skills=skills,
+            subagents=settings.subagents,
+            mcp=bool(mcp.tools),
+        ),
+        bus=bus,
+        max_steps=settings.max_steps,
+        recorder=recorder,
+        opening=opening,
+        memory=memory.event(),
+        skills=skills.event(),
+        mcp=mcp.event(),
+        restored=restored,
+        compactor=agent_setup.compactor(config),
+    )
 
 
 async def _turn(runner: AgentRunner, text: str, skills: Collection[str] = ()) -> None:

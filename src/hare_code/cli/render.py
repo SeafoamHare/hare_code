@@ -99,6 +99,8 @@ from hare_code.protocol.events import (
     HistoryClearedEvent,
     HistoryCompactedEvent,
     LLMRepliedEvent,
+    McpLoadedEvent,
+    McpServerInfo,
     MemoryFile,
     MemoryLoadedEvent,
     SessionResumedEvent,
@@ -268,6 +270,13 @@ class TerminalRenderer:
                 for skill in sources:
                     if skill.status == "error":
                         self._line(f"! skills: {skill.name} not loaded: {skill.error}")
+            case McpLoadedEvent(servers=servers):
+                if ready := [s for s in servers if s.status == "ready"]:
+                    self._line(f"mcp: {', '.join(_mcp_server(s) for s in ready)}")
+                for server in servers:
+                    if server.status == "error":
+                        why = _without_server(server.name, server.error or "")
+                        self._line(f"! mcp: {server.name} not started: {why}")
             case _:
                 pass  # session.started, llm.requested, and hare-core's overview events
 
@@ -366,6 +375,19 @@ class TerminalRenderer:
         if self._prefix:
             text = self._prefix + text.removeprefix("  ")
         print(visible(text), file=self._out, flush=True)
+
+
+def _mcp_server(server: McpServerInfo) -> str:
+    count = len(server.tools)
+    return f"{server.name} ({count} tool{'' if count == 1 else 's'})"
+
+
+def _without_server(name: str, error: str) -> str:
+    """The hub's "MCP server github: command not found: x", without what the line says."""
+    for prefix in (f"MCP server {name}: ", f"MCP server {name} "):
+        if error.startswith(prefix):
+            return error.removeprefix(prefix)
+    return error
 
 
 def _memory_name(source: MemoryFile) -> str:

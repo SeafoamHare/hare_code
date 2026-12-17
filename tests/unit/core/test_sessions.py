@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -30,11 +31,13 @@ from hare_code.agent.events import (
     TurnStarted,
 )
 from hare_code.agent.llm import LLM, LLMReply, ScriptedLLM, Usage
+from hare_code.agent.mcp.hub import McpHub
+from hare_code.agent.mcp.servers import ServerConfig
 from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
-from hare_code.agent.policy import parse_rules
+from hare_code.agent.policy import Rule, parse_rules
 from hare_code.agent.recorder import read_records
 from hare_code.agent.tools import ToolSpec
-from hare_code.agent_setup import system_prompt
+from hare_code.agent_setup import MCP_PROMPT, system_prompt
 from hare_code.config import Config
 from hare_code.core.dispatch import DispatchTable, RpcError
 from hare_code.core.sessions import SessionRegistry
@@ -1024,6 +1027,40 @@ async def test_without_a_tracer_the_llm_gets_no_observer(workspace: Path) -> Non
     await registry.aclose()
 
     assert observers == [None]
+
+
+async def test_a_session_gets_the_tools_of_the_mcp_servers(workspace: Path) -> None:
+    server = Path(__file__).parents[2] / "fixtures" / "fake_mcp_server.py"
+    hub = McpHub(
+        (ServerConfig(name="fake", command=sys.executable, args=(str(server),)),),
+        close_grace_s=0.5,
+    )
+    await asyncio.to_thread(hub.start)
+    llm = ScriptedLLM([assistant("done")])
+    registry = SessionRegistry(
+        Config(session_dir=None, log_dir=None),
+        make_llm=lambda choice, model, observe: (llm, "scripted"),
+        rules=(Rule("deny", "mcp__fake__crash"),),
+        mcp=hub,
+    )
+    try:
+        session_id = await create(registry, workspace)
+        connection = FakeConnection()
+        await registry.subscribe(
+            SessionSubscribeCommand(session_id=session_id, since_seq=0), connection
+        )
+        await registry.start_turn(TurnStartCommand(session_id=session_id, text="hi"), CONNECTION)
+        await connection.until("turn.finished")
+    finally:
+        await registry.aclose()
+        await asyncio.to_thread(hub.close)
+
+    assert connection.kinds[connection.kinds.index("mcp.loaded") + 1] == "turn.started"
+    names = [tool.name for tool in llm.calls[0].tools]
+    assert names[-1] == "mcp__fake__structured"
+    assert "mcp__fake__echo" in names
+    assert "mcp__fake__crash" not in names  # denied whole: not given
+    assert MCP_PROMPT in llm.calls[0].system
 
 
 # ---- the task list (docs/design/tasks.md) ----

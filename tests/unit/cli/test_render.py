@@ -21,6 +21,8 @@ from hare_code.agent.events import (
     HistoryCompacted,
     LLMReplied,
     LLMRequested,
+    McpLoaded,
+    McpServer,
     MemoryLoaded,
     MemorySource,
     Record,
@@ -186,6 +188,40 @@ def test_skills_that_are_all_unusable_print_only_what_is_wrong() -> None:
     event = SkillsLoaded(sources=(_skill("global", "broken", "error", error="not UTF-8 text"),))
     assert render(event) == "! skills: broken not loaded: not UTF-8 text\n"
     assert render(SkillsLoaded(sources=(_skill("global", "x", "denied"),))) == ""
+
+
+def _mcp(name: str, tools: int = 0, error: str | None = None) -> McpServer:
+    return McpServer(
+        name=name,
+        status="ready" if error is None else "error",
+        protocol_version=None if error else "2025-11-25",
+        server=None,
+        tools=tuple(f"mcp__{name}__t{i}" for i in range(tools)),
+        skipped=("hidden: turned off in the MCP config",),
+        error=error,
+    )
+
+
+def test_mcp_loaded_counts_each_servers_tools_in_one_line() -> None:
+    event = McpLoaded(servers=(_mcp("github", 12), _mcp("fetch", 1), _mcp("empty", 0)))
+    assert render(event) == "mcp: github (12 tools), fetch (1 tool), empty (0 tools)\n"
+
+
+def test_a_server_that_did_not_start_is_flagged_without_saying_its_name_twice() -> None:
+    event = McpLoaded(
+        servers=(
+            _mcp("github", 2),
+            _mcp("slack", error="MCP server slack: command not found: slack-mcp"),
+            _mcp("db", error="MCP server db did not answer initialize within 30s"),
+            _mcp("jira", error="env TOKEN uses ${JIRA_TOKEN}, which is not set"),
+        )
+    )
+    assert render(event) == (
+        "mcp: github (2 tools)\n"
+        "! mcp: slack not started: command not found: slack-mcp\n"
+        "! mcp: db not started: did not answer initialize within 30s\n"
+        "! mcp: jira not started: env TOKEN uses ${JIRA_TOKEN}, which is not set\n"
+    )
 
 
 def test_a_file_that_could_not_be_read_is_flagged() -> None:

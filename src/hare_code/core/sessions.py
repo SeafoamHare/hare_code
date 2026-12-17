@@ -65,6 +65,7 @@ from hare_code.agent.events import (
     TurnStarted,
 )
 from hare_code.agent.llm import LLM, Usage
+from hare_code.agent.mcp.hub import McpHub, McpSnapshot
 from hare_code.agent.openai_chat import HttpObserver
 from hare_code.agent.policy import DEFAULT_RULES, Rule
 from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
@@ -250,6 +251,7 @@ class SessionRegistry:
         instructions: Path | None = None,
         memory_dir: Path | None = None,
         skills_dir: Path | None = None,
+        mcp: McpHub | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
@@ -262,6 +264,8 @@ class SessionRegistry:
         on; a test reads none unless it says so, never the HARE.md of whoever runs it.
         memory_dir (config.memory_dir) likewise: the model's notes, and its memory tools.
         skills_dir (config.skills_dir) likewise: the user's skills, and the project ones.
+        mcp: the process's MCP servers, started already; each session gets their tools as
+        they are when it starts (docs/design/mcp.md 6). A test starts none unless it says so.
 
         tracer: hare-core's trace, when it is on. Each session then gets a SessionTrace
         that hears its events and its LLM's HTTP calls (docs/design/trace.md).
@@ -278,6 +282,7 @@ class SessionRegistry:
         self._instructions = instructions
         self._memory_dir = memory_dir
         self._skills_dir = skills_dir
+        self._mcp = mcp
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -411,6 +416,7 @@ class SessionRegistry:
             )
             skills = agent_setup.load_skills(self._skills_dir, context.workspace, self._rules)
             context = replace(context, memory=memory, skills=skills)
+            mcp = self._mcp.snapshot(self._rules) if self._mcp is not None else McpSnapshot()
             bus = EventBus(last_seq=restored.last_seq if restored else 0)
             runner = AgentRunner(
                 llm=llm,
@@ -422,6 +428,7 @@ class SessionRegistry:
                     write=writes,
                     subagents=settings.subagents,
                     restored=restored,
+                    mcp=mcp.tools,
                 ),
                 system=agent_setup.system_prompt(
                     tasks=tasks is not None,
@@ -430,6 +437,7 @@ class SessionRegistry:
                     memory=memory,
                     skills=skills,
                     subagents=settings.subagents,
+                    mcp=bool(mcp.tools),
                 ),
                 bus=bus,
                 max_steps=settings.max_steps,
@@ -437,6 +445,7 @@ class SessionRegistry:
                 opening=opening,
                 memory=memory.event(),
                 skills=skills.event(),
+                mcp=mcp.event(),
                 restored=restored,
                 compactor=agent_setup.compactor(self._config),
             )
