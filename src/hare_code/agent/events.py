@@ -24,9 +24,17 @@ Three events belong to no turn. session.started is the first record of every ses
 holds what the session was built with; session.resumed is written each time it is resumed
 from its file, with the settings it goes on with. memory.loaded follows either one when
 the session found instruction or memory files: which, not what they said.
+
+Every other event belongs to an agent, named by its `agent`: None for the session's own
+agent (the root), a path such as "1" or "1.2" for a subagent and the subagents it starts
+(docs/design/subagents.md 7). A subagent's events go to the same bus as the root's, put
+there by a TaggedSink, so the session file has the whole work in order; only the root's
+events are its history (is_root). subagent.started and subagent.finished are events of
+the agent that started the subagent, about it.
 """
 
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Literal, Protocol, Self
@@ -44,8 +52,22 @@ from pydantic import (
 from hare_code.agent.approval import Decision
 from hare_code.agent.llm import StopReason, Usage
 from hare_code.agent.messages import Message, ToolResultBlock, ToolUseBlock
+from hare_code.agent.subagents.roles import RoleName
 
 log = logging.getLogger(__name__)
+
+AGENT_PATH = r"^[1-9][0-9]*(\.[1-9][0-9]*)*$"
+"""A subagent's path: its number among those its parent started, after its parent's path."""
+
+
+def parent_path(path: str) -> str | None:
+    """The path of the agent that started the subagent at `path`; None for the root.
+
+    >>> parent_path("1.2"), parent_path("1")
+    ('1', None)
+    """
+    parent, _, _ = path.rpartition(".")
+    return parent or None
 
 
 type LLMChoice = Literal["echo", "nim"]
@@ -63,6 +85,8 @@ class SessionSettings(_Model):
     session_id: hare-core's id; `local-<pid>` for `hare chat --local`.
     model: the model the LLM uses, the configured one already filled in; None for echo.
     task_list: the name of the session's task directory; None when it has no task list.
+    subagents: it has the agent and agent_result tools. A file from before they existed
+    has no such field: its session had none, and goes on without them.
     The system prompt is not kept: it is made again from these, by the code of the day.
     """
 
@@ -74,6 +98,7 @@ class SessionSettings(_Model):
     write: ToolMode
     max_steps: PositiveInt
     task_list: str | None
+    subagents: bool = False
 
     def settings(self) -> "SessionSettings":
         """Only the settings, without the event's type."""
@@ -120,7 +145,8 @@ class MemoryLoaded(_Model):
 
 
 class _Event(_Model):
-    turn: PositiveInt  # 1 for the first turn of a session
+    turn: PositiveInt  # 1 for the first turn of a session, or of a subagent
+    agent: str | None = Field(default=None, pattern=AGENT_PATH)  # None: the root
 
 
 class TurnStarted(_Event):
@@ -272,6 +298,76 @@ class TurnCancelled(_Event):
     usage: Usage | None = None  # the calls that replied before the cancel
 
 
+type SubagentOutcome = Literal["finished", "failed", "cancelled", "lost"]
+
+
+class _SubagentEvent(_Event):
+    """An event about the subagent `id`, of the agent that started it: `turn` and `agent`
+    are that agent's, so id is always one of agent's own subagents."""
+
+    id: str = Field(pattern=AGENT_PATH)
+
+    @model_validator(mode="after")
+    def _started_by_agent(self) -> Self:
+        if parent_path(self.id) != self.agent:
+            raise ValueError(f"subagent {self.id} was not started by agent {self.agent}")
+        return self
+
+
+class SubagentStarted(_SubagentEvent):
+    """The agent's call call_id started a subagent: a new turn with an empty history, whose
+    events carry agent=id. `tools` are what it was given, its role's tools that its parent
+    has; `prompt` is all it was told."""
+
+    type: Literal["subagent.started"] = "subagent.started"
+    call_id: str = Field(min_length=1)
+    role: RoleName
+    description: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
+    background: bool
+    tools: tuple[str, ...]
+
+
+class SubagentFinished(_SubagentEvent):
+    """The subagent `id` ended; every subagent.started has one, even when the session
+    file was cut off by a crash (outcome lost, added when the session is resumed).
+
+    finished: `result` is its last text, what the agent that started it got back.
+    failed: `error` says why (the step limit, a repeated failure, the LLM).
+    cancelled: the agent that started it was cancelled or ended first.
+    lost: hare-core stopped while it ran; `error` says so.
+    steps: the LLM calls it made. usage: what they cost, not counting its own subagents,
+    which have a subagent.finished of their own; not in any turn's usage either.
+    """
+
+    type: Literal["subagent.finished"] = "subagent.finished"
+    outcome: SubagentOutcome
+    result: str | None = None
+    error: str | None = None
+    steps: NonNegativeInt
+    usage: Usage | None = None
+
+    @model_validator(mode="after")
+    def _result_or_error(self) -> Self:
+        has = (self.result is not None, self.error is not None)
+        wanted = {
+            "finished": (True, False),
+            "failed": (False, True),
+            "lost": (False, True),
+            "cancelled": (False, False),
+        }[self.outcome]
+        if has != wanted:
+            raise ValueError(
+                f"a {self.outcome} subagent has "
+                + {
+                    (True, False): "a result and no error",
+                    (False, True): "an error and no result",
+                    (False, False): "neither a result nor an error",
+                }[wanted]
+            )
+        return self
+
+
 type SessionEvent = SessionStarted | SessionResumed
 
 type AgentEvent = Annotated[
@@ -289,9 +385,23 @@ type AgentEvent = Annotated[
     | HistoryCompacted
     | TurnFinished
     | TurnFailed
-    | TurnCancelled,
+    | TurnCancelled
+    | SubagentStarted
+    | SubagentFinished,
     Field(discriminator="type"),
 ]
+
+
+def agent_of(event: AgentEvent) -> str | None:
+    """The subagent `event` is of, by its path; None for the root agent's, and for those
+    of no agent at all (session.started, memory.loaded)."""
+    return event.agent if isinstance(event, _Event) else None
+
+
+def is_root(event: AgentEvent) -> bool:
+    """Whether `event` is the session's own: of the root agent, or of no agent at all.
+    Only these make up the session's history."""
+    return agent_of(event) is None
 
 
 class Record(BaseModel):
@@ -389,3 +499,43 @@ class RecordingSink:
 
     def emit(self, event: AgentEvent) -> None:
         self.events.append(event)
+
+
+class TaggedSink:
+    """What a subagent emits to: every event of its own goes on to `parent` with
+    agent=path, so run_turn needs no idea which agent it runs.
+
+        sink = TaggedSink(bus, "1")
+        await run_turn([], prompt, turn=1, llm=llm, tools=tools, system=system, events=sink)
+
+    An event that already names an agent passes as it is: it comes from a subagent of this
+    one, whose own TaggedSink emits to this. Events of no agent (session.started) pass too.
+
+    It also keeps what run_turn does not return, for subagent.finished, from the subagent's
+    own events only:
+
+    steps: its llm.replied so far.
+    last_stop_reason: of its last llm.replied; None before the first. A final answer cut
+    off by max_tokens is still returned.
+    usage: what its turn.finished, turn.failed or turn.cancelled said it cost; None
+    before one, or when the LLM does not count tokens.
+    """
+
+    def __init__(self, parent: EventSink, path: str) -> None:
+        if not re.fullmatch(AGENT_PATH, path):
+            raise ValueError(f"not a subagent's path: {path!r}")
+        self._parent = parent
+        self.path = path
+        self.steps = 0
+        self.last_stop_reason: StopReason | None = None
+        self.usage: Usage | None = None
+
+    def emit(self, event: AgentEvent) -> None:
+        if isinstance(event, _Event) and event.agent is None:
+            if isinstance(event, LLMReplied):
+                self.steps += 1
+                self.last_stop_reason = event.stop_reason
+            elif isinstance(event, TurnFinished | TurnFailed | TurnCancelled):
+                self.usage = event.usage
+            event = event.model_copy(update={"agent": self.path})
+        self._parent.emit(event)

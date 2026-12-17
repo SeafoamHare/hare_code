@@ -53,6 +53,8 @@ from hare_code.agent.events import (
     SessionResumed,
     SessionSettings,
     SessionStarted,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -402,10 +404,14 @@ class SessionTrace:
     def on_record(self, record: Record) -> None:
         with _never_raises("tracing an event"):
             event = record.event
-            if isinstance(event, TurnStarted):
+            # The root's turn and step only: a subagent's run inside one of its calls.
+            if isinstance(event, TurnStarted) and event.agent is None:
                 self._turn, self._step = event.turn, None
-            elif isinstance(event, LLMRequested):
+            elif isinstance(event, LLMRequested) and event.agent is None:
                 self._turn, self._step = event.turn, event.step
+            detail = _detail(event)
+            if agent := getattr(event, "agent", None):
+                detail = {"agent": agent, **detail}
             self._tracer.emit(
                 EventRecord(
                     session_id=self.session_id,
@@ -413,7 +419,7 @@ class SessionTrace:
                     type=event.type,
                     turn=None if isinstance(event, SessionSettings | MemoryLoaded) else event.turn,
                     step=self._step,
-                    detail=_detail(event),
+                    detail=detail,
                 )
             )
 
@@ -516,6 +522,24 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
             return {"error": event.error[:TEXT_LIMIT], "usage": _usage(event.usage)}
         case TurnCancelled():
             return {"usage": _usage(event.usage)}
+        case SubagentStarted():
+            return {
+                "id": event.id,
+                "call_id": event.call_id,
+                "role": event.role,
+                "background": event.background,
+                "tools": list(event.tools),
+                "prompt_chars": len(event.prompt),
+            }
+        case SubagentFinished():
+            return {
+                "id": event.id,
+                "outcome": event.outcome,
+                "result_chars": None if event.result is None else len(event.result),
+                "error": None if event.error is None else event.error[:TEXT_LIMIT],
+                "steps": event.steps,
+                "usage": _usage(event.usage),
+            }
         case _:
             assert_never(event)
 

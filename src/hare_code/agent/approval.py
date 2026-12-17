@@ -20,10 +20,13 @@ Decisions:
 allows the tool), "session" (allowed earlier with allow_session), "rule" (an allow rule,
 agent/policy.py), "error". It is recorded in approval.resolved, so a session file shows
 how every command was approved.
+
+A subagent asks the same person, through tagged(): its requests name it by `agent`, so
+two agents' calls with the same id are never taken for one (docs/design/subagents.md 8).
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Literal, get_args
 
 type Decision = Literal["allow", "allow_session", "deny"]
@@ -54,6 +57,9 @@ class Shown:
 
 @dataclass(frozen=True, slots=True)
 class ApprovalRequest:
+    """agent: the subagent that asks, by its path; None for the session's own agent.
+    call_id is unique only within one agent: (agent, call_id) names the call."""
+
     turn: int
     call_id: str
     tool: str
@@ -61,6 +67,7 @@ class ApprovalRequest:
     description: str
     warnings: tuple[str, ...] = ()
     diff: str | None = None
+    agent: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +78,18 @@ class Approval:
 
 
 type Approver = Callable[[ApprovalRequest], Awaitable[Approval]]
+
+
+def tagged(approver: Approver, path: str) -> Approver:
+    """The approver of subagent `path`: `approver`, told which agent asks. A request that
+    already names one comes from a subagent of it, and passes as it is."""
+
+    async def ask(request: ApprovalRequest) -> Approval:
+        if request.agent is None:
+            request = replace(request, agent=path)
+        return await approver(request)
+
+    return ask
 
 
 async def allow_all(_: ApprovalRequest) -> Approval:

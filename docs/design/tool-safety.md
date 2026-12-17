@@ -2,6 +2,7 @@
 
 狀態：已實作（S5，分支 `S5`）：第一步，每個工具聲明三件事（[2](#2-三個聲明)–[5](#5-沒聲明的工具)）；第二步，依 `effect` 決定要不要核准
 （[6](#6-依-effect-決定要不要核准)）；第三步，依 `idempotent` 告訴模型能不能安全重做（[7](#7-依-idempotent-告訴模型能不能重做)）。
+之後補上：把工作交給子 agent 的工具怎麼聲明（[6.3](#63-委派effect-只算工具自己做的事)，S8）。
 
 前提：工具是凍結 dataclass `Tool` 的實例（`agent/tools/base.py`），由 `ToolRegistry` 統一查找、驗證、核准、限時
 （`agent/tools/registry.py`）。要不要核准，目前由每個工具自己的 `needs_approval` 決定；`read_only` 寫了但還沒人用。
@@ -78,6 +79,10 @@ READ_FILE = Tool(
 | `task_update` | `SESSION` | `True` | 設定的是值；`add_blocked_by` / `remove_blocked_by` 重複時維持原樣（[tasks 3.2](tasks.md#32-由不變量推出的決定)） |
 | `write_file` | `WORKSPACE` | `False` | `mode=append` 重做會多接一段；`create` 第二次會失敗 |
 | `bash` | `SYSTEM` | `False` | 任何指令都可能執行 |
+| `memory_read` | `READ` | `True` | 只讀記憶檔（[memory](memory.md)） |
+| `memory_write` | `SYSTEM` | `False` | 改的是 workspace 以外、之後每個 session 都會讀的檔案 |
+| `agent` | `SESSION` | `False` | 自己不改任何東西，子 agent 的呼叫各自被判定、核准（[6.3](#63-委派effect-只算工具自己做的事)）；重做會再派一個 |
+| `agent_result` | `READ` | `True` | 讀子 agent 已經說過的話，每次答案相同 |
 
 這張表也寫成測試（`tests/unit/agent/tools/test_declarations.py`）：新增工具時，要嘛把它加進表裡，要嘛測試失敗，
 沒有「忘了想」這個選項。
@@ -119,10 +124,10 @@ class Tool:
 
 | `effect` | 要不要核准 | 工具 |
 |---|---|---|
-| `READ` | 不問 | `read_file`、`list_dir`、`task_get`、`task_list` |
-| `SESSION` | 不問：只改這次對話自己的任務清單，看得到、改得回來 | `task_create`、`task_update` |
+| `READ` | 不問 | `read_file`、`list_dir`、`task_get`、`task_list`、`memory_read`、`agent_result` |
+| `SESSION` | 不問：只改這次對話自己的狀態，看得到、改得回來 | `task_create`、`task_update`、`agent`（[6.3](#63-委派effect-只算工具自己做的事)） |
 | `WORKSPACE` | 問，照 session 的模式 | `write_file` |
-| `SYSTEM` | 問，照 session 的模式 | `bash`，以及所有沒聲明的工具 |
+| `SYSTEM` | 問，照 session 的模式 | `bash`、`memory_write`（沒有自己的模式，見 6.2），以及所有沒聲明的工具 |
 
 `ToolRegistry.run` 的步驟不變，仍然是「驗證輸入之後、執行之前，`needs_approval` 的工具先問」，只是答案改由 `effect` 決定。
 工具不能再自己說「我要問」或「我不用問」：想被問，就聲明更高的 `effect`。結果和改之前完全相同：原本 `needs_approval=True`
@@ -145,6 +150,41 @@ session 的模式（`--bash`、`--write`，[files 5.1](files.md#51-每個工具�
 規則只有一條：**只有使用者明確設成 `allow` 的工具才不問，其他需要核准的都交給 `ask`。** 所以 `approver` 一定回傳一個
 approver，不再回傳 `None`；`allow_all` 只留給測試。`ToolContext.approver` 是 `None`（例如測試裡沒給）時，
 仍然一律拒絕，這是 registry 原本的行為。
+
+### 6.3 委派：effect 只算工具自己做的事
+
+> S8 加上的（[subagents 4.2](subagents.md#42-effect-為什麼是-session)）。
+
+`agent` 工具派出一個子 agent。照 2.2 的字面讀，派出 executor 最後會改到 workspace，`agent` 應該是 `WORKSPACE` 以上，每派一次都要問。
+這裡定一條例外：
+
+**工具的 `effect` 只算它自己做的事；它交給別的工具做的事，由那些工具自己聲明、自己被核准。**
+
+所以 `agent` 是 `SESSION`：它自己只在這個 session 裡多開一個 agent，其他什麼都不改。子 agent 真正會做的事，
+每一件都是它的工具呼叫，經過和父 agent 一樣的檢查：
+
+| 檢查 | 子 agent 的呼叫 |
+|---|---|
+| 有哪些工具 | 父 agent 的工具裡、角色允許的那些（`Role.allowed_tools`）。session 關掉的工具（例如 `--bash off`），子 agent 也拿不到 |
+| `Policy` 的規則 | 同一份，`deny` 照樣生效 |
+| 核准 | 同一個 approver，同樣依 `effect` 和 session 的模式；畫面上標出是哪個子 agent 在問（`[1 reviewer]`） |
+| 逾時、截斷、`idempotent` 的訊息 | 照第 7 節，和根 agent 相同 |
+
+派出時不問，理由有兩個：
+
+- **同一件事不問兩次。** 派出時核准「派一個 executor」，接著還要核准它的每次寫檔。
+- **派出時看不到會做什麼。** 能看到的只有 prompt，具體會改哪個檔、跑哪個指令，要等子 agent 提出呼叫時才知道，那時才是該問的時候。
+
+使用者還是管得到派不派：
+
+- `agent` 的 `subject` 是角色，規則 `deny = ["agent(executor)"]` 讓模型不能派 executor（[tool-policy](tool-policy.md)）。
+- `HARE_SUBAGENTS=false` 讓新的 session 根本沒有 `agent` 和 `agent_result`。
+
+**這條例外成立的條件**：交出去的工作必須回到同一個 `ToolRegistry`、同一份 `Policy`、同一個 approver。之後如果有工具把工作交給這些檢查之外的東西
+（例如另一台機器上的 agent、一個外部服務），它就不適用這條例外，要照 2.2 聲明那個東西最多能做什麼。
+
+`agent` 的 `idempotent` 是 `False`：重做會再派一個子 agent，executor 可能已經改了一半的檔案。被中斷、逾時（`SUBAGENT_TIMEOUT_S`，1800 秒）
+或當機後補上的結果，照第 7 節附上請模型先檢查的話。
 
 ## 7. 依 `idempotent` 告訴模型能不能重做
 

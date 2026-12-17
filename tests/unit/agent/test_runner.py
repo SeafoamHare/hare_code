@@ -502,3 +502,31 @@ async def test_aclose_stops_a_compaction(
 
     assert not runner.turn_running
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+async def test_a_subagent_s_turn_is_not_a_turn_of_the_session(tools: ToolRegistry) -> None:
+    """A subagent's events go through the session's bus, its turn 1 among them
+    (docs/design/subagents.md 6): the session's turns are its own agent's."""
+    from hare_code.agent.events import TurnStarted
+
+    runner = scripted(tools, assistant("hi"))
+    runner._bus.emit(TurnStarted(agent="1", turn=1, text="look"))
+    assert runner.turns == 0
+    assert runner.start_turn("hello") == 1
+    await runner.wait()
+    assert runner.turns == 1
+    await runner.aclose()
+
+
+def test_a_bus_from_outside_must_go_on_from_the_restored_seq(tools: ToolRegistry) -> None:
+    """The root Spawner is given the bus before the runner exists (agent_setup)."""
+    from hare_code.agent.events import EventBus, TurnStarted
+
+    with pytest.raises(ValueError, match="the bus goes on from seq 3, not 0"):
+        AgentRunner(llm=ScriptedLLM([]), tools=tools, system=SYSTEM, bus=EventBus(last_seq=3))
+    bus = EventBus()
+    runner = AgentRunner(llm=ScriptedLLM([]), tools=tools, system=SYSTEM, bus=bus)
+    seen: list[Record] = []
+    runner.subscribe(seen.append)
+    bus.emit(TurnStarted(agent="1", turn=1, text="a subagent's"))
+    assert [r.seq for r in seen] == [1]

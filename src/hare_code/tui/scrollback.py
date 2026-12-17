@@ -161,6 +161,7 @@ class ScrollbackTui:
         self._controller = TuiController(self, host, port, new_session, timeout=timeout)
         self._status = ""
         self._waiting: str | None = None
+        self._waiting_label: str | None = None  # the subagent that asks, if one does
         self._sending = False  # a line is on its way: Enter waits for it
         self._ending: int | None = None  # the exit code asked for before the app ran
         self._closed = False
@@ -276,7 +277,7 @@ class ScrollbackTui:
     def _prompt_text(self) -> str:
         if self._waiting is None:
             return PROMPT_TEXT
-        return prompt_for(self._waiting).lstrip()
+        return prompt_for(self._waiting, self._waiting_label).lstrip()
 
     def _status_text(self) -> str:
         return f" {self._status} │ {counts(self._controller.summaries.values())}"
@@ -326,8 +327,8 @@ class ScrollbackTui:
         self._status = visible(text)
         self._app.invalidate()
 
-    def set_waiting(self, tool: str | None) -> None:
-        self._waiting = tool
+    def set_waiting(self, tool: str | None, label: str | None = None) -> None:
+        self._waiting, self._waiting_label = tool, label
         self._app.invalidate()
 
     def inform(self, message: str, *, error: bool = False) -> None:

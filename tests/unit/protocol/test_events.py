@@ -7,10 +7,13 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
+from hare_code.agent import events as agent_events
 from hare_code.agent import llm as agent_llm
+from hare_code.agent import subagents as agent_subagents
 from hare_code.protocol.common import SessionSummary
 from hare_code.protocol.envelope import SESSION_NOT_FOUND, JsonRpcError, JsonRpcSuccess, make_error
 from hare_code.protocol.events import (
+    AGENT_PATH,
     EVENT_METHOD,
     PREVIEW_MAX_CHARS,
     ApprovalRequestedEvent,
@@ -24,12 +27,16 @@ from hare_code.protocol.events import (
     LLMRequestedEvent,
     MemoryFile,
     MemoryLoadedEvent,
+    RoleName,
     SessionClosedEvent,
     SessionCreatedEvent,
     SessionResumedEvent,
     SessionStartedEvent,
     SessionUpdatedEvent,
     StopReason,
+    SubagentFinishedEvent,
+    SubagentOutcome,
+    SubagentStartedEvent,
     TokenUsage,
     ToolCall,
     ToolFinishedEvent,
@@ -92,6 +99,20 @@ EXAMPLES: list[Event] = [
     TurnFinishedEvent(turn=1, steps=2, usage=USAGE),
     TurnFailedEvent(turn=2, error="no final answer after 8 LLM calls", usage=None),
     TurnCancelledEvent(turn=3, usage=USAGE),
+    SubagentStartedEvent(
+        turn=4,
+        id="1",
+        call_id="t4",
+        role="reviewer",
+        description="Review the diff",
+        prompt="Review the change to loop.py",
+        background=True,
+        tools=("read_file", "bash"),
+    ),
+    ToolStartedEvent(turn=1, agent="1", call=CALL),
+    SubagentFinishedEvent(
+        turn=4, id="1", outcome="failed", error="no final answer after 15 LLM calls", steps=15
+    ),
 ]
 
 
@@ -106,6 +127,7 @@ SESSION_EXAMPLES: list[Event] = [
         write="ask",
         max_steps=20,
         task_list="20261216-101530-s-1",
+        subagents=True,
     ),
     SessionResumedEvent(
         workspace="/work",
@@ -115,6 +137,7 @@ SESSION_EXAMPLES: list[Event] = [
         write="allow",
         max_steps=5,
         task_list=None,
+        subagents=False,
     ),
     MemoryLoadedEvent(
         sources=(
@@ -204,6 +227,8 @@ def test_event_types_match_the_agent_events() -> None:
         "turn.finished",
         "turn.failed",
         "turn.cancelled",
+        "subagent.started",
+        "subagent.finished",
     }
 
 
@@ -211,6 +236,7 @@ def test_llm_replied_wire_format() -> None:
     assert EXAMPLES[2].model_dump(mode="json") == {
         "type": "llm.replied",
         "turn": 1,
+        "agent": None,
         "truncated": False,
         "step": 1,
         "stop_reason": "tool_use",
@@ -235,6 +261,22 @@ def test_token_usage_has_the_agent_usage_fields() -> None:
 
 def test_stop_reason_has_the_agent_values() -> None:
     assert typing.get_args(StopReason.__value__) == typing.get_args(agent_llm.StopReason.__value__)
+
+
+def test_subagent_types_have_the_agent_values() -> None:
+    assert typing.get_args(RoleName.__value__) == typing.get_args(
+        agent_subagents.RoleName.__value__
+    )
+    assert typing.get_args(SubagentOutcome.__value__) == typing.get_args(
+        agent_events.SubagentOutcome.__value__
+    )
+    assert AGENT_PATH == agent_events.AGENT_PATH
+
+
+@pytest.mark.parametrize("path", ["0", "1.", "x", ""])
+def test_an_event_s_agent_is_a_path(path: str) -> None:
+    with pytest.raises(ValidationError, match="pattern"):
+        TurnStartedEvent(turn=1, agent=path, text="hi")
 
 
 # ---- tool.finished carries a preview, never the whole result ----
@@ -311,6 +353,7 @@ def test_event_notification_wire_format() -> None:
             "event": {
                 "type": "tool.started",
                 "turn": 1,
+                "agent": None,
                 "truncated": False,
                 "call": {"id": "t1", "name": "read_file", "input": {"path": "README.md"}},
             },

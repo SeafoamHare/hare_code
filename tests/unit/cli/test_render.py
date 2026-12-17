@@ -7,6 +7,7 @@ The tests write agent events and pass them through core.wire.wire_event, as `har
 import io
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,8 @@ from hare_code.agent.events import (
     Record,
     SessionResumed,
     SessionStarted,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -572,3 +575,192 @@ def test_a_skipped_compaction_is_said_whole() -> None:
         tokens_before=2622,
     )
     assert render(event) == f"── not compacted: {reason} ──\n"
+
+
+def test_two_agents_asking_with_one_call_id_keep_their_own_tools() -> None:
+    """A subagent's call ids may repeat its parent's (subagents.md 8.1)."""
+    asked_root = ApprovalRequested(turn=1, call_id="t1", tool="bash", command="ls", description="L")
+    asked_child = ApprovalRequested(
+        agent="1", turn=1, call_id="t1", tool="write_file", command="a.md", description="W"
+    )
+    resolved_root = ApprovalResolved(turn=1, call_id="t1", decision="allow", by="mode")
+    resolved_child = ApprovalResolved(agent="1", turn=1, call_id="t1", decision="allow", by="mode")
+    lines = render(asked_root, asked_child, resolved_root, resolved_child).splitlines()
+    assert lines[-2:] == ["  approved (--bash allow)", "    [1] approved (--write allow)"]
+
+
+# ---- subagents (docs/design/subagents.md 7.4) ----
+
+
+READ = ToolUseBlock(id="t1", name="read_file", input={"path": "src/loop.py"})
+REVIEW = ToolUseBlock(
+    id="t1",
+    name="agent",
+    input={"role": "reviewer", "description": "Review loop.py", "prompt": "Review it"},
+)
+
+
+def reviewer_started(id: str = "1", agent: str | None = None, **fields: Any) -> SubagentStarted:
+    return SubagentStarted(
+        turn=1,
+        agent=agent,
+        id=id,
+        call_id="t1",
+        role="reviewer",
+        description="Review loop.py",
+        prompt="Review it",
+        background=False,
+        tools=("read_file",),
+        **fields,
+    )
+
+
+def test_a_subagent_s_work_shows_under_the_call_that_started_it() -> None:
+    usage = Usage(input_tokens=900, output_tokens=90)
+    shown = render(
+        ToolStarted(turn=1, call=REVIEW),
+        reviewer_started(),
+        TurnStarted(turn=1, agent="1", text="Review it"),
+        LLMReplied(
+            turn=1,
+            agent="1",
+            step=1,
+            message=assistant("Let me look.", READ),
+            stop_reason="tool_use",
+            usage=usage,
+        ),
+        ToolStarted(turn=1, agent="1", call=READ),
+        ToolFinished(
+            turn=1,
+            agent="1",
+            name="read_file",
+            result=ToolResultBlock(tool_use_id="t1", content="x = 1"),
+            duration_ms=2,
+        ),
+        LLMReplied(
+            turn=1,
+            agent="1",
+            step=2,
+            message=assistant("No findings.\nThe loop is fine."),
+            stop_reason="end_turn",
+            usage=usage,
+        ),
+        TurnFinished(turn=1, agent="1", steps=2, usage=usage + usage),
+        SubagentFinished(
+            turn=1,
+            id="1",
+            outcome="finished",
+            result="No findings.\nThe loop is fine.",
+            steps=2,
+            usage=usage + usage,
+        ),
+        ToolFinished(
+            turn=1,
+            name="agent",
+            result=ToolResultBlock(tool_use_id="t1", content="No findings."),
+            duration_ms=4210,
+        ),
+    )
+    assert shown == (
+        "  -> agent reviewer: Review loop.py\n"
+        "    [1 reviewer] -> read_file path=src/loop.py\n"
+        "    [1 reviewer] ok read_file  2ms\n"
+        "    [1 reviewer] done in 2 steps\n"
+        "    [1 reviewer]   No findings.\n"
+        "    [1 reviewer]   The loop is fine.\n"
+        "    [1 reviewer]   subagent total  in 1800  out 180  cache read n/a  cache write n/a\n"
+        "  ok agent  4210ms\n"
+    )
+
+
+def test_a_grandchild_is_indented_under_its_parent() -> None:
+    executor = reviewer_started().model_copy(update={"role": "executor"})
+    shown = render(
+        executor,
+        reviewer_started(id="1.1", agent="1"),
+        ToolStarted(turn=1, agent="1.1", call=READ),
+    )
+    assert shown == "      [1.1 reviewer] -> read_file path=src/loop.py\n"
+
+
+@pytest.mark.parametrize(
+    ("ended", "line"),
+    [
+        (
+            {"outcome": "failed", "error": "the reviewer stopped: x", "steps": 1},
+            "    [1 reviewer] failed after 1 step: the reviewer stopped: x",
+        ),
+        ({"outcome": "cancelled", "steps": 0}, "    [1 reviewer] cancelled after 0 steps"),
+        (
+            {"outcome": "lost", "error": "the process ended before this subagent did", "steps": 3},
+            "    [1 reviewer] lost: the process ended before this subagent did",
+        ),
+    ],
+)
+def test_how_a_subagent_ended_without_an_answer(ended: dict[str, Any], line: str) -> None:
+    shown = render(
+        reviewer_started(),
+        TurnStarted(turn=1, agent="1", text="Review it"),
+        TurnFailed(turn=1, agent="1", error="hidden: subagent.finished says it"),
+        SubagentFinished(turn=1, id="1", **ended),
+    )
+    assert shown == f"{line}\n"
+
+
+def test_a_subagent_s_approval_is_labelled_every_line() -> None:
+    renderer_out = render(
+        reviewer_started(),
+        ApprovalRequested(
+            turn=1,
+            agent="1",
+            call_id="t2",
+            tool="bash",
+            command="uv run pytest",
+            description="Test",
+        ),
+        ApprovalResolved(turn=1, agent="1", call_id="t2", decision="allow", by="terminal"),
+    )
+    assert renderer_out == (
+        "    [1 reviewer] ? bash wants to: Test\n"
+        "    [1 reviewer]   $ uv run pytest\n"
+        "    [1 reviewer] approved (terminal)\n"
+    )
+
+
+def test_a_background_call_says_so_and_a_replay_keeps_the_roles() -> None:
+    call = REVIEW.model_copy(update={"input": {**REVIEW.input, "background": True}})
+    assert render(ToolStarted(turn=1, call=call)) == (
+        "  -> agent reviewer (in the background): Review loop.py\n"
+    )
+    out = io.StringIO()
+    renderer = TerminalRenderer(out)
+    renderer.remember(wire_event(reviewer_started()))  # shown before, replayed
+    renderer(wire_event(ToolStarted(turn=1, agent="1", call=READ)))
+    assert out.getvalue() == "    [1 reviewer] -> read_file path=src/loop.py\n"
+    assert renderer.label("1") == "[1 reviewer]"
+    assert renderer.label("2") == "[2]"
+
+
+def test_a_turn_that_leaves_subagents_running_says_so() -> None:
+    background = REVIEW.model_copy(update={"input": {**REVIEW.input, "background": True}})
+    planner = reviewer_started(id="2").model_copy(update={"role": "planner"})
+    shown = render(
+        TurnStarted(turn=1, text="review and plan"),
+        ToolStarted(turn=1, call=background),
+        reviewer_started().model_copy(update={"background": True}),
+        planner,
+        reviewer_started(id="1.1", agent="1"),  # its own: it ends with it
+        SubagentFinished(turn=1, id="2", outcome="finished", result="plan", steps=1),
+        TurnFinished(turn=1, steps=2),
+        SubagentFinished(turn=1, id="1", outcome="finished", result="ok", steps=3),
+        TurnStarted(turn=2, text="next"),
+        TurnFinished(turn=2, steps=1),
+    )
+    assert shown.splitlines()[-6:] == [
+        "  ... still running in the background: [1 reviewer]",
+        "",
+        "    [1 reviewer] done in 3 steps",
+        "    [1 reviewer]   ok",
+        "> next",
+        "",
+    ]

@@ -1353,6 +1353,7 @@ machine only, and a client that can reach it can already start turns.
 |---|---|---|---|---|
 | `session_id` | `string` | 是 |  | 長度 ≥ 1 |
 | `call_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `decision` | `"allow"` \| `"allow_session"` \| `"deny"` | 是 |  |  |
 | `reason` | `string` \| `null` | 否 | `null` | 長度 ≤ 2000 |
 
@@ -1385,6 +1386,20 @@ machine only, and a client that can reach it can already start turns.
       "minLength": 1,
       "title": "Call Id",
       "type": "string"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "As in approval.requested: a subagent's call ids may repeat its parent's, so the call is the pair. null: the session's own agent",
+      "title": "Agent"
     },
     "decision": {
       "$ref": "#/$defs/Decision"
@@ -1429,7 +1444,7 @@ machine only, and a client that can reach it can already start turns.
   "additionalProperties": false,
   "properties": {
     "accepted": {
-      "description": "false: nothing waits for this call_id any more (answered already, timed out, cancelled) or it never did",
+      "description": "false: nothing waits for this agent's call_id any more (answered already, timed out, cancelled) or it never did",
       "title": "Accepted",
       "type": "boolean"
     }
@@ -1630,6 +1645,7 @@ The first event of every session: what it was built with.
 | `write` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
 | `max_steps` | `integer` | 是 |  | > 0 |
 | `task_list` | `string` \| `null` | 是 |  |  |
+| `subagents` | `boolean` | 是 |  |  |
 | `type` | `"session.started"` | 是 | `"session.started"` |  |
 
 <details><summary>JSON Schema</summary>
@@ -1697,6 +1713,11 @@ The first event of every session: what it was built with.
       "description": "The session's task directory, under hare-core's task_dir; null for none",
       "title": "Task List"
     },
+    "subagents": {
+      "description": "It may hand work to subagents (the agent and agent_result tools)",
+      "title": "Subagents",
+      "type": "boolean"
+    },
     "type": {
       "const": "session.started",
       "default": "session.started",
@@ -1711,7 +1732,8 @@ The first event of every session: what it was built with.
     "bash",
     "write",
     "max_steps",
-    "task_list"
+    "task_list",
+    "subagents"
   ],
   "title": "SessionStartedEvent",
   "type": "object"
@@ -1737,6 +1759,7 @@ Every event before it happened before the session was last closed.
 | `write` | `"ask"` \| `"allow"` \| `"off"` | 是 |  |  |
 | `max_steps` | `integer` | 是 |  | > 0 |
 | `task_list` | `string` \| `null` | 是 |  |  |
+| `subagents` | `boolean` | 是 |  |  |
 | `type` | `"session.resumed"` | 是 | `"session.resumed"` |  |
 
 <details><summary>JSON Schema</summary>
@@ -1804,6 +1827,11 @@ Every event before it happened before the session was last closed.
       "description": "The session's task directory, under hare-core's task_dir; null for none",
       "title": "Task List"
     },
+    "subagents": {
+      "description": "It may hand work to subagents (the agent and agent_result tools)",
+      "title": "Subagents",
+      "type": "boolean"
+    },
     "type": {
       "const": "session.resumed",
       "default": "session.resumed",
@@ -1818,7 +1846,8 @@ Every event before it happened before the session was last closed.
     "bash",
     "write",
     "max_steps",
-    "task_list"
+    "task_list",
+    "subagents"
   ],
   "title": "SessionResumedEvent",
   "type": "object"
@@ -1959,6 +1988,7 @@ The user's text is in the history.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"turn.started"` | 是 | `"turn.started"` |  |
 | `text` | `string` | 是 |  |  |
@@ -1971,10 +2001,24 @@ The user's text is in the history.
   "description": "The user's text is in the history.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "truncated": {
       "default": false,
@@ -2013,6 +2057,7 @@ About to call the LLM; `step` counts calls within the turn, from 1.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `type` | `"llm.requested"` | 是 | `"llm.requested"` |  |
 | `step` | `integer` | 是 |  | > 0 |
 
@@ -2024,10 +2069,24 @@ About to call the LLM; `step` counts calls within the turn, from 1.
   "description": "About to call the LLM; `step` counts calls within the turn, from 1.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "type": {
       "const": "llm.requested",
@@ -2061,6 +2120,7 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"llm.replied"` | 是 | `"llm.replied"` |  |
 | `step` | `integer` | 是 |  | > 0 |
@@ -2178,10 +2238,24 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
   "description": "The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its calls.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "truncated": {
       "default": false,
@@ -2247,6 +2321,7 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"tool.started"` | 是 | `"tool.started"` |  |
 | `call` | `ToolCall` | 是 |  |  |
@@ -2290,10 +2365,24 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
   "additionalProperties": false,
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "truncated": {
       "default": false,
@@ -2335,6 +2424,7 @@ a command that may leave processes running, or a write that replaces a file.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"approval.requested"` | 是 | `"approval.requested"` |  |
 | `call_id` | `string` | 是 |  | 長度 ≥ 1 |
@@ -2352,10 +2442,24 @@ a command that may leave processes running, or a write that replaces a file.
   "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "truncated": {
       "default": false,
@@ -2438,6 +2542,7 @@ session runs bash without asking), "session" (allowed earlier for the session), 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `type` | `"approval.resolved"` | 是 | `"approval.resolved"` |  |
 | `call_id` | `string` | 是 |  | 長度 ≥ 1 |
 | `decision` | `"allow"` \| `"allow_session"` \| `"deny"` | 是 |  |  |
@@ -2462,10 +2567,24 @@ session runs bash without asking), "session" (allowed earlier for the session), 
   "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"rule\"\n(an allow rule of the user's; reason names it), \"error\".",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "type": {
       "const": "approval.resolved",
@@ -2524,6 +2643,7 @@ Pairs with the tool.started whose call.id is tool_use_id.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `type` | `"tool.finished"` | 是 | `"tool.finished"` |  |
 | `tool_use_id` | `string` | 是 |  | 長度 ≥ 1 |
 | `name` | `string` | 是 |  | 長度 ≥ 1 |
@@ -2541,10 +2661,24 @@ Pairs with the tool.started whose call.id is tool_use_id.
   "description": "Pairs with the tool.started whose call.id is tool_use_id.\n\n`preview` is the start of the result, at most PREVIEW_MAX_CHARS characters;\n`truncated` says whether that is all of it.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "type": {
       "const": "tool.finished",
@@ -2614,6 +2748,7 @@ to make room in its context. The session file keeps them whole.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` \| `null` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `type` | `"history.cleared"` | 是 | `"history.cleared"` |  |
 | `results` | `integer` | 是 |  | > 0 |
 | `chars_saved` | `integer` | 是 |  | ≥ 0 |
@@ -2637,6 +2772,20 @@ to make room in its context. The session file keeps them whole.
       ],
       "description": "null: asked for with session.compact, between turns",
       "title": "Turn"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "type": {
       "const": "history.cleared",
@@ -2680,6 +2829,7 @@ The summary itself is not sent: it is in the session file. Token counts are esti
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` \| `null` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"history.compacted"` | 是 | `"history.compacted"` |  |
 | `summary_chars` | `integer` \| `null` | 是 |  | ≥ 0 |
@@ -2772,6 +2922,20 @@ The summary itself is not sent: it is in the session file. Token counts are esti
       ],
       "description": "null: asked for with session.compact, between turns",
       "title": "Turn"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "truncated": {
       "default": false,
@@ -2882,6 +3046,7 @@ The LLM gave its final answer after `steps` calls. usage sums the turn's replies
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `type` | `"turn.finished"` | 是 | `"turn.finished"` |  |
 | `steps` | `integer` | 是 |  | > 0 |
 | `usage` | `TokenUsage` \| `null` | 否 | `null` |  |
@@ -2957,10 +3122,24 @@ The LLM gave its final answer after `steps` calls. usage sums the turn's replies
   "description": "The LLM gave its final answer after `steps` calls. usage sums the turn's replies.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "type": {
       "const": "turn.finished",
@@ -3005,6 +3184,7 @@ The step limit or an error ended the turn.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `truncated` | `boolean` | 否 | `false` |  |
 | `type` | `"turn.failed"` | 是 | `"turn.failed"` |  |
 | `error` | `string` | 是 |  |  |
@@ -3081,10 +3261,24 @@ The step limit or an error ended the turn.
   "description": "The step limit or an error ended the turn.",
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "truncated": {
       "default": false,
@@ -3132,6 +3326,7 @@ The step limit or an error ended the turn.
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
 | `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
 | `type` | `"turn.cancelled"` | 是 | `"turn.cancelled"` |  |
 | `usage` | `TokenUsage` \| `null` | 否 | `null` |  |
 
@@ -3205,10 +3400,24 @@ The step limit or an error ended the turn.
   "additionalProperties": false,
   "properties": {
     "turn": {
-      "description": "1 for the first turn of a session",
+      "description": "1 for the first turn of a session, or of a subagent",
       "exclusiveMinimum": 0,
       "title": "Turn",
       "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
     },
     "type": {
       "const": "turn.cancelled",
@@ -3232,6 +3441,322 @@ The step limit or an error ended the turn.
     "turn"
   ],
   "title": "TurnCancelledEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `subagent.started`
+
+#### event: `SubagentStartedEvent`
+
+The agent's call call_id started subagent `id`, a new agent that sees only `prompt`.
+Its own events follow with agent=id, from turn 1. turn and agent are the starting
+agent's.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
+| `truncated` | `boolean` | 否 | `false` |  |
+| `type` | `"subagent.started"` | 是 | `"subagent.started"` |  |
+| `id` | `string` | 是 |  |  |
+| `call_id` | `string` | 是 |  | 長度 ≥ 1 |
+| `role` | `"planner"` \| `"executor"` \| `"reviewer"` | 是 |  |  |
+| `description` | `string` | 是 |  |  |
+| `prompt` | `string` | 是 |  |  |
+| `background` | `boolean` | 是 |  |  |
+| `tools` | array[`string`] | 是 |  |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "RoleName": {
+      "enum": [
+        "planner",
+        "executor",
+        "reviewer"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The agent's call call_id started subagent `id`, a new agent that sees only `prompt`.\nIts own events follow with agent=id, from turn 1. turn and agent are the starting\nagent's.",
+  "properties": {
+    "turn": {
+      "description": "1 for the first turn of a session, or of a subagent",
+      "exclusiveMinimum": 0,
+      "title": "Turn",
+      "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
+    },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "type": {
+      "const": "subagent.started",
+      "default": "subagent.started",
+      "title": "Type",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "call_id": {
+      "minLength": 1,
+      "title": "Call Id",
+      "type": "string"
+    },
+    "role": {
+      "$ref": "#/$defs/RoleName"
+    },
+    "description": {
+      "title": "Description",
+      "type": "string"
+    },
+    "prompt": {
+      "title": "Prompt",
+      "type": "string"
+    },
+    "background": {
+      "title": "Background",
+      "type": "boolean"
+    },
+    "tools": {
+      "description": "The tools it was given",
+      "items": {
+        "type": "string"
+      },
+      "title": "Tools",
+      "type": "array"
+    }
+  },
+  "required": [
+    "turn",
+    "id",
+    "call_id",
+    "role",
+    "description",
+    "prompt",
+    "background",
+    "tools"
+  ],
+  "title": "SubagentStartedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
+### `subagent.finished`
+
+#### event: `SubagentFinishedEvent`
+
+Subagent `id` ended. finished: `result` is what the agent that started it got back;
+failed and lost (hare-core stopped while it ran): `error` says why. usage is its own,
+in no turn's usage.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `turn` | `integer` | 是 |  | > 0 |
+| `agent` | `string` \| `null` | 否 | `null` |  |
+| `truncated` | `boolean` | 否 | `false` |  |
+| `type` | `"subagent.finished"` | 是 | `"subagent.finished"` |  |
+| `id` | `string` | 是 |  |  |
+| `outcome` | `"finished"` \| `"failed"` \| `"cancelled"` \| `"lost"` | 是 |  |  |
+| `result` | `string` \| `null` | 否 | `null` |  |
+| `error` | `string` \| `null` | 否 | `null` |  |
+| `steps` | `integer` | 是 |  | ≥ 0 |
+| `usage` | `TokenUsage` \| `null` | 否 | `null` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "SubagentOutcome": {
+      "enum": [
+        "finished",
+        "failed",
+        "cancelled",
+        "lost"
+      ],
+      "type": "string"
+    },
+    "TokenUsage": {
+      "additionalProperties": false,
+      "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Read Tokens"
+        },
+        "cache_write_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Write Tokens"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Tokens"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "TokenUsage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Subagent `id` ended. finished: `result` is what the agent that started it got back;\nfailed and lost (hare-core stopped while it ran): `error` says why. usage is its own,\nin no turn's usage.",
+  "properties": {
+    "turn": {
+      "description": "1 for the first turn of a session, or of a subagent",
+      "exclusiveMinimum": 0,
+      "title": "Turn",
+      "type": "integer"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+      "title": "Agent"
+    },
+    "truncated": {
+      "default": false,
+      "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "type": {
+      "const": "subagent.finished",
+      "default": "subagent.finished",
+      "title": "Type",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "outcome": {
+      "$ref": "#/$defs/SubagentOutcome"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Result"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "steps": {
+      "minimum": 0,
+      "title": "Steps",
+      "type": "integer"
+    },
+    "usage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "turn",
+    "id",
+    "outcome",
+    "steps"
+  ],
+  "title": "SubagentFinishedEvent",
   "type": "object"
 }
 ```
@@ -3647,10 +4172,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "truncated": {
           "default": false,
@@ -3721,10 +4260,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "How the approval.requested with this call_id was answered.\n\nby: a connection (\"c3\"), \"terminal\", \"timeout\" (nobody answered in time), \"mode\" (the\nsession runs bash without asking), \"session\" (allowed earlier for the session), \"rule\"\n(an allow rule of the user's; reason names it), \"error\".",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "type": {
           "const": "approval.resolved",
@@ -3792,6 +4345,20 @@ session.close, or hare-core shutting down, ended the session.
           "description": "null: asked for with session.compact, between turns",
           "title": "Turn"
         },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
+        },
         "type": {
           "const": "history.cleared",
           "default": "history.cleared",
@@ -3834,6 +4401,20 @@ session.close, or hare-core shutting down, ended the session.
           ],
           "description": "null: asked for with session.compact, between turns",
           "title": "Turn"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "truncated": {
           "default": false,
@@ -3937,10 +4518,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its calls.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "truncated": {
           "default": false,
@@ -4000,10 +4595,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "About to call the LLM; `step` counts calls within the turn, from 1.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "type": {
           "const": "llm.requested",
@@ -4125,6 +4734,14 @@ session.close, or hare-core shutting down, ended the session.
       "title": "MemoryLoadedEvent",
       "type": "object"
     },
+    "RoleName": {
+      "enum": [
+        "planner",
+        "executor",
+        "reviewer"
+      ],
+      "type": "string"
+    },
     "SessionClosedEvent": {
       "additionalProperties": false,
       "description": "session.close, or hare-core shutting down, ended the session.",
@@ -4214,6 +4831,11 @@ session.close, or hare-core shutting down, ended the session.
           "description": "The session's task directory, under hare-core's task_dir; null for none",
           "title": "Task List"
         },
+        "subagents": {
+          "description": "It may hand work to subagents (the agent and agent_result tools)",
+          "title": "Subagents",
+          "type": "boolean"
+        },
         "type": {
           "const": "session.resumed",
           "default": "session.resumed",
@@ -4228,7 +4850,8 @@ session.close, or hare-core shutting down, ended the session.
         "bash",
         "write",
         "max_steps",
-        "task_list"
+        "task_list",
+        "subagents"
       ],
       "title": "SessionResumedEvent",
       "type": "object"
@@ -4285,6 +4908,11 @@ session.close, or hare-core shutting down, ended the session.
           "description": "The session's task directory, under hare-core's task_dir; null for none",
           "title": "Task List"
         },
+        "subagents": {
+          "description": "It may hand work to subagents (the agent and agent_result tools)",
+          "title": "Subagents",
+          "type": "boolean"
+        },
         "type": {
           "const": "session.started",
           "default": "session.started",
@@ -4299,7 +4927,8 @@ session.close, or hare-core shutting down, ended the session.
         "bash",
         "write",
         "max_steps",
-        "task_list"
+        "task_list",
+        "subagents"
       ],
       "title": "SessionStartedEvent",
       "type": "object"
@@ -4402,6 +5031,192 @@ session.close, or hare-core shutting down, ended the session.
       ],
       "type": "string"
     },
+    "SubagentFinishedEvent": {
+      "additionalProperties": false,
+      "description": "Subagent `id` ended. finished: `result` is what the agent that started it got back;\nfailed and lost (hare-core stopped while it ran): `error` says why. usage is its own,\nin no turn's usage.",
+      "properties": {
+        "turn": {
+          "description": "1 for the first turn of a session, or of a subagent",
+          "exclusiveMinimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
+        },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "subagent.finished",
+          "default": "subagent.finished",
+          "title": "Type",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SubagentOutcome"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Result"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "steps": {
+          "minimum": 0,
+          "title": "Steps",
+          "type": "integer"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "turn",
+        "id",
+        "outcome",
+        "steps"
+      ],
+      "title": "SubagentFinishedEvent",
+      "type": "object"
+    },
+    "SubagentOutcome": {
+      "enum": [
+        "finished",
+        "failed",
+        "cancelled",
+        "lost"
+      ],
+      "type": "string"
+    },
+    "SubagentStartedEvent": {
+      "additionalProperties": false,
+      "description": "The agent's call call_id started subagent `id`, a new agent that sees only `prompt`.\nIts own events follow with agent=id, from turn 1. turn and agent are the starting\nagent's.",
+      "properties": {
+        "turn": {
+          "description": "1 for the first turn of a session, or of a subagent",
+          "exclusiveMinimum": 0,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
+        },
+        "truncated": {
+          "default": false,
+          "description": "true: the event was too long for one line (MAX_LINE_BYTES), so its long strings keep only their start, or a tool call's input is left empty. The session file has it whole",
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "subagent.started",
+          "default": "subagent.started",
+          "title": "Type",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "call_id": {
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/RoleName"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "prompt": {
+          "title": "Prompt",
+          "type": "string"
+        },
+        "background": {
+          "title": "Background",
+          "type": "boolean"
+        },
+        "tools": {
+          "description": "The tools it was given",
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "turn",
+        "id",
+        "call_id",
+        "role",
+        "description",
+        "prompt",
+        "background",
+        "tools"
+      ],
+      "title": "SubagentStartedEvent",
+      "type": "object"
+    },
     "TokenUsage": {
       "additionalProperties": false,
       "description": "Tokens a completion cost, as the provider reported them. null: not reported, not 0.\n\nA copy of hare_code.agent.llm.Usage: protocol depends on nothing else in hare_code.\nA unit test fails when the two drift apart.",
@@ -4497,10 +5312,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "Pairs with the tool.started whose call.id is tool_use_id.\n\n`preview` is the start of the result, at most PREVIEW_MAX_CHARS characters;\n`truncated` says whether that is all of it.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "type": {
           "const": "tool.finished",
@@ -4568,10 +5397,24 @@ session.close, or hare-core shutting down, ended the session.
       "additionalProperties": false,
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "truncated": {
           "default": false,
@@ -4600,10 +5443,24 @@ session.close, or hare-core shutting down, ended the session.
       "additionalProperties": false,
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "type": {
           "const": "turn.cancelled",
@@ -4634,10 +5491,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "The step limit or an error ended the turn.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "truncated": {
           "default": false,
@@ -4679,10 +5550,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "The LLM gave its final answer after `steps` calls. usage sums the turn's replies.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "type": {
           "const": "turn.finished",
@@ -4727,10 +5612,24 @@ session.close, or hare-core shutting down, ended the session.
       "description": "The user's text is in the history.",
       "properties": {
         "turn": {
-          "description": "1 for the first turn of a session",
+          "description": "1 for the first turn of a session, or of a subagent",
           "exclusiveMinimum": 0,
           "title": "Turn",
           "type": "integer"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]*(\\.[1-9][0-9]*)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null: the session's own agent; else the subagent whose event it is, by its path (\"1\", \"1.2\"), as subagent.started named it",
+          "title": "Agent"
         },
         "truncated": {
           "default": false,
@@ -4771,6 +5670,8 @@ session.close, or hare-core shutting down, ended the session.
       "session.resumed": "#/$defs/SessionResumedEvent",
       "session.started": "#/$defs/SessionStartedEvent",
       "session.updated": "#/$defs/SessionUpdatedEvent",
+      "subagent.finished": "#/$defs/SubagentFinishedEvent",
+      "subagent.started": "#/$defs/SubagentStartedEvent",
       "tool.finished": "#/$defs/ToolFinishedEvent",
       "tool.started": "#/$defs/ToolStartedEvent",
       "turn.cancelled": "#/$defs/TurnCancelledEvent",
@@ -4825,6 +5726,12 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/TurnCancelledEvent"
+    },
+    {
+      "$ref": "#/$defs/SubagentStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/SubagentFinishedEvent"
     },
     {
       "$ref": "#/$defs/SessionCreatedEvent"

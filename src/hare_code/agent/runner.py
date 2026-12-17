@@ -83,6 +83,7 @@ class AgentRunner:
         memory: MemoryLoaded | None = None,
         restored: Restored | None = None,
         compactor: Compactor | None = None,
+        bus: EventBus | None = None,
     ) -> None:
         """opening: session.started, or session.resumed with `restored`, emitted at once,
         so it comes before any turn. A subscriber that comes later and wants it subscribes
@@ -96,6 +97,11 @@ class AgentRunner:
 
         compactor: makes room in the history as it nears the context window
         (agent/compact.py); None never does, and the history only grows.
+
+        bus: the session's, when something in `tools` needs it before the runner exists:
+        the root Spawner sends its subagents' events to it (agent_setup.tool_registry). It
+        must go on from restored's last seq and have nobody subscribed yet. None: one of
+        the runner's own.
         """
         # Checked here: inside the turn task an error would only show up as turn.failed.
         if max_steps < 1:
@@ -113,13 +119,16 @@ class AgentRunner:
         self._task: asyncio.Task[None] | None = None  # the running turn, or compaction
         self._compacting = False
         self._closed = False
-        self._bus = EventBus(last_seq=restored.last_seq if restored else 0)
+        last_seq = restored.last_seq if restored else 0
+        if bus is not None and bus.last_seq != last_seq:
+            raise ValueError(f"the bus goes on from seq {bus.last_seq}, not {last_seq}")
+        self._bus = bus if bus is not None else EventBus(last_seq=last_seq)
         self._buffer: deque[Record] = deque(restored.tail if restored else (), maxlen=replay_size)
         self._bus.subscribe(self._observe)
         if recorder is not None:
             self._bus.subscribe(recorder)
-        if restored is not None and restored.open_turn is not None:
-            for event in closing_events(restored.open_turn):
+        if restored is not None:
+            for event in closing_events(restored):  # what a crash left running
                 self._bus.emit(event)
         self._opening_seq: int | None = None
         if opening is not None:
@@ -224,12 +233,16 @@ class AgentRunner:
         )
 
     async def aclose(self) -> None:
-        """Cancel the running turn, wait for it, end every subscription, and close the
-        session file. Idempotent."""
+        """Cancel the running turn and the background subagents (the tools' context's
+        Spawner), wait for them, end every subscription, and close the session file.
+        Idempotent."""
         self._closed = True
         self.cancel()
         await self.wait()
-        # After the wait: turn.cancelled still reaches the subscribers.
+        subagents = self._tools.context.subagents
+        if subagents is not None:
+            await subagents.aclose()  # each ends with subagent.finished(cancelled)
+        # After the waits: turn.cancelled and subagent.finished still reach the subscribers.
         self._bus.unsubscribe_all()
         if self._recorder is not None:
             self._recorder.close()
@@ -268,8 +281,8 @@ class AgentRunner:
 
     def _observe(self, record: Record) -> None:
         self._buffer.append(record)
-        if isinstance(record.event, TurnStarted):
-            self._turns = record.event.turn
+        if isinstance(record.event, TurnStarted) and record.event.agent is None:
+            self._turns = record.event.turn  # a subagent's turns are its own
 
     def _turn_done(self, task: asyncio.Task[None]) -> None:
         # Retrieving the error here keeps asyncio from warning that it was never retrieved.

@@ -23,6 +23,7 @@
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
+| `HARE_SUBAGENTS` | `true` | 新的 session 能不能把工作交給子 agent（`agent` 和 `agent_result` 工具，角色有 planner、executor、reviewer）。`false` 就關閉。恢復的 session 照它開始時的設定，所以這之前的 session 檔恢復後也沒有子 agent。`hare chat --local` 的子 agent 不能在背景跑。透過 `hare-core` 時看 `hare-core` 的設定。見 [子 agent](#子-agent) |
 | `NVIDIA_API_KEY` | （無） | `hare chat --llm nim` 用的 NVIDIA NIM 金鑰（`nvapi-...`）。沿用 NVIDIA 自己的變數名；不會出現在 log 和錯誤訊息裡。透過 `hare-core` 對話時，金鑰要設在 `hare-core` 那邊：`hare` 從不傳送金鑰 |
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
@@ -602,6 +603,49 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
 - 記憶和指示檔一樣只是內容，不是權限，也會隨每個 session 送給 LLM 供應商：不要讓它記任何秘密。
 - 專案搬到別的路徑，目錄名的 hash 會變，記憶就找不到了；要沿用，把舊目錄改名成新的。
 
+### 子 agent
+
+模型可以用 `agent` 工具把一塊工作交給一個新的 agent，像呼叫函式一樣：它寫的 prompt 是參數，子 agent 最後一段話是回傳值
+（[subagents](design/subagents.md)）。子 agent 看不到之前的對話，它讀過的檔案、中間說的話也不會回到主對話，
+所以適合「要讀很多檔案、但只需要結論」的工作。小事模型會自己做，不必派。
+
+| 角色 | 做什麼 | 工具 | 最多幾步 | 背景 |
+|---|---|---|---|---|
+| `planner` | 讀程式碼，寫出計畫 | `read_file`、`list_dir` | 15 | 可以 |
+| `executor` | 照計畫改檔、跑指令，可以再派子 agent | 再加 `write_file`、`bash`、`agent`、`agent_result` | 30 | 不行 |
+| `reviewer` | 檢查改動，回報問題 | `read_file`、`list_dir`、`bash` | 15 | 可以 |
+
+- **工具只會更少，不會更多。** 子 agent 拿到的是 session 的工具裡、角色允許的那些：`--bash off` 的 session，reviewer 也沒有 `bash`。
+- **核准和規則照舊。** 子 agent 的每個呼叫都經過同一份規則、同一個核准，提示上標出是誰在問：
+
+  ```text
+      [1 reviewer] -> bash command=uv run pytest tests/unit description=Run the tests
+      [1 reviewer] ? bash wants to: Run the tests
+      [1 reviewer]   $ uv run pytest tests/unit
+    [1 reviewer] allow? [y] once  [a] this command for the session  [n] no >
+  ```
+
+  派子 agent 本身不問：它真正會做的事都會各自問你（[tool-safety 6.3](design/tool-safety.md#63-委派effect-只算工具自己做的事)）。
+  不想讓模型派某個角色，用[規則檔](#規則檔)：`deny = ["agent(executor)"]`。
+- **畫面上**，子 agent 的行標上 `[編號 角色]`，依深度縮排，孫 agent 的編號是 `1.1`、`1.2`。它中途說的話不顯示，
+  結束時顯示一次：`done in 3 steps` 加上它的答案，或 `failed after …`、`cancelled after …`、`lost: …`。
+- **token**：子 agent 用的 token 列在它自己的 `subagent total`，不算進 `turn total`。
+- **最多三層**：主 agent、子 agent、孫 agent。只有 executor 能再派，孫 agent 不能再派。
+- **背景**：模型可以加上 `background: true` 讓 planner 或 reviewer 在背景跑，自己先做別的，之後用 `agent_result` 拿結果。
+  一個 agent 同時最多 4 個背景子 agent。主 agent 的 turn 結束時還有背景子 agent 在跑，會多一行：
+
+  ```text
+    ... still running in the background: [1 reviewer]
+  ```
+
+  它之後的行照樣出現，可能夾在下一輪之間。這時 `hare tui` 的 session 列表顯示 `idle`，因為狀態只看主 agent 的 turn。
+  `hare chat --local` 每一輪各自跑，不能保留背景子 agent，所以那裡只有前景。
+- **取消**：Ctrl+C 取消這一輪時，前景子 agent 跟著取消；背景子 agent 會繼續跑，直到 session 關閉。
+- **恢復**：`hare-core` 在子 agent 跑到一半時停掉，恢復 session 時它會被記成 `lost`，模型要結果時會被告知要重新派。
+  恢復後新派的子 agent 接著之前的編號。
+- **開關**：`HARE_SUBAGENTS=false` 讓新的 session 沒有 `agent` 和 `agent_result`。恢復的 session 照它開始時的設定，
+  所以加上子 agent 之前錄下的 session 恢復後也沒有。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -820,6 +864,24 @@ agent 沒有回應就斷線了。
 
 等你核准的期間，那個檔案被改過了（你自己的編輯器、另一個指令），所以模型核准時給你看的 diff 已經不是真正會發生的改動。
 沒有寫入任何東西；模型會重新讀檔再寫，你會再被問一次。
+
+### 模型收到 `the executor stopped after 30 steps without an answer. It may have changed files or run commands: ...`
+
+子 agent 用完了角色的步數（planner、reviewer 15 步，executor 30 步）還沒有答案。executor 和 reviewer 可能已經改了檔案或跑了指令，
+所以訊息要模型先檢查再派下一個。步數是角色固定的，不受 `--max-steps` 影響；常遇到的話，表示交給它的工作太大，請模型拆小一點。
+
+### 模型收到 `this session cannot keep subagents running in the background; run the reviewer in the foreground.`
+
+`hare chat --local` 不能在背景跑子 agent（見[子 agent](#子-agent)）。模型會改用前景；要用背景，透過 `hare-core` 對話。
+
+### 模型收到 `4 background agents are already running (1, 2, 3, 4); wait for one with agent_result first.`
+
+一個 agent 同時最多 4 個背景子 agent。模型等其中一個結束（`agent_result` 加上 `wait: true`）再派下一個。
+
+### 畫面上 `[1 reviewer] lost: the process ended before this subagent did`
+
+`hare-core` 在這個子 agent 跑完之前停掉了（當機或被 `kill`），恢復 session 時補上這一行。
+它做到一半的事沒有結果；模型之後用 `agent_result` 問它，會被告知要重新派。
 
 ### 模型收到 `not run: your reply hit the output token limit`
 

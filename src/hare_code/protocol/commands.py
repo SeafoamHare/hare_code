@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from hare_code.protocol.common import Decision, SessionId, SessionSummary, ToolMode
+from hare_code.protocol.common import AGENT_PATH, Decision, SessionId, SessionSummary, ToolMode
 
 
 class _Payload(BaseModel):
@@ -263,6 +263,12 @@ class ToolApproveCommand(_SessionCommand):
     METHOD: ClassVar[str] = "tool.approve"
 
     call_id: str = Field(min_length=1, description="As in approval.requested")
+    agent: str | None = Field(
+        default=None,
+        pattern=AGENT_PATH,
+        description="As in approval.requested: a subagent's call ids may repeat its "
+        "parent's, so the call is the pair. null: the session's own agent",
+    )
     decision: Decision
     reason: Annotated[str, Field(max_length=2000)] | None = Field(
         default=None,
@@ -273,8 +279,8 @@ class ToolApproveCommand(_SessionCommand):
 
 class ToolApproveResult(_Payload):
     accepted: bool = Field(
-        description="false: nothing waits for this call_id any more (answered already, timed "
-        "out, cancelled) or it never did"
+        description="false: nothing waits for this agent's call_id any more (answered "
+        "already, timed out, cancelled) or it never did"
     )
 
 

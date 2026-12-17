@@ -1,8 +1,9 @@
 """EventBus: numbering, order, isolation of broken handlers; Record survives a JSON round trip."""
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 
@@ -23,13 +24,20 @@ from hare_code.agent.events import (
     SessionResumed,
     SessionSettings,
     SessionStarted,
+    SubagentFinished,
+    SubagentOutcome,
+    SubagentStarted,
+    TaggedSink,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
     TurnFailed,
     TurnFinished,
     TurnStarted,
+    is_root,
+    parent_path,
 )
+from hare_code.agent.llm import Usage
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock, assistant
 
 START = datetime(2026, 12, 7, 16, 0, tzinfo=UTC)
@@ -71,6 +79,25 @@ ONE_OF_EACH: list[AgentEvent] = [
         turns_summarized=1,
         tokens_before=99000,
         tokens_after=9000,
+    ),
+    SubagentStarted(
+        turn=1,
+        id="1",
+        call_id="t2",
+        role="reviewer",
+        description="Review the diff",
+        prompt="Review the change to loop.py",
+        background=False,
+        tools=("read_file", "list_dir", "bash"),
+    ),
+    SubagentFinished(
+        turn=1,
+        agent="1",
+        id="1.2",
+        outcome="finished",
+        result="No findings.",
+        steps=3,
+        usage=Usage(input_tokens=900, output_tokens=40),
     ),
     MemoryLoaded(
         sources=(
@@ -278,3 +305,142 @@ def test_history_compacted_has_a_summary_or_an_error() -> None:
         HistoryCompacted(summary=None, **ok)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="tokens_after"):
         HistoryCompacted(summary="s", **ok)  # type: ignore[arg-type]
+
+
+def test_a_record_written_before_subagents_is_the_root_s() -> None:
+    line = Record(seq=1, at=START, event=TurnStarted(turn=1, text="hi")).model_dump(mode="json")
+    del line["event"]["agent"]
+    record = Record.model_validate_json(json.dumps(line))
+    assert isinstance(record.event, TurnStarted)
+    assert record.event.agent is None
+
+
+def test_a_subagent_s_event_survives_a_round_trip() -> None:
+    record = Record(seq=3, at=START, event=ToolStarted(turn=1, agent="1.2", call=CALL))
+    assert Record.model_validate_json(record.model_dump_json()) == record
+
+
+@pytest.mark.parametrize("path", ["0", "01", "1.", ".1", "1..2", "a", "1.0", ""])
+def test_an_agent_path_is_numbers_from_1_joined_by_dots(path: str) -> None:
+    with pytest.raises(ValueError, match="pattern"):
+        TurnStarted(turn=1, agent=path, text="hi")
+
+
+def test_parent_path() -> None:
+    assert parent_path("1") is None
+    assert parent_path("3.12") == "3"
+    assert parent_path("1.2.3") == "1.2"
+
+
+def test_is_root() -> None:
+    assert is_root(TurnStarted(turn=1, text="hi"))
+    assert is_root(ONE_OF_EACH[-1])  # session.resumed belongs to no agent
+    assert is_root(SubagentStarted(**STARTED))  # the root's own event, about subagent 1
+    assert not is_root(TurnStarted(turn=1, agent="1", text="hi"))
+
+
+STARTED: dict[str, Any] = dict(
+    turn=1,
+    id="1",
+    call_id="t2",
+    role="planner",
+    description="d",
+    prompt="p",
+    background=True,
+    tools=(),
+)
+
+
+@pytest.mark.parametrize(("agent", "id"), [(None, "1.1"), ("1", "1"), ("1", "2.1"), ("1", "1.1.1")])
+def test_a_subagent_event_is_about_one_of_its_agent_s_own_subagents(
+    agent: str | None, id: str
+) -> None:
+    with pytest.raises(ValueError, match=f"subagent {id} was not started by agent {agent}"):
+        SubagentStarted(**{**STARTED, "agent": agent, "id": id})
+    with pytest.raises(ValueError, match="was not started by"):
+        SubagentFinished(turn=1, agent=agent, id=id, outcome="cancelled", steps=0)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "result", "error"),
+    [
+        ("finished", "done", None),
+        ("failed", None, "no final answer after 15 LLM calls"),
+        ("lost", None, "hare-core stopped while it ran"),
+        ("cancelled", None, None),
+    ],
+)
+def test_subagent_finished_carries_what_its_outcome_says(
+    outcome: SubagentOutcome, result: str | None, error: str | None
+) -> None:
+    SubagentFinished(turn=1, id="1", outcome=outcome, result=result, error=error, steps=2)
+    shape = (result is not None, error is not None)
+    combos = [(r, e) for r in (None, "done") for e in (None, "boom")]
+    wrong = [(r, e) for r, e in combos if (r is not None, e is not None) != shape]
+    assert len(wrong) == 3
+    for r, e in wrong:
+        with pytest.raises(ValueError, match=f"a {outcome} subagent has"):
+            SubagentFinished(turn=1, id="1", outcome=outcome, result=r, error=e, steps=2)
+
+
+def test_tagged_sink_names_the_subagent_on_its_events() -> None:
+    root = RecordingSink()
+    sink = TaggedSink(root, "1")
+    sink.emit(TurnStarted(turn=1, text="Review loop.py"))
+    sink.emit(ToolStarted(turn=1, call=CALL))
+    assert [event.agent for event in root.events] == ["1", "1"]  # type: ignore[union-attr]
+    assert root.events[0] == TurnStarted(turn=1, agent="1", text="Review loop.py")
+
+
+def test_tagged_sink_passes_a_deeper_subagent_s_events_as_they_are() -> None:
+    root = RecordingSink()
+    child = TaggedSink(root, "1")
+    grandchild = TaggedSink(child, "1.1")
+    grandchild.emit(TurnStarted(turn=1, text="plan"))
+    child.emit(SubagentFinished(turn=1, agent="1", id="1.1", outcome="cancelled", steps=0))
+    assert [(event.type, event.agent) for event in root.events] == [  # type: ignore[union-attr]
+        ("turn.started", "1.1"),
+        ("subagent.finished", "1"),
+    ]
+
+
+def test_tagged_sink_passes_events_of_no_agent() -> None:
+    root = RecordingSink()
+    TaggedSink(root, "2").emit(ONE_OF_EACH[-1])
+    assert root.events == [ONE_OF_EACH[-1]]
+
+
+def test_tagged_sink_keeps_the_last_stop_reason_of_its_own_replies() -> None:
+    root = RecordingSink()
+    child = TaggedSink(root, "1")
+    grandchild = TaggedSink(child, "1.1")
+    assert child.last_stop_reason is None
+    reply = assistant("Half an answer")
+    child.emit(LLMReplied(turn=1, step=1, message=reply, stop_reason="max_tokens"))
+    grandchild.emit(LLMReplied(turn=1, step=1, message=reply, stop_reason="end_turn"))
+    assert child.last_stop_reason == "max_tokens"  # the grandchild's reply is not its own
+    assert grandchild.last_stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize("path", ["", "0", "1.", "x"])
+def test_tagged_sink_needs_a_subagent_s_path(path: str) -> None:
+    with pytest.raises(ValueError, match="not a subagent's path"):
+        TaggedSink(RecordingSink(), path)
+
+
+def test_tagged_sink_counts_its_own_replies_and_keeps_its_turn_s_usage() -> None:
+    root = RecordingSink()
+    child = TaggedSink(root, "1")
+    grandchild = TaggedSink(child, "1.1")
+    used = Usage(input_tokens=5, output_tokens=1)
+    reply = assistant("ok")
+    assert (child.steps, child.usage) == (0, None)
+
+    child.emit(LLMReplied(turn=1, step=1, message=reply, stop_reason="end_turn", usage=used))
+    grandchild.emit(LLMReplied(turn=1, step=1, message=reply, stop_reason="end_turn"))
+    grandchild.emit(TurnFinished(turn=1, steps=1, usage=used + used))
+    assert (child.steps, child.usage) == (1, None)  # the grandchild's are its own
+
+    child.emit(TurnFailed(turn=1, error="x", usage=used))
+    assert (child.steps, child.usage) == (1, used)
+    assert (grandchild.steps, grandchild.usage) == (1, used + used)

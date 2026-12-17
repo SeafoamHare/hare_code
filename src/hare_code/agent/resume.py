@@ -12,9 +12,14 @@ what its events add up to, by the loop's own rules (agent/loop.py):
     tool.started    the call began
     tool.finished   the call's result, as it went into the history
     approval.*      nothing: they come between a call's tool.started and tool.finished
+    subagent.*      nothing: started and finished in an agent call, or in the background
     history.cleared the same results cleared again, by compact.clear_results
     history.compacted   its summary put in again, by compact.compacted; nothing if it failed
     other events, and the end of the records, first settle the calls still unanswered
+
+Only the root agent's events count (events.is_root). A subagent's events are in the same
+file, with agent set, but its history was never the session's: all the root got of it is
+the agent call's tool.finished (docs/design/subagents.md 7.3).
 
 Settling answers every call of the last reply in one user message, in order: its
 tool.finished result if it has one, interrupted(...) if it started, NOT_STARTED if not.
@@ -29,8 +34,10 @@ open_to_resume does the whole of it for a file: it locks the file first (JsonlRe
 so nobody else appends to it while it is read, and the recorder it returns goes on
 writing to it.
 
-A crash may also leave a turn without an end. closing_events gives what a cancel would
-have emitted, ending with turn.failed, so every turn.started in the file still has one end.
+A crash may also leave a turn without an end, and subagents that never finished.
+closing_events gives what a cancel would have emitted, with turn.failed for each turn and
+subagent.finished(outcome="lost") for each subagent, so every turn.started in the file
+still has one end and every subagent.started one subagent.finished (subagents.md 6.5).
 They change nothing in the rebuilt history.
 """
 
@@ -56,12 +63,16 @@ from hare_code.agent.events import (
     SessionResumed,
     SessionSettings,
     SessionStarted,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
     TurnFailed,
     TurnFinished,
     TurnStarted,
+    agent_of,
+    is_root,
 )
 from hare_code.agent.llm import Usage, total_usage
 from hare_code.agent.loop import NOT_STARTED, add_user_text, cut_off, interrupted
@@ -87,6 +98,8 @@ _OUTCOMES: dict[type, Outcome] = {
 
 # turn.failed's error for a turn that a crash left without an end.
 PROCESS_ENDED = "the process ended before this turn did"
+# subagent.finished's error for a subagent that a crash left running.
+SUBAGENT_LOST = "the process ended before this subagent did"
 
 
 class ResumeError(ValueError):
@@ -101,6 +114,17 @@ class OpenTurn:
     turn: int
     unfinished: tuple[ToolUseBlock, ...]  # calls that started and never finished
     usage: Usage | None  # what its replies cost, as turn.failed carries it
+    agent: str | None = None  # whose turn: None for the session's own agent
+
+
+@dataclass(frozen=True)
+class LostSubagent:
+    """A subagent the file has a subagent.started for and no subagent.finished."""
+
+    started: SubagentStarted
+    steps: int  # the LLM calls it made, as subagent.finished counts them
+    usage: Usage | None
+    open_turn: OpenTurn | None  # its turn, if it had started and not ended
 
 
 @dataclass(frozen=True)
@@ -115,6 +139,9 @@ class Restored:
     # sums them up: turns that reported no usage are left out.
     last_outcome: Outcome | None = None
     usage: Usage | None = None
+    lost: tuple[LostSubagent, ...] = ()  # in the order they started
+    # How the root's own subagents that ended did, as the file says (root_subagents).
+    subagents: tuple[SubagentFinished, ...] = ()
 
 
 class _Rebuild:
@@ -132,6 +159,8 @@ class _Rebuild:
                 self._results[result.tool_use_id] = result
             case ApprovalRequested() | ApprovalResolved():
                 pass  # between a call's tool.started and its tool.finished
+            case SubagentStarted() | SubagentFinished():
+                pass  # within an agent call, or in the background at any time
             case TurnStarted(text=text):
                 self.settle()
                 add_user_text(self.history, text)
@@ -174,11 +203,44 @@ class _Rebuild:
         return ToolResultBlock(tool_use_id=call.id, content=content, is_error=True)
 
 
+class _Run:
+    """One agent's turns as far as the records go: enough to end its last one."""
+
+    def __init__(self) -> None:
+        self.rebuild = _Rebuild()
+        self.open_turn: int | None = None
+        self.usages: list[Usage | None] = []  # of the last turn
+        self.steps = 0  # LLM calls over all its turns
+
+    def add(self, event: AgentEvent) -> None:
+        self.rebuild.add(event)
+        match event:
+            case TurnStarted(turn=turn):
+                self.open_turn, self.usages = turn, []
+            case LLMReplied(usage=usage):
+                self.usages.append(usage)
+                self.steps += 1
+            case HistoryCompacted(turn=int(), usage=Usage() as usage):
+                self.usages.append(usage)  # the loop adds a summary call's usage when it has one
+            case TurnFinished() | TurnFailed() | TurnCancelled():
+                self.open_turn = None
+            case _:
+                pass
+
+    def opened(self, agent: str | None) -> OpenTurn | None:
+        """Its turn the records have no end for, if any."""
+        if self.open_turn is None:
+            return None
+        unfinished = self.rebuild.unfinished()
+        return OpenTurn(self.open_turn, unfinished, total_usage(self.usages), agent)
+
+
 def rebuild_history(records: Iterable[Record]) -> list[Message]:
     """The history these records add up to, as the loop built it."""
     rebuild = _Rebuild()
     for record in records:
-        rebuild.add(record.event)
+        if is_root(record.event):
+            rebuild.add(record.event)
     rebuild.settle()
     return rebuild.history
 
@@ -192,58 +254,115 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
     """
     if not records or not isinstance(records[0].event, SessionStarted):
         raise ResumeError("the session file was recorded before sessions could be resumed")
-    rebuild = _Rebuild()
+    root = _Run()
+    subagents: dict[str, _Run] = {}  # by path
+    started: dict[str, SubagentStarted] = {}  # not finished yet
+    ended: list[SubagentFinished] = []  # the root's own
     settings: SessionEvent = records[0].event
     turns = 0
-    open_turn: int | None = None
-    usages: list[Usage | None] = []
     last_outcome: Outcome | None = None
     spent: Usage | None = None
     for record in records:
         event = record.event
-        rebuild.add(event)
+        match event:
+            case SubagentStarted(id=path):
+                started[path] = event
+            case SubagentFinished(id=path):
+                started.pop(path, None)
+                if event.agent is None:
+                    ended.append(event)
+            case _:
+                pass
+        agent = agent_of(event)
+        if agent is not None:  # a subagent's: its turns, usage and history are not the session's
+            subagents.setdefault(agent, _Run()).add(event)
+            continue
+        root.add(event)
         match event:
             case SessionStarted() | SessionResumed():
                 settings = event
             case TurnStarted(turn=turn):
-                turns, open_turn, usages = turn, turn, []
-            case LLMReplied(usage=usage):
-                usages.append(usage)
-            case HistoryCompacted(turn=int(), usage=Usage() as usage):
-                usages.append(usage)  # the loop adds a summary call's usage when it has one
+                turns = turn
             case HistoryCompacted(turn=None, usage=Usage() as usage):  # between turns
                 spent = usage if spent is None else spent + usage
             case TurnFinished() | TurnFailed() | TurnCancelled():
-                open_turn = None
                 last_outcome = _OUTCOMES[type(event)]
                 if event.usage is not None:
                     spent = event.usage if spent is None else spent + event.usage
             case _:
                 pass
-    unfinished = rebuild.unfinished()
-    rebuild.settle()
-    _check(rebuild.history)
+    open_turn = root.opened(None)
+    root.rebuild.settle()
+    _check(root.rebuild.history)
     return Restored(
-        history=tuple(rebuild.history),
+        history=tuple(root.rebuild.history),
         settings=settings.settings(),
         last_seq=records[-1].seq,
         turns=turns,
-        open_turn=(
-            None
-            if open_turn is None
-            else OpenTurn(turn=open_turn, unfinished=unfinished, usage=total_usage(usages))
-        ),
+        open_turn=open_turn,
         tail=tuple(records[-tail_size:]),
         last_outcome=last_outcome,
         usage=spent,
+        lost=tuple(_lost(event, subagents.get(path)) for path, event in started.items()),
+        subagents=tuple(ended),
     )
 
 
-def closing_events(open_turn: OpenTurn) -> list[AgentEvent]:
+def root_subagents(restored: Restored) -> tuple[SubagentFinished, ...]:
+    """How every subagent the root started ended: as the file says, then the ones
+    closing_events ends as lost. What the root's Spawner goes on from (its `earlier`)."""
+    closing = closing_events(restored)
+    lost = (e for e in closing if isinstance(e, SubagentFinished) and e.agent is None)
+    return restored.subagents + tuple(lost)
+
+
+def _lost(started: SubagentStarted, run: _Run | None) -> LostSubagent:
+    if run is None:  # the process ended before its turn started
+        return LostSubagent(started, steps=0, usage=None, open_turn=None)
+    return LostSubagent(started, run.steps, total_usage(run.usages), run.opened(started.id))
+
+
+def closing_events(restored: Restored) -> list[AgentEvent]:
+    """What a cancel would have emitted for whatever the records left running: each turn
+    without an end ends with turn.failed, each subagent with subagent.finished(lost).
+
+    In the order a cancel goes: a subagent's own subagents end before it, and it before
+    the call that waited for it, so that call's tool.finished comes after its end.
+    """
+    lost = {sub.started.id for sub in restored.lost}
+
+    def close(agent: str | None, open_turn: OpenTurn | None) -> list[AgentEvent]:
+        events: list[AgentEvent] = []
+        for sub in restored.lost:
+            parent = sub.started.agent
+            # The root also takes those whose parent ended: nothing else would end them.
+            if parent == agent or (agent is None and parent not in lost):
+                events += close(sub.started.id, sub.open_turn)
+                events.append(
+                    SubagentFinished(
+                        turn=sub.started.turn,
+                        agent=parent,
+                        id=sub.started.id,
+                        outcome="lost",
+                        error=SUBAGENT_LOST,
+                        steps=sub.steps,
+                        usage=sub.usage,
+                    )
+                )
+        if open_turn is not None:
+            events += _closing_turn(open_turn)
+        return events
+
+    return close(None, restored.open_turn)
+
+
+def _closing_turn(open_turn: OpenTurn) -> list[AgentEvent]:
     """What a cancel would have emitted for this turn, ending it with turn.failed."""
+    turn, agent = open_turn.turn, open_turn.agent
     events: list[AgentEvent] = [
         ToolFinished(
-            turn=open_turn.turn,
+            turn=turn,
+            agent=agent,
             name=call.name,
             result=ToolResultBlock(
                 tool_use_id=call.id, content=interrupted(is_idempotent(call.name)), is_error=True
@@ -252,7 +371,7 @@ def closing_events(open_turn: OpenTurn) -> list[AgentEvent]:
         )
         for call in open_turn.unfinished
     ]
-    events.append(TurnFailed(turn=open_turn.turn, error=PROCESS_ENDED, usage=open_turn.usage))
+    events.append(TurnFailed(turn=turn, agent=agent, error=PROCESS_ENDED, usage=open_turn.usage))
     return events
 
 

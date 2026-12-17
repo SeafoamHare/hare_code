@@ -1,5 +1,5 @@
 """What a session is built from, decided by Config: the LLM by name, its task list, its
-shell, its tools and the system prompt.
+shell, its tools, its subagents and the system prompt.
 
 `hare chat --local` and hare-core build sessions the same way, so this is shared by both
 (hare_code.agent itself never reads Config).
@@ -8,22 +8,27 @@ shell, its tools and the system prompt.
 import functools
 import tomllib
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from hare_code.agent.compact import Budget, Compactor
 from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import EventSink, SessionSettings
 from hare_code.agent.events import LLMChoice as LLMChoice
-from hare_code.agent.events import SessionSettings
 from hare_code.agent.llm import LLM
 from hare_code.agent.memory import Memory
 from hare_code.agent.openai_chat import HttpObserver, OpenAIChatLLM
 from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, parse_rules
+from hare_code.agent.resume import Restored, root_subagents
+from hare_code.agent.subagents.spawner import MAX_BACKGROUND, Spawner
 from hare_code.agent.tasks import TaskStore
 from hare_code.agent.tools import (
     Tool,
     ToolContext,
+    ToolRegistry,
+    agent_tools,
     bash_tools,
     default_tools,
     memory_tools,
@@ -71,6 +76,17 @@ WRITE_PROMPT = (
     "the first part, then mode=append for the rest. Give every write a short description: "
     "the user may have to approve it. If the user denies a write, do not make it another "
     "way; ask them, or do something else."
+)
+
+# Added when the session may start subagents (docs/design/subagents.md 9).
+AGENT_PROMPT = (
+    "You can hand work to a subagent with agent. It starts with nothing but your prompt, "
+    "so write it as a whole brief: the goal, the files, what you already know, and what to "
+    "report back. Use a planner to look around and plan before a large change, an executor "
+    "for a well-defined change whose reading would fill your context, and a reviewer to "
+    "check a change with fresh eyes. Do small things yourself: a subagent is a whole new "
+    "conversation. Planners and reviewers can run in the background (background=true) "
+    "while you go on; get their answers with agent_result before you finish."
 )
 
 # Where the guard notes what it killed (agent/tools/bash_guard.py), in config.log_dir.
@@ -160,10 +176,13 @@ def policy(rules: Sequence[Rule], modes: Mapping[str, ToolMode]) -> Policy:
     return Policy(rules=tuple(rules), allowed_tools=allowed)
 
 
-def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[Any], ...]:
+def session_tools(
+    context: ToolContext, *, write: bool = False, subagents: bool = False
+) -> tuple[Tool[Any], ...]:
     """The built-in tools, the task tools when the session has a task list, bash when it
-    has a shell, write_file when it may write (its write mode is not off), and the memory
-    tools when it has a memory directory."""
+    has a shell, write_file when it may write (its write mode is not off), the memory
+    tools when it has a memory directory, and agent and agent_result when it may start
+    subagents."""
     tools = default_tools()
     if context.tasks is not None:
         tools += task_tools()
@@ -173,11 +192,55 @@ def session_tools(context: ToolContext, *, write: bool = False) -> tuple[Tool[An
         tools += write_tools()
     if context.memory is not None and context.memory.root is not None:
         tools += memory_tools()
+    if subagents:
+        tools += agent_tools()
     return tools
 
 
+def tool_registry(
+    config: Config,
+    context: ToolContext,
+    *,
+    llm: LLM,
+    events: EventSink,
+    write: bool = False,
+    subagents: bool = False,
+    background: bool = True,
+    restored: Restored | None = None,
+) -> ToolRegistry:
+    """The session's tools (session_tools), ready to run. With subagents, the context gets
+    the root Spawner (docs/design/subagents.md 9), which gives each subagent these tools
+    as far as its role allows.
+
+    events: the session's bus, which the AgentRunner is then given: the subagents' events
+    go to it. background: whether the root may keep subagents running between its turns;
+    `hare chat --local` cannot, since each of its turns has an event loop of its own.
+    restored: the session resumed; its subagents' numbers go on, and their answers stay.
+    """
+    tools = session_tools(context, write=write, subagents=subagents)
+    if subagents:
+        memory = context.memory
+        spawner = Spawner(
+            llm=llm,
+            tools=tools,
+            context=context,
+            events=events,
+            system_tail=memory.render() if memory is not None else "",
+            compactor=lambda: compactor(config),
+            max_background=MAX_BACKGROUND if background else 0,
+            earlier=root_subagents(restored) if restored is not None else (),
+        )
+        context = replace(context, subagents=spawner)
+    return ToolRegistry(tools, context)
+
+
 def system_prompt(
-    *, tasks: bool, bash: bool = False, write: bool = False, memory: Memory | None = None
+    *,
+    tasks: bool,
+    bash: bool = False,
+    write: bool = False,
+    memory: Memory | None = None,
+    subagents: bool = False,
 ) -> str:
     """The fixed parts for the tools the session has, then what `memory` adds
     (docs/design/memory.md 4.2): the same for the whole session, so it caches well."""
@@ -190,6 +253,8 @@ def system_prompt(
         parts.append(WRITE_PROMPT)
     if memory is not None and memory.root is not None:
         parts.append(MEMORY_PROMPT)
+    if subagents:
+        parts.append(AGENT_PROMPT)
     if memory is not None and (text := memory.render()):
         parts.append(text)
     return "\n\n".join(parts)

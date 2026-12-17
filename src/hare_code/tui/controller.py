@@ -65,6 +65,7 @@ from hare_code.protocol.common import Decision, SessionSummary
 from hare_code.protocol.events import (
     ApprovalRequestedEvent,
     ApprovalResolvedEvent,
+    CallKey,
     EventParams,
     SessionClosedEvent,
     SessionCreatedEvent,
@@ -72,6 +73,7 @@ from hare_code.protocol.events import (
     TurnCancelledEvent,
     TurnFailedEvent,
     TurnFinishedEvent,
+    call_key,
 )
 from hare_code.rpc_client import AgentUnavailable, ClientError, RpcCallError, RpcClient
 from hare_code.tui import table
@@ -110,8 +112,9 @@ class View(Protocol):
 
     def set_status(self, text: str) -> None: ...
 
-    def set_waiting(self, tool: str | None) -> None:
-        """The tool whose call waits for an answer in the watched session, or None."""
+    def set_waiting(self, tool: str | None, label: str | None = None) -> None:
+        """The tool whose call waits for an answer in the watched session, or None; and
+        the label of the subagent that asks (None: the session's own agent)."""
 
     def inform(self, message: str, *, error: bool = False) -> None:
         """Something the user should know that is not part of the transcript."""
@@ -162,7 +165,7 @@ class TuiController:
         self._shown: dict[str, int] = {}
         self._seen_seq = 0  # the last event of the watched session taken in since watching
         # The watched session's tool calls that wait for approval, oldest first.
-        self._approvals: dict[str, ApprovalRequestedEvent] = {}
+        self._approvals: dict[CallKey, ApprovalRequestedEvent] = {}
         self._watched_any = False
         # Overview events that arrive before the snapshot is in; then None.
         self._early: list[EventParams] | None = []
@@ -183,7 +186,7 @@ class TuiController:
         return self._watching
 
     @property
-    def approvals(self) -> Mapping[str, ApprovalRequestedEvent]:
+    def approvals(self) -> Mapping[CallKey, ApprovalRequestedEvent]:
         return self._approvals
 
     @property
@@ -416,24 +419,30 @@ class TuiController:
         self._track_approval(params.event)
 
     def _track_approval(self, event: object) -> None:
-        before = bool(self._approvals)
+        before = next(iter(self._approvals), None)  # the call the prompt asks about
         match event:
-            case ApprovalRequestedEvent(call_id=call_id):
-                self._approvals[call_id] = event
-            case ApprovalResolvedEvent(call_id=call_id):
-                self._approvals.pop(call_id, None)
+            case ApprovalRequestedEvent():
+                self._approvals[call_key(event)] = event
+            case ApprovalResolvedEvent():
+                self._approvals.pop(call_key(event), None)
             case _ if isinstance(event, TURN_ENDS):
-                self._approvals.clear()  # cancelled while waiting: no answer comes
+                # Cancelled while waiting: no answer comes for what that agent asked.
+                self._approvals = {k: e for k, e in self._approvals.items() if k[0] != event.agent}
             case _:
                 return
-        if bool(self._approvals) != before:
+        # Another call is asked about: none, or the next once the first is answered.
+        if next(iter(self._approvals), None) != before:
             self._show_waiting()
 
     def _show_waiting(self) -> None:
         waiting = next(iter(self._approvals.values()), None)
-        self._view.set_waiting(None if waiting is None else waiting.tool)
+        label = None
+        if waiting is not None and waiting.agent is not None:
+            label = self.renderer.label(waiting.agent)
+        self._view.set_waiting(None if waiting is None else waiting.tool, label)
         if waiting is not None:
-            self._view.set_status("A tool call waits for approval: answer y, a or n [why] below")
+            whose = "A tool call" if label is None else f"A tool call of {label}"
+            self._view.set_status(f"{whose} waits for approval: answer y, a or n [why] below")
         elif self._watching is not None and self._watching in self._summaries:
             self._show_status(self._watching)
 
@@ -444,9 +453,10 @@ class TuiController:
         if decision is None:
             self._view.inform("Answer y, a or n (n can take a reason: n use uv instead)")
             return False
-        call_id = next(iter(self._approvals))
+        agent, call_id = next(iter(self._approvals))
         command = ToolApproveCommand(
             session_id=session_id,
+            agent=agent,
             call_id=call_id,
             decision=decision,
             reason=denied(why) if decision == "deny" else None,

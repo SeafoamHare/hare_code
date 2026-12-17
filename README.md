@@ -2,7 +2,7 @@
 
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
-目前在 **S7**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
 工具有讀檔的 `read_file`、看目錄的 `list_dir`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
 AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
@@ -15,6 +15,8 @@ AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新�
 也有自己的記憶：用 `memory_read`、`memory_write` 記下下次還用得到的事，每次寫入都要你核准，見[設計](docs/design/memory.md)。
 對話聊久了、快超過模型一次讀得進的量時，先清掉舊的工具結果，還不夠就把較早的對話換成摘要；
 記錄檔仍然一字不少，見[設計](docs/design/compaction.md)。
+模型也可以把一塊工作交給子 agent（planner、executor、reviewer）：子 agent 只拿到模型寫給它的說明，
+讀過的檔案不會回到主對話，回來的只有結論；它的工具呼叫一樣要你核准，見[設計](docs/design/subagents.md)。
 
 ## 快速開始
 
@@ -135,6 +137,24 @@ memory: ~/.hare/HARE.md, HARE.md, project/MEMORY.md
 寫之前先給你看 diff。專案的筆記只有這個專案的 session 看得到；全域的（`global/`）每個專案都看得到，所以每次都要你核准。
 指示和記憶只是說明，不會讓任何工具呼叫被放行。設定與規則見 [RUNBOOK](docs/RUNBOOK.md#指示檔)。
 
+### 子 agent
+
+模型可以把一塊工作交給子 agent：planner 讀程式碼、寫出計畫；executor 照計畫改檔、跑指令；reviewer 檢查改動。
+子 agent 只拿到模型寫給它的說明，看不到之前的對話；它讀過的檔案也不會進到主對話，回來的只有它最後的那段話，
+所以主對話的 context 不會被塞滿。畫面上，子 agent 的每一行都標出是誰：
+
+```text
+  -> agent reviewer: Review the change to loop.py
+    [1 reviewer] -> read_file path=src/hare_code/agent/loop.py
+    [1 reviewer] ok read_file  2ms
+    [1 reviewer] done in 2 steps
+    [1 reviewer]   No findings.
+  ok agent  4210ms
+```
+
+子 agent 的工具呼叫和平常一樣要你核准，規則一樣生效，提示上會標出是哪個子 agent 在問。
+不想用就設 `HARE_SUBAGENTS=false`。角色、背景執行和限制見 [RUNBOOK](docs/RUNBOOK.md#子-agent)。
+
 ### 終端機介面
 
 `hare tui` 也連到 `hare-core`，可以看 `hare-core` 裡所有的 session（包括其他終端機的 `hare chat` 開的），
@@ -223,4 +243,5 @@ scripts/
 - [工具呼叫的判定](docs/design/tool-policy.md)：一個 Policy 依使用者的規則放行、拒絕或問人
 - [記憶的分層](docs/design/memory.md)：global、project、session 三層；人寫的指示和模型寫的記憶
 - [對話紀錄的壓縮](docs/design/compaction.md)：context 快滿時清掉舊的工具結果、摘要較早的對話，以及手動的 `/compact`
+- [Subagents](docs/design/subagents.md)（實作中）：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

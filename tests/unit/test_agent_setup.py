@@ -1,16 +1,27 @@
 """What a session is built from: its task list, its tools and its system prompt."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import BaseModel, SecretStr
 
-from hare_code.agent.events import SessionSettings
+from hare_code.agent.echo_llm import EchoLLM
+from hare_code.agent.events import (
+    RecordingSink,
+    SessionSettings,
+    SubagentFinished,
+    SubagentStarted,
+)
+from hare_code.agent.llm import ScriptedLLM
 from hare_code.agent.memory import Memory
+from hare_code.agent.messages import assistant
 from hare_code.agent.openai_chat import OpenAIChatLLM
 from hare_code.agent.policy import DEFAULT_RULES, Policy, Rule, Ruling
-from hare_code.agent.tools import Tool, ToolContext
+from hare_code.agent.resume import LostSubagent, Restored, root_subagents
+from hare_code.agent.tools import Tool, ToolContext, ToolError, ToolRegistry
 from hare_code.agent_setup import (
+    AGENT_PROMPT,
     MEMORY_PROMPT,
     SYSTEM_PROMPT,
     TASKS_PROMPT,
@@ -24,8 +35,9 @@ from hare_code.agent_setup import (
     session_tools,
     system_prompt,
     task_store,
+    tool_registry,
 )
-from hare_code.config import Config, ConfigError, ToolMode
+from hare_code.config import Config, ConfigError, ToolMode, load_config
 
 
 class _NoInput(BaseModel):
@@ -273,3 +285,131 @@ def test_compaction_comes_from_the_context_size() -> None:
     assert made is not None
     assert (made.budget.context_tokens, made.budget.reply_tokens) == (32_000, 8192)
     assert compactor(Config(context_tokens=0)) is None
+
+
+# ---- subagents (docs/design/subagents.md 9) ----
+
+
+def test_a_session_with_subagents_gets_agent_and_agent_result_last(tmp_path: Path) -> None:
+    tools = session_tools(ToolContext(tmp_path), subagents=True)
+    assert [t.name for t in tools][-2:] == ["agent", "agent_result"]
+    assert "agent" not in [t.name for t in session_tools(ToolContext(tmp_path))]
+
+
+def test_the_agent_prompt_comes_before_what_memory_adds(tmp_path: Path) -> None:
+    (tmp_path / "HARE.md").write_text("use uv\n")
+    memory = load_memory(None, None, tmp_path, DEFAULT_RULES)
+    prompt = system_prompt(tasks=False, subagents=True, memory=memory)
+    assert prompt.startswith(f"{SYSTEM_PROMPT}\n\n{AGENT_PROMPT}\n\n")
+    assert prompt.endswith("use uv")
+    assert AGENT_PROMPT not in system_prompt(tasks=False)
+
+
+def registry_for(tmp_path: Path, **fields: Any) -> ToolRegistry:
+    return tool_registry(
+        Config(context_tokens=0),
+        ToolContext(tmp_path),
+        llm=EchoLLM(),
+        events=RecordingSink(),
+        **fields,
+    )
+
+
+def test_without_subagents_the_context_has_no_spawner(tmp_path: Path) -> None:
+    registry = registry_for(tmp_path)
+    assert registry.context.subagents is None
+    assert "agent" not in [spec.name for spec in registry.specs()]
+
+
+async def test_the_root_spawner_has_the_session_s_tools_and_bus(tmp_path: Path) -> None:
+    (tmp_path / "HARE.md").write_text("use uv\n")
+    memory = load_memory(None, None, tmp_path, DEFAULT_RULES)
+    events = RecordingSink()
+    llm = ScriptedLLM([assistant("the plan")])
+    registry = tool_registry(
+        Config(context_tokens=0),
+        ToolContext(tmp_path, memory=memory),
+        llm=llm,
+        events=events,
+        subagents=True,
+    )
+    spawner = registry.context.subagents
+    assert spawner is not None and spawner.path is None
+
+    assert await spawner.run("planner", "p", "Plan it") == "the plan"
+    assert llm.calls[0].system.endswith("use uv")  # the project's instructions go along
+    [started] = [e for e in events.events if isinstance(e, SubagentStarted)]
+    assert started.tools == ("read_file", "list_dir")
+
+
+def test_without_background_the_root_says_to_run_in_the_foreground(tmp_path: Path) -> None:
+    spawner = registry_for(tmp_path, subagents=True, background=False).context.subagents
+    assert spawner is not None
+    with pytest.raises(ToolError) as refused:
+        spawner.start("reviewer", "r", "Review it")
+    assert str(refused.value) == (
+        "this session cannot keep subagents running in the background; run the reviewer in "
+        "the foreground."
+    )
+
+
+async def test_a_resumed_session_s_subagents_go_on_from_its_file(tmp_path: Path) -> None:
+    restored = Restored(
+        history=(),
+        settings=SessionSettings(**SETTINGS),
+        last_seq=9,
+        turns=1,
+        open_turn=None,
+        tail=(),
+        subagents=(SubagentFinished(turn=1, id="1", outcome="finished", result="x", steps=1),),
+        lost=(
+            LostSubagent(
+                SubagentStarted(
+                    turn=1,
+                    id="2",
+                    call_id="t2",
+                    role="planner",
+                    description="p",
+                    prompt="Plan",
+                    background=True,
+                    tools=(),
+                ),
+                steps=0,
+                usage=None,
+                open_turn=None,
+            ),
+        ),
+    )
+    assert [(e.id, e.outcome) for e in root_subagents(restored)] == [
+        ("1", "finished"),
+        ("2", "lost"),
+    ]
+    spawner = registry_for(tmp_path, subagents=True, restored=restored).context.subagents
+    assert spawner is not None
+    assert spawner.start("planner", "p", "Plan again") == "3"
+    await spawner.aclose()
+
+
+SETTINGS = dict[str, Any](
+    session_id="s-1",
+    workspace="/work",
+    llm="echo",
+    model=None,
+    bash="ask",
+    write="ask",
+    max_steps=20,
+    task_list=None,
+)
+
+
+def test_a_session_file_from_before_subagents_resumes_without_them() -> None:
+    recorded = SessionSettings.model_validate(SETTINGS)  # no subagents field
+    assert recorded.subagents is False
+    assert resumed_settings(recorded, Config(subagents=True)).subagents is False
+    with_them = recorded.model_copy(update={"subagents": True})
+    assert resumed_settings(with_them, Config(subagents=False)).subagents is True
+
+
+def test_hare_subagents_turns_them_off() -> None:
+    assert load_config({"HARE_SUBAGENTS": "false"}).subagents is False
+    assert load_config({}).subagents is True

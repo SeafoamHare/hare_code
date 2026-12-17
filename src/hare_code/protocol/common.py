@@ -3,11 +3,15 @@
 They live apart so that neither module has to import the other.
 """
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, model_validator
 
 type SessionId = Annotated[str, Field(min_length=1)]
+
+# A subagent's path ("1", "1.2"): a copy of hare_code.agent.events.AGENT_PATH, kept equal
+# by a unit test. An event's `agent` and tool.approve's carry it.
+AGENT_PATH: Final = r"^[1-9][0-9]*(\.[1-9][0-9]*)*$"
 
 
 class _Model(BaseModel):

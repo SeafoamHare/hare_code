@@ -49,11 +49,13 @@ from hare_code.protocol.common import Decision
 from hare_code.protocol.events import (
     ApprovalRequestedEvent,
     ApprovalResolvedEvent,
+    CallKey,
     EventParams,
     TurnCancelledEvent,
     TurnFailedEvent,
     TurnFinishedEvent,
     TurnStartedEvent,
+    call_key,
 )
 from hare_code.rpc_client import AgentUnavailable, ClientError, EventHandler, RpcClient
 
@@ -69,9 +71,9 @@ class RemoteSession:
         self._on_event = on_event
         self._timeout = timeout
         self._ask = ask
-        # approval.requested not resolved yet, by call_id; and those already asked about
-        self._pending: dict[str, ApprovalRequestedEvent] = {}
-        self._asked: set[str] = set()
+        # approval.requested not resolved yet, by call; and those already asked about
+        self._pending: dict[CallKey, ApprovalRequestedEvent] = {}
+        self._asked: set[CallKey] = set()
         self._client: RpcClient | None = None
         self._created: SessionCreatedResult | None = None
         # The newest turn hare-core said started, and the newest it said ended.
@@ -168,15 +170,18 @@ class RemoteSession:
         if self._created is None or params.session_id != self.session_id:
             return  # not ours (this connection subscribes to nothing else)
         event = params.event
-        if isinstance(event, TurnStartedEvent):
+        # The turns counted are the session's own: a subagent's run inside one of them.
+        if isinstance(event, TurnStartedEvent) and event.agent is None:
             self._started = max(self._started, event.turn)
         elif isinstance(event, TURN_ENDS):
-            self._ended = max(self._ended, event.turn)
-            self._pending.clear()  # a cancelled turn resolves nothing
+            if event.agent is None:
+                self._ended = max(self._ended, event.turn)
+            # A cancelled turn resolves nothing it was asking.
+            self._pending = {k: e for k, e in self._pending.items() if k[0] != event.agent}
         elif isinstance(event, ApprovalRequestedEvent):
-            self._pending[event.call_id] = event
+            self._pending[call_key(event)] = event
         elif isinstance(event, ApprovalResolvedEvent):
-            self._pending.pop(event.call_id, None)
+            self._pending.pop(call_key(event), None)
         self._on_event(params)
         self._changed.set()
 
@@ -186,7 +191,7 @@ class RemoteSession:
                 raise AgentUnavailable(f"the connection {self._lost}")
             waiting = [e for c, e in self._pending.items() if c not in self._asked]
             if self._ask is not None and waiting:
-                self._asked.add(waiting[0].call_id)
+                self._asked.add(call_key(waiting[0]))
                 await self._answer(waiting[0])
                 continue
             self._changed.clear()
@@ -198,7 +203,7 @@ class RemoteSession:
         asking = asyncio.ensure_future(self._ask(request))
         try:
             while not asking.done():
-                if request.call_id not in self._pending or self._lost is not None:
+                if call_key(request) not in self._pending or self._lost is not None:
                     return  # answered by another client, timed out, or hare-core is gone
                 self._changed.clear()
                 changed = asyncio.ensure_future(self._changed.wait())
@@ -209,10 +214,14 @@ class RemoteSession:
             decision, reason = asking.result()
         finally:
             asking.cancel()
-        if request.call_id not in self._pending:
+        if call_key(request) not in self._pending:
             return
         command = ToolApproveCommand(
-            session_id=self.session_id, call_id=request.call_id, decision=decision, reason=reason
+            session_id=self.session_id,
+            agent=request.agent,
+            call_id=request.call_id,
+            decision=decision,
+            reason=reason,
         )
         # accepted: false means another answer got there first; approval.resolved says whose.
         await self._call(ToolApproveCommand.METHOD, command, ToolApproveResult)

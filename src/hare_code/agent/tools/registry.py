@@ -50,6 +50,7 @@ from hare_code.agent.policy import Ruling, Subject, call_key
 from hare_code.agent.tools.base import (
     CURRENT_CALL_ID,
     CURRENT_SHOWN,
+    CURRENT_TURN,
     Tool,
     ToolContext,
     ToolError,
@@ -164,6 +165,7 @@ class ToolRegistry:
 
         deadline = asyncio.timeout(tool.timeout_s)
         token = CURRENT_CALL_ID.set(call.id)
+        turn_token = CURRENT_TURN.set(turn)
         shown_token = CURRENT_SHOWN.set(shown)
         try:
             async with deadline:
@@ -179,6 +181,7 @@ class ToolRegistry:
             return _crashed(call, tool, exc)
         finally:
             CURRENT_SHOWN.reset(shown_token)
+            CURRENT_TURN.reset(turn_token)
             CURRENT_CALL_ID.reset(token)
         return ToolResultBlock(tool_use_id=call.id, content=self._cap(output))
 

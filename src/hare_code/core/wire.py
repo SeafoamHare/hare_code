@@ -14,6 +14,8 @@ need and a line could not carry:
   with its full length and whether the preview is all of it. The whole result stays in
   the history and the session file.
 
+A subagent's events keep their `agent`, so a display can tell them from the root's.
+
 event_line is the last guard before the socket: a client cannot read a line longer than
 MAX_LINE_BYTES and drops the connection, and it would do so again on every replay. The
 limit on a request does not help, since the event wraps the same text in more bytes.
@@ -38,6 +40,8 @@ from hare_code.agent.events import (
     Record,
     SessionResumed,
     SessionStarted,
+    SubagentFinished,
+    SubagentStarted,
     ToolFinished,
     ToolStarted,
     TurnCancelled,
@@ -65,6 +69,12 @@ def to_wire(record: Record, session_id: str) -> EventParams:
 
 
 def wire_event(event: AgentEvent) -> Event:
+    out = _wire_event(event)
+    agent: str | None = getattr(event, "agent", None)  # None too for events of no agent
+    return out if agent is None else out.model_copy(update={"agent": agent})
+
+
+def _wire_event(event: AgentEvent) -> Event:
     match event:
         case SessionStarted():
             return wire.SessionStartedEvent.model_validate(_settings(event))
@@ -143,6 +153,27 @@ def wire_event(event: AgentEvent) -> Event:
             )
         case TurnCancelled():
             return wire.TurnCancelledEvent(turn=event.turn, usage=wire_usage(event.usage))
+        case SubagentStarted():
+            return wire.SubagentStartedEvent(
+                turn=event.turn,
+                id=event.id,
+                call_id=event.call_id,
+                role=event.role,
+                description=event.description,
+                prompt=event.prompt,
+                background=event.background,
+                tools=event.tools,
+            )
+        case SubagentFinished():
+            return wire.SubagentFinishedEvent(
+                turn=event.turn,
+                id=event.id,
+                outcome=event.outcome,
+                result=event.result,
+                error=event.error,
+                steps=event.steps,
+                usage=wire_usage(event.usage),
+            )
         case _:
             assert_never(event)
 
@@ -212,6 +243,13 @@ def _cut(params: EventParams, limit: int, *, drop_inputs: bool = False) -> Event
             update = {
                 "error": None if error is None else error[:limit],
                 "focus": None if focus is None else focus[:limit],
+            }
+        case wire.SubagentStartedEvent(description=description, prompt=prompt):
+            update = {"description": description[:limit], "prompt": prompt[:limit]}
+        case wire.SubagentFinishedEvent(result=result, error=error):
+            update = {
+                "result": None if result is None else result[:limit],
+                "error": None if error is None else error[:limit],
             }
         case wire.ApprovalRequestedEvent(command=command, description=description, diff=diff):
             update = {
