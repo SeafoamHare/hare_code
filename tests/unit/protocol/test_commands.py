@@ -13,6 +13,8 @@ from hare_code.protocol.commands import (
     PingCommand,
     PongResult,
     SessionCloseCommand,
+    SessionCompactCommand,
+    SessionCompactResult,
     SessionCreateCommand,
     SessionCreatedResult,
     SessionSubscribeCommand,
@@ -140,6 +142,7 @@ def test_s2_method_names() -> None:
         "session.subscribe",
         "session.unsubscribe",
         "session.close",
+        "session.compact",
         "turn.start",
         "turn.cancel",
         "tool.approve",
@@ -267,3 +270,12 @@ def test_s2_result_round_trip(model: type[BaseModel], result: dict[str, object])
 def test_s2_result_rejects_invalid(model: type[BaseModel], result: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         model.model_validate(result)
+
+
+def test_session_compact_focus_is_optional_and_bounded() -> None:
+    assert SessionCompactCommand(session_id="s-1").focus is None
+    assert SessionCompactCommand(session_id="s-1", focus="the API").focus == "the API"
+    with pytest.raises(ValidationError):
+        SessionCompactCommand(session_id="s-1", focus="x" * 2001)
+    with pytest.raises(ValidationError):
+        SessionCompactResult(turns_summarized=0)

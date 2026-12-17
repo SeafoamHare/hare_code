@@ -256,3 +256,20 @@ def test_bash_settings_are_read() -> None:
 def test_bad_bash_env_says_what_is_wrong() -> None:
     with pytest.raises(ConfigError, match="no wildcards"):
         load_config({"HARE_BASH_ENV": "JAVA_*"})
+
+
+def test_context_tokens_default_and_off() -> None:
+    assert load_config({}).context_tokens == 128_000
+    assert load_config({"HARE_CONTEXT_TOKENS": "0"}).context_tokens == 0
+    assert load_config({"HARE_CONTEXT_TOKENS": "32000"}).context_tokens == 32_000
+
+
+@pytest.mark.parametrize("tokens", ["4096", "1000"])
+def test_the_context_must_leave_room_for_the_reply(tokens: str) -> None:
+    with pytest.raises(ConfigError, match=r"HARE_CONTEXT_TOKENS.*HARE_NIM_MAX_TOKENS"):
+        load_config({"HARE_CONTEXT_TOKENS": tokens, "HARE_NIM_MAX_TOKENS": "4096"})
+
+
+def test_a_negative_context_is_refused() -> None:
+    with pytest.raises(ConfigError, match="HARE_CONTEXT_TOKENS"):
+        load_config({"HARE_CONTEXT_TOKENS": "-1"})

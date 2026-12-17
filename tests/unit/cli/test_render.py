@@ -10,11 +10,14 @@ from pathlib import Path
 
 import pytest
 
+from hare_code.agent.compact import CANCELLED, SKIPPED
 from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
     EventBus,
+    HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -340,10 +343,10 @@ async def test_replay_prints_exactly_what_the_live_run_printed(tmp_path: Path) -
 
     with JsonlRecorder(session) as recorder:
         bus.subscribe(recorder)
-        await run_turn(history, "README?", llm=llm, tools=tools, system="s", events=bus)
+        await run_turn(history, "README?", llm=llm, tools=tools, system="s", events=bus, turn=1)
         with pytest.raises(MaxStepsExceededError):
             await run_turn(
-                history, "nope?", llm=llm, tools=tools, system="s", events=bus, max_steps=1
+                history, "nope?", llm=llm, tools=tools, system="s", events=bus, max_steps=1, turn=2
             )
 
     replay = io.StringIO()
@@ -501,3 +504,71 @@ def test_no_event_sends_control_characters_to_the_terminal(event: AgentEvent) ->
     text = render(event)
     assert inert(text)
     assert "\\x1b[2K" in text
+
+
+def test_cleared_results_show_as_one_line() -> None:
+    event = HistoryCleared(turn=3, call_ids=("t1", "t2"), chars_saved=182000)
+    assert render(event) == "── cleared 2 old tool results (182000 characters) to save context ──\n"
+    one = HistoryCleared(turn=3, call_ids=("t1",), chars_saved=900)
+    assert render(one) == "── cleared 1 old tool result (900 characters) to save context ──\n"
+
+
+def test_a_compaction_shows_as_one_line_and_what_it_cost() -> None:
+    event = HistoryCompacted(
+        turn=15,
+        summary="s",
+        kept_from=40,
+        turns_summarized=14,
+        tokens_before=96_400,
+        tokens_after=8_600,
+        usage=Usage(input_tokens=48000, output_tokens=900),
+    )
+    assert render(event) == (
+        "── compacted: 14 earlier turns summarized, ~96k -> ~9k tokens ──\n"
+        "  summary  in 48000  out 900  cache read n/a  cache write n/a\n"
+    )
+    one = event.model_copy(update={"turns_summarized": 1, "tokens_after": 800, "usage": None})
+    assert render(one) == "── compacted: 1 earlier turn summarized, ~96k -> ~800 tokens ──\n"
+
+
+def test_a_failed_compaction_says_why_and_that_the_turn_goes_on() -> None:
+    event = HistoryCompacted(
+        turn=3,
+        summary=None,
+        error="RuntimeError: 503 Service Unavailable\nmore detail",
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=900,
+    )
+    assert render(event) == (
+        "── compaction failed: RuntimeError: 503 Service Unavailable...; going on without it ──\n"
+    )
+
+
+def test_a_compaction_cancelled_between_turns_says_nothing_changed() -> None:
+    event = HistoryCompacted(
+        turn=None,
+        summary=None,
+        error=CANCELLED,
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=900,
+    )
+    assert render(event) == "── compaction cancelled; the history is as it was ──\n"
+
+
+def test_a_skipped_compaction_is_said_whole() -> None:
+    """It explains what fills the context, so it is not cut to one short line."""
+    reason = (
+        "the earlier turns are 1% of each call, too little to summarize; the system prompt "
+        "and tool specs are 97%: is the context (3000 tokens) the model's?"
+    )
+    event = HistoryCompacted(
+        turn=2,
+        summary=None,
+        error=f"{SKIPPED}{reason}",
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=2622,
+    )
+    assert render(event) == f"── not compacted: {reason} ──\n"

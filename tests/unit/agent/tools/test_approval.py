@@ -245,7 +245,7 @@ async def test_events_come_between_tool_started_and_finished(tmp_path: Path) -> 
     llm = ScriptedLLM([assistant(call("ls")), assistant("done")])
     sink = RecordingSink()
     tools = registry(tmp_path, allow_all)
-    await run_turn([], "go", llm=llm, tools=tools, system="s", events=sink)
+    await run_turn([], "go", llm=llm, tools=tools, system="s", events=sink, turn=1)
     kinds = [e.type for e in sink.events if isinstance(e, ToolStarted | ToolFinished)] or []
     order = [
         e.type
@@ -268,6 +268,7 @@ async def test_the_same_denial_three_times_ends_the_turn(tmp_path: Path) -> None
             tools=registry(tmp_path, Answers(deny, deny, deny)),
             system="s",
             events=sink,
+            turn=1,
         )
     assert isinstance(sink.events[-1], TurnFailed)
     assert ran == []

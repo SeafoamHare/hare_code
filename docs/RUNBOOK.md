@@ -27,6 +27,7 @@
 | `HARE_NIM_MODEL` | `z-ai/glm-5.3-flash` | `--llm nim` 用哪個模型；`--model` 優先 |
 | `HARE_NIM_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI 相容 Chat Completions API 的位址 |
 | `HARE_NIM_MAX_TOKENS` | `4096` | 模型一次回覆最多幾個 token（256 到 65536）。回覆被這個上限截斷時，裡面的工具呼叫都不執行，見[故障排查](#模型收到-not-run-your-reply-hit-the-output-token-limit)；常常發生就調高 |
+| `HARE_CONTEXT_TOKENS` | `128000` | 模型的 context window 有多少 token：hare 不知道每個模型的大小，由這裡說。必須大於 `HARE_NIM_MAX_TOKENS`。估計下一次呼叫超過可用空間的 60% 時，較舊的大型工具結果在模型看到的內容裡換成一行說明（session 檔照樣保有原文），清完還超過 80%，就把最近兩輪之前的對話換成摘要，見 [context 快滿時](#context-快滿時)。`0`：都不做 |
 
 優先順序，高的先：
 
@@ -87,6 +88,50 @@ cp .env.example .env
 - 從管線輸入（`hare chat < questions.txt`）時不顯示提示字元，每一句顯示成 `> 內容`，
   輸出和 `hare replay` 一模一樣。
 
+#### context 快滿時
+
+模型一次讀得進的 token 有上限（context window），而每一輪都把整段對話重新送一次，聊久了、讀了很多檔案就會超過，
+供應商會回錯誤，這一輪失敗。hare 在每次呼叫模型之前估計這次要送多少 token，快滿時先替它騰出空間
+（[設計](design/compaction.md)）：
+
+1. **超過可用空間的 60%：清掉舊的工具結果。** 最新的 6 個結果、模型還沒讀過的結果、不到 500 字元的結果都不動；
+   其餘的在模型看到的內容裡換成一行，說它是哪個呼叫、原本多長、需要時再呼叫一次。畫面上一行：
+
+   ```text
+   ── cleared 4 old tool results (38211 characters) to save context ──
+   ```
+
+2. **清完還超過 80%：摘要較早的對話。** 多呼叫一次同一個模型，把最近兩輪之前的對話寫成摘要（目標、決定和理由、
+   使用者的糾正、讀過或改過的檔案、做到哪裡、接下來要做什麼），換掉那些輪；最近兩輪保留原文。摘要也要花 token，算進這一輪的 `turn total`：
+
+   ```text
+   ── compacted: 14 earlier turns summarized, ~96k -> ~9k tokens ──
+     summary  in 41022  out 1210  cache read 0  cache write n/a
+   ```
+
+   摘要失敗（模型回錯誤、或一個字都沒寫）時印 `── compaction failed: ...; going on without it ──`，這一輪照常繼續，
+   下一次呼叫前再試；連續失敗兩次就不再自動摘要，直到有一次成功（例如手動的 `/compact`）。
+   摘要寫出來反而沒變小時也不用它（`the summary came out no smaller`），而且不再自動摘要，因為下一次多半也一樣。
+
+   可以摘要的部分太少（不到每次送出內容的 10%）時不摘要，因為摘要加上它的標記會比原文還長。第一次時印一行，說明 context 被什麼佔滿：
+
+   ```text
+   ── not compacted: the earlier turns are 1% of each call, too little to summarize; the system prompt and tool specs are 97%: is the context (3000 tokens) the model's? ──
+   ```
+
+- **可用空間**是 `HARE_CONTEXT_TOKENS` 減掉留給回覆的 `HARE_NIM_MAX_TOKENS`。hare 不知道每個模型的 context 有多大，
+  換模型時把 `HARE_CONTEXT_TOKENS` 設成它的大小；設得比實際大，還沒壓縮就會被供應商拒絕。
+- **估計**：有上一次回覆時，用供應商算的 `input_tokens` 加上之後新增的內容（2 個字元算 1 個 token）；還沒有時，
+  連同 system prompt 和工具說明一起用字元數估。估計寧可偏高：英文多半 4 個字元一個 token，所以可能比需要的早一點壓縮。
+- **手動**：在 `hare tui` 打 `/compact`，不管有沒有快滿，都把最後一輪之前的對話換成摘要；`/compact 重點` 讓摘要特別保留那些內容
+  （`/compact 資料庫 schema 的決定`）。只能在兩輪之間做；按 Esc 停下，對話不變：
+  `── compaction cancelled; the history is as it was ──`。程式可以用 RPC `session.compact`（[Wire Protocol](WIRE_PROTOCOL.md)）。
+- **session 檔一字不少**：清掉的結果和被摘要的對話都還在記錄檔裡，只是模型看不到了。`hare replay` 印出原本的對話，
+  在壓縮的地方印同樣的那一行；`--resume` 接著聊時，模型看到的是壓縮後的對話，和關閉前一樣。摘要的全文在記錄檔的
+  `history.compacted` 事件裡，不會送給 `hare tui` 和 `hare chat`。
+- 被摘要的內容就不在模型眼前了：摘要沒寫到的細節，它得重新讀檔或重新問。長的工作在一個段落結束時自己 `/compact`，
+  並說明要保留什麼，通常比等它自動摘要好。
+
 ### hare tui
 
 `hare tui` 連到 `hare-core`（`core.subscribe`），把看著的那個 session 的過程印進終端機的捲動紀錄，
@@ -105,6 +150,7 @@ cp .env.example .env
 | `/watch N` | 換看第 N 個 session，`N` 也可以是 session id 的開頭。退訂原本的，訂閱新的 |
 | `/new` | 建立新的 session 並看它 |
 | `/resume [ID]` | 從記錄檔接著一個關掉的 session（`session.resume`，不給 ID 時是最新的那個）並看它，見[接著上次的對話](#接著上次的對話)。和 `/new` 一樣算這個 TUI 建立的，離開時關閉。ID 是開著的 session 時直接改看它 |
+| `/compact [重點]` | 把看著的 session 最後一輪之前的對話換成摘要（`session.compact`），見 [context 快滿時](#context-快滿時)。Esc 停下 |
 | `/close` | 關閉看著的 session（`session.close`），不論是誰建立的 |
 | `/quit` | 同 Ctrl+D |
 | `/help` | 列出這些指令 |
@@ -614,6 +660,40 @@ session 是共用的，另一個 client（例如 `hare tui`）正在這個 sessi
 ### `hare: cannot resume ...: the session file was recorded before sessions could be resumed`
 
 記錄檔沒有 `session.started`（第一筆紀錄），不知道當時的 workspace 和工具，所以不能接著聊。用 `hare replay` 看內容。
+
+### `── compaction failed: ...; going on without it ──`
+
+摘要較早對話的那次模型呼叫失敗了（[context 快滿時](#context-快滿時)），對話沒有變，這一輪繼續。後面接的是原因：
+`LLMError: HTTP 503 ...` 是供應商忙，下一次呼叫前會再試；`the LLM wrote no summary` 是模型回了空白；
+`the summary came out no smaller (~a -> ~b tokens)` 是摘要比被換掉的對話還長，不會再自動摘要
+（多半是 `HARE_CONTEXT_TOKENS` 太小，或被摘要的對話很短）。
+連續兩次之後不再自動摘要，`hare tui` 的 `/compact` 成功一次就恢復。一直失敗而 context 又滿了，這一輪會被供應商拒絕：
+用 `/new` 開新的 session，把要延續的事寫在第一句話裡。
+
+### log 有 `this turn alone nearly fills the context; nothing earlier to summarize`
+
+這一輪自己就快把 context 填滿了（例如一次讀了好幾個大檔），前面沒有可以摘要的對話，只能把這一輪較舊的工具結果清得更多
+（只留最新 2 個）。還是太大時，供應商會拒絕，這一輪失敗。請模型一次讀少一點（指定行數、先用 `list_dir` 看），
+或把工作拆成幾輪。
+
+### `── not compacted: the earlier turns are N% of each call, too little to summarize; ... ──`
+
+context 快滿了，但能摘要的對話太少，摘要只會讓它更大，所以沒做（[context 快滿時](#context-快滿時)）。每個 session 只印一次。
+後面說 system prompt 和工具說明佔多少：
+
+- 結尾有 `is the context (N tokens) the model's?`：只是 system prompt 和工具說明就超過可用空間的 80%，
+  `HARE_CONTEXT_TOKENS` 設得太小。把它設成模型真正的 context 大小（預設 `128000`）。
+- 沒有那句：佔滿的是最近兩輪的原文，例如剛讀了很大的檔案。這一輪結束後對話往前走，就又可以摘要；
+  需要時用 `hare tui` 的 `/compact`。
+
+### 每次呼叫模型前都印 `── cleared ...`
+
+`HARE_CONTEXT_TOKENS` 設得太小，或每一輪都讀很大的檔案。前者把它設成模型真正的 context 大小（預設 `128000`）。
+
+### `hare: Cannot compact: nothing to compact yet: the last turn is always kept`
+
+`/compact` 只摘要最後一輪之前的對話，這個 session 還不到兩輪。設了 `HARE_CONTEXT_TOKENS=0`（不壓縮）的 `hare-core`
+回的是 `Cannot compact: compaction is off (HARE_CONTEXT_TOKENS=0)`。
 
 ### `hare tui` 的 `/sessions` 裡有沒人在用的 session
 

@@ -2,7 +2,7 @@
 
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
-目前在 **S6**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+目前在 **S7**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
 工具有讀檔的 `read_file`、看目錄的 `list_dir`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
 AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
@@ -13,6 +13,8 @@ AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新�
 哪些呼叫一律拒絕、哪些不問就放行，可以寫在自己的規則檔裡（`~/.hare/rules.toml`），見[設計](docs/design/tool-policy.md)。
 每個 session 開始時，模型會讀你和專案寫的指示（`~/.hare/HARE.md`、workspace 的 `HARE.md`），
 也有自己的記憶：用 `memory_read`、`memory_write` 記下下次還用得到的事，每次寫入都要你核准，見[設計](docs/design/memory.md)。
+對話聊久了、快超過模型一次讀得進的量時，先清掉舊的工具結果，還不夠就把較早的對話換成摘要；
+記錄檔仍然一字不少，見[設計](docs/design/compaction.md)。
 
 ## 快速開始
 
@@ -110,6 +112,15 @@ uv run hare replay
 uv run hare chat --resume
 ```
 
+對話快超過模型的 context 時，hare 會自己騰出空間，畫面上多一行說明做了什麼：
+
+```text
+── compacted: 14 earlier turns summarized, ~96k -> ~9k tokens ──
+```
+
+換了模型就在 `.env` 設 `HARE_CONTEXT_TOKENS`，告訴 hare 它的 context 有多大（預設 128000），
+見 [RUNBOOK](docs/RUNBOOK.md#context-快滿時)。
+
 ### 指示與記憶
 
 想讓模型每次都知道的事，寫在 `HARE.md`：自己的偏好放 `~/.hare/HARE.md`，專案的慣例放 workspace 根目錄的 `HARE.md`
@@ -149,7 +160,7 @@ esc stop turn  ^d quit  /sessions  /watch N  /new  /close  /help
 
 Enter 在看著的 session 開始一輪（還沒有 session 時會先建立一個），Esc 停掉正在跑的這一輪，Ctrl+D 離開。
 `/sessions` 列出所有 session 和編號，`/watch 2` 換看另一個，`/new` 開新的，`/resume` 接著上次關掉的，
-`/close` 關掉看著的這個，`/help` 列出全部指令。設計見[這裡](docs/design/tui-scrollback.md)。
+`/compact` 把較早的對話換成摘要（`/compact 重點` 讓摘要特別保留那些），`/close` 關掉看著的這個，`/help` 列出全部指令。設計見[這裡](docs/design/tui-scrollback.md)。
 
 ## 開發
 
@@ -211,4 +222,5 @@ scripts/
 - [工具的安全鎖](docs/design/tool-safety.md)：每個工具聲明會影響什麼、重做一次安不安全
 - [工具呼叫的判定](docs/design/tool-policy.md)：一個 Policy 依使用者的規則放行、拒絕或問人
 - [記憶的分層](docs/design/memory.md)：global、project、session 三層；人寫的指示和模型寫的記憶
+- [對話紀錄的壓縮](docs/design/compaction.md)：context 快滿時清掉舊的工具結果、摘要較早的對話，以及手動的 `/compact`
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)

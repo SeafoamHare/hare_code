@@ -12,6 +12,11 @@ itself:
   file, at most MAX_READS; a file that does not exist shows the tool's error path
 - the message has tool results: one line per result ("README.md: 120 lines"); for bash,
   list_dir and write_file, the whole result
+- a summary call (agent/compact.py's SUMMARY_PROMPT): a one-line summary that says how
+  long the text was
+
+A summary that compaction put at the start of a user message is not part of the latest
+message's text: the fake answers what the user wrote after it.
 - anything else: it echoes the text back
 
 A word names a file when it is made of ASCII path characters, holds a letter, and has a
@@ -24,6 +29,7 @@ from collections.abc import Sequence
 
 from pydantic import JsonValue
 
+from hare_code.agent.compact import SUMMARY_PROMPT, is_summary
 from hare_code.agent.llm import LLMReply
 from hare_code.agent.messages import (
     Message,
@@ -52,8 +58,14 @@ class EchoLLM:
     ) -> LLMReply:
         validate_history(messages)  # a real API rejects a broken history, so the fake does too
         latest = messages[-1]
-        text = "".join(block.text for block in latest.content if isinstance(block, TextBlock))
+        text = "".join(
+            block.text
+            for block in latest.content
+            if isinstance(block, TextBlock) and not is_summary(block)
+        )
         offered = {spec.name for spec in tools}
+        if system == SUMMARY_PROMPT:
+            return _reply(assistant(f"{PREFIX}summary of {len(text)} characters"))
         if text.startswith(COMMAND) and text[len(COMMAND) :].strip() and "bash" in offered:
             return _reply(assistant(_bash_call(text[len(COMMAND) :].strip(), messages)))
         listing = _LIST.fullmatch(text.strip())
@@ -93,16 +105,28 @@ def _bash_call(command: str, history: Sequence[Message]) -> ToolUseBlock:
 
 
 def _call(name: str, tool_input: dict[str, JsonValue], history: Sequence[Message]) -> ToolUseBlock:
-    used = sum(len(message.tool_uses) for message in history)
-    return ToolUseBlock(id=f"toolu_{used + 1:03d}", name=name, input=tool_input)
+    return ToolUseBlock(id=f"toolu_{_last_id(history) + 1:03d}", name=name, input=tool_input)
 
 
 def _read_calls(paths: list[str], history: Sequence[Message]) -> list[ToolUseBlock]:
-    used = sum(len(message.tool_uses) for message in history)  # ids stay unique per session
+    last = _last_id(history)
     return [
-        ToolUseBlock(id=f"toolu_{used + n:03d}", name="read_file", input={"path": path})
+        ToolUseBlock(id=f"toolu_{last + n:03d}", name="read_file", input={"path": path})
         for n, path in enumerate(paths, start=1)
     ]
+
+
+def _last_id(history: Sequence[Message]) -> int:
+    """The number of the newest toolu_NNN id in `history`, 0 when there is none. Not a
+    count of the calls: once compaction has summarized some away, a count would give out
+    an id still in the history again."""
+    numbers = [
+        int(call.id.removeprefix("toolu_"))
+        for message in history
+        for call in message.tool_uses
+        if call.id.startswith("toolu_") and call.id.removeprefix("toolu_").isdigit()
+    ]
+    return max(numbers, default=0)
 
 
 def _report(results: tuple[ToolResultBlock, ...], asked: Message) -> str:

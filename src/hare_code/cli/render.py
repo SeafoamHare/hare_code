@@ -71,6 +71,8 @@ from hare_code.protocol.events import (
     ApprovalRequestedEvent,
     ApprovalResolvedEvent,
     Event,
+    HistoryClearedEvent,
+    HistoryCompactedEvent,
     LLMRepliedEvent,
     MemoryFile,
     MemoryLoadedEvent,
@@ -156,6 +158,28 @@ class TerminalRenderer:
                     self._line(f"  error {name}  {ms}ms  {_shorten(preview)}")
                 else:
                     self._line(f"  ok {name}  {ms}ms")
+            case HistoryClearedEvent(results=results, chars_saved=saved):
+                noun = "result" if results == 1 else "results"
+                self._line(
+                    f"── cleared {results} old tool {noun} ({saved} characters) to save context ──"
+                )
+            case HistoryCompactedEvent(error=None, turns_summarized=turns):
+                before, after = event.tokens_before, event.tokens_after or 0
+                noun = "turn" if turns == 1 else "turns"
+                self._line(
+                    f"── compacted: {turns} earlier {noun} summarized, "
+                    f"{_tokens(before)} -> {_tokens(after)} tokens ──"
+                )
+                if event.usage is not None:
+                    self._line(f"  {describe_usage(event.usage, label='summary')}")
+            case HistoryCompactedEvent(error="cancelled"):  # compact.CANCELLED, between turns
+                self._line("── compaction cancelled; the history is as it was ──")
+            case HistoryCompactedEvent(error=str(error)) if error.startswith("skipped: "):
+                # compact.SKIPPED: said whole, once a session; it says what fills the context.
+                self._line(f"── not compacted: {error.removeprefix('skipped: ')} ──")
+            case HistoryCompactedEvent(error=str(error)):
+                self._line(f"── compaction failed: {_shorten(error)}; going on without it ──")
+                self._note_if_cut(event)
             case TurnFinishedEvent(usage=usage):
                 self._end_turn(usage)
             case TurnFailedEvent(error=error, usage=usage):
@@ -211,7 +235,11 @@ class TerminalRenderer:
 
     def _note_if_cut(
         self,
-        event: TurnStartedEvent | LLMRepliedEvent | TurnFailedEvent | ApprovalRequestedEvent,
+        event: TurnStartedEvent
+        | LLMRepliedEvent
+        | TurnFailedEvent
+        | ApprovalRequestedEvent
+        | HistoryCompactedEvent,
     ) -> None:
         if event.truncated:
             self._line("! shown in part: too long to send whole")
@@ -265,6 +293,11 @@ def _cut_off_note(*, has_calls: bool) -> str:
     if has_calls:
         return "reply cut off at max_tokens; its tool calls were not run"
     return "reply cut off at max_tokens; the answer above is incomplete"
+
+
+def _tokens(count: int) -> str:
+    """An estimate: `~96k`, or `~800` under a thousand."""
+    return f"~{round(count / 1000)}k" if count >= 1000 else f"~{count}"
 
 
 def _count(value: int | None) -> str:

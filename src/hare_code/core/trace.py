@@ -44,6 +44,8 @@ from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -495,6 +497,18 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
                 "is_error": event.result.is_error,
                 "duration_ms": event.duration_ms,
                 "content_chars": len(event.result.content),
+            }
+        case HistoryCleared():
+            return {"results": len(event.call_ids), "chars_saved": event.chars_saved}
+        case HistoryCompacted():
+            return {
+                "summary_chars": None if event.summary is None else len(event.summary),
+                "error": None if event.error is None else event.error[:TEXT_LIMIT],
+                "kept_from": event.kept_from,
+                "turns_summarized": event.turns_summarized,
+                "tokens_before": event.tokens_before,
+                "tokens_after": event.tokens_after,
+                "usage": _usage(event.usage),
             }
         case TurnFinished():
             return {"steps": event.steps, "usage": _usage(event.usage)}

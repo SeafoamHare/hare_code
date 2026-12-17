@@ -23,7 +23,8 @@ sends the answer. Any client may answer, so one from elsewhere also ends the wai
 However the TUI ends, aclose() closes only the sessions it created.
 
 A line that starts with `/` is a command (tui-scrollback.md 3): /sessions, /watch N,
-/new, /close, /quit, /help. `//` sends the rest, starting with one `/`, to the model.
+/new, /resume, /compact, /close, /quit, /help. `//` sends the rest, starting with one `/`,
+to the model.
 Sessions are numbered in the order this TUI first saw them, and never renumbered.
 
 Everything runs on one event loop, RpcClient's reader included, so the event handler
@@ -45,6 +46,8 @@ from hare_code.protocol.commands import (
     CoreSubscribedResult,
     EmptyResult,
     SessionCloseCommand,
+    SessionCompactCommand,
+    SessionCompactResult,
     SessionCreateCommand,
     SessionCreatedResult,
     SessionResumeCommand,
@@ -76,12 +79,14 @@ from hare_code.tui import table
 OVERVIEW_EVENTS = (SessionCreatedEvent, SessionUpdatedEvent, SessionClosedEvent)
 TURN_ENDS = (TurnFinishedEvent, TurnFailedEvent, TurnCancelledEvent)
 ANSWERS: dict[str, Decision] = {"y": "allow", "a": "allow_session", "n": "deny"}
-COMMANDS = ("/sessions", "/watch", "/new", "/resume", "/close", "/quit", "/help")
+COMMANDS = ("/sessions", "/watch", "/new", "/resume", "/compact", "/close", "/quit", "/help")
 HELP = (
     "/sessions      list every session, numbered",
     "/watch N       watch session N (or the session whose id starts with N)",
     "/new           start a new session and watch it",
     "/resume [ID]   go on with closed session ID (default: the newest) and watch it",
+    "/compact [KEEP] summarize all but the last turn of the watched session, to make room;",
+    "               KEEP: what the summary should keep in particular",
     "/close         close the session being watched",
     "/quit          quit; the sessions started here are closed",
     "//text         send text that starts with /",
@@ -279,6 +284,8 @@ class TuiController:
                 await self.new_session()
             case "/resume":
                 return await self._resume(argument)
+            case "/compact":
+                return await self._compact(argument)
             case "/close":
                 if self._watching is None:
                     self._view.inform("No session is being watched.", error=True)
@@ -293,6 +300,24 @@ class TuiController:
             case _:
                 self._view.inform(f"unknown command {name}; /help lists them", error=True)
                 return False
+        return True
+
+    async def _compact(self, focus: str) -> bool:
+        """session.compact for the watched session. It answers at once; the summary comes
+        later, as history.compacted, shown like any event."""
+        if self._watching is None:
+            self._view.inform("No session is being watched.", error=True)
+            return False
+        command = SessionCompactCommand(session_id=self._watching, focus=focus or None)
+        result = await self._ask(
+            SessionCompactCommand.METHOD, command, SessionCompactResult, refused="Cannot compact: "
+        )
+        if result is None:
+            return False
+        turns = result.turns_summarized
+        self._view.inform(
+            f"summarizing {turns} earlier turn{'s' if turns > 1 else ''}; esc stops it"
+        )
         return True
 
     def _find(self, ref: str) -> str | None:

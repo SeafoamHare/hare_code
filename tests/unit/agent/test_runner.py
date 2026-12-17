@@ -7,9 +7,29 @@ from pathlib import Path
 
 import pytest
 
-from hare_code.agent.events import MemoryLoaded, MemorySource, Record, SessionStarted
+from hare_code.agent.compact import (
+    CANCELLED,
+    SUMMARY_MARK,
+    SUMMARY_PROMPT,
+    Budget,
+    CompactionError,
+    Compactor,
+)
+from hare_code.agent.events import (
+    HistoryCompacted,
+    MemoryLoaded,
+    MemorySource,
+    Record,
+    SessionStarted,
+)
 from hare_code.agent.llm import LLMReply, ScriptedLLM
-from hare_code.agent.messages import Message, ToolUseBlock, assistant, validate_history
+from hare_code.agent.messages import (
+    Message,
+    TextBlock,
+    ToolUseBlock,
+    assistant,
+    validate_history,
+)
 from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
 from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools
@@ -366,3 +386,119 @@ async def test_aclose_cancels_the_turn_and_closes_the_session_file(
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]  # closing is normal
     with pytest.raises(RunnerClosedError):
         runner.start_turn("again")
+
+
+# ---- compaction asked for ----
+
+ROOMY = Budget(context_tokens=128_000, reply_tokens=100)  # never compacts by itself
+
+
+class SummaryHangs:
+    """Answers each turn with a line; never answers a summary call."""
+
+    def __init__(self) -> None:
+        self.summarizing = asyncio.Event()
+
+    async def complete(
+        self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+    ) -> LLMReply:
+        if system == SUMMARY_PROMPT:
+            self.summarizing.set()
+            await asyncio.Event().wait()
+        validate_history(messages)
+        return LLMReply(message=assistant("ok"), stop_reason="end_turn")
+
+
+def compacting(tools: ToolRegistry, llm: object, *, compactor: bool = True) -> AgentRunner:
+    return AgentRunner(
+        llm=llm,  # type: ignore[arg-type]
+        tools=tools,
+        system=SYSTEM,
+        compactor=Compactor(ROOMY) if compactor else None,
+    )
+
+
+async def test_start_compaction_summarizes_all_but_the_last_turn(tools: ToolRegistry) -> None:
+    llm = ScriptedLLM([assistant("one"), assistant("two"), assistant("S"), assistant("three")])
+    runner = compacting(tools, llm)
+    seen = Collect()
+    runner.subscribe(seen)
+    await run(runner, "a" * 300, "b")  # longer than the summary and its mark, so it pays
+
+    assert runner.start_compaction("the API") == 1
+    await runner.wait()
+
+    [event] = [r.event for r in seen.records if isinstance(r.event, HistoryCompacted)]
+    assert (event.turn, event.summary, event.focus) == (None, "S", "the API")
+    first = runner.history[0].content[0]
+    assert isinstance(first, TextBlock) and first.text.startswith(SUMMARY_MARK)
+    assert len(runner.history) == 2  # the summary with b, and two
+    validate_history([*runner.history[:1]])
+
+    assert runner.start_turn("c") == 3  # numbered on from the turns, not the history
+    await runner.wait()
+    assert seen.kinds[-1] == "turn.finished"
+
+
+async def test_no_turn_starts_while_compacting_and_cancel_stops_it(tools: ToolRegistry) -> None:
+    llm = SummaryHangs()
+    runner = compacting(tools, llm)
+    seen = Collect()
+    runner.subscribe(seen)
+    await run(runner, "a", "b")
+    before = runner.history
+
+    runner.start_compaction()
+    await llm.summarizing.wait()
+    assert runner.turn_running
+    with pytest.raises(TurnInProgressError, match="compacting"):
+        runner.start_turn("c")
+    with pytest.raises(TurnInProgressError, match="compacting"):
+        runner.start_compaction()
+
+    assert runner.cancel()
+    await runner.wait()
+
+    [event] = [r.event for r in seen.records if isinstance(r.event, HistoryCompacted)]
+    assert (event.turn, event.error) == (None, CANCELLED)
+    assert runner.history == before
+    assert runner.start_turn("c") == 3
+    await runner.wait()
+    await runner.aclose()
+
+
+async def test_start_compaction_is_refused_when_it_cannot_run(tools: ToolRegistry) -> None:
+    off = compacting(tools, ScriptedLLM([assistant("one"), assistant("two")]), compactor=False)
+    await run(off, "a", "b")
+    with pytest.raises(CompactionError, match="HARE_CONTEXT_TOKENS=0"):
+        off.start_compaction()
+
+    alone = compacting(tools, ScriptedLLM([assistant("one")]))
+    await run(alone, "a")
+    with pytest.raises(CompactionError, match="nothing to compact yet"):
+        alone.start_compaction()
+    assert not alone.turn_running
+
+    busy = hanging(tools)
+    busy.start_turn("a")
+    with pytest.raises(TurnInProgressError, match="turn 1"):
+        busy.start_compaction()
+    await busy.aclose()
+    with pytest.raises(RunnerClosedError):
+        busy.start_compaction()
+
+
+async def test_aclose_stops_a_compaction(
+    tools: ToolRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    llm = SummaryHangs()
+    runner = compacting(tools, llm)
+    await run(runner, "a", "b")
+    runner.start_compaction()
+    await llm.summarizing.wait()
+
+    with caplog.at_level(logging.WARNING):
+        await runner.aclose()
+
+    assert not runner.turn_running
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

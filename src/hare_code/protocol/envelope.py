@@ -32,6 +32,7 @@ SESSION_NOT_FOUND: Final = 1001
 TURN_IN_PROGRESS: Final = 1002
 LLM_UNAVAILABLE: Final = 1003
 SESSION_OPEN: Final = 1004
+CANNOT_COMPACT: Final = 1005
 
 
 class _Message(BaseModel):

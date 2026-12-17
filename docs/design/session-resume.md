@@ -84,7 +84,7 @@ session 檔已經幾乎包含歷史的全部內容。recorder 記的是完整的
 正是唯一開始過卻沒結果的那個呼叫（loop 也會替它發 `tool.finished`）；之後的呼叫都沒開始過，loop 補 `NOT_STARTED`。
 當機時同樣的規則也適用：跑到一半的工具有 `tool.started`、沒有 `tool.finished`，回 `INTERRUPTED`（「可能做了一部分」，這正是實情）。
 
-turn 編號不用另外記：`_turn_number` 本來就是數歷史裡 user 訊息的 text block。
+turn 編號不用另外記：恢復時從 `turn.started` 事件數出來，`AgentRunner` 由它往下編，交給 `run_turn`（原本由 loop 數歷史裡的 text block，壓縮後就不準了，見 [compaction 7](compaction.md#7-事件與恢復)）。
 
 ## 4. session 檔要補的紀錄
 
@@ -219,7 +219,7 @@ TUI 因為回放緩衝區已經放了 `tail`，`/watch` 的 `since_seq=0` 會自
 ## 8. 不涵蓋的部分
 
 - **上下文長度**：恢復讓長對話更常見，但歷史仍然只增不減。之後做壓縮或摘要時，在 session 檔加一個 `history.compacted` 事件，
-  內容是壓縮後的歷史；重建規則遇到它就整個換掉。仍然是同一個檔案。
+  內容是壓縮後的歷史；重建規則遇到它就整個換掉。仍然是同一個檔案。設計見 [compaction](compaction.md)：事件只帶摘要和保留的起點，不帶整份歷史。
 - **workspace 在關閉期間被改過**：模型記得的檔案內容可能過時。`write_file` 寫之前本來就會比對檔案內容，不會蓋掉別人的修改；
   其他情況由模型自己重新讀。之後如果需要，可以在恢復後的第一輪附一段說明，但它必須也是一筆事件，否則重建會對不上。
 - **列出可恢復的 session**：先用 `ls $HARE_SESSION_DIR` 或 `hare replay`；之後可以加 `hare sessions`。

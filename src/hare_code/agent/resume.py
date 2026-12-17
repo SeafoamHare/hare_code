@@ -12,6 +12,8 @@ what its events add up to, by the loop's own rules (agent/loop.py):
     tool.started    the call began
     tool.finished   the call's result, as it went into the history
     approval.*      nothing: they come between a call's tool.started and tool.finished
+    history.cleared the same results cleared again, by compact.clear_results
+    history.compacted   its summary put in again, by compact.compacted; nothing if it failed
     other events, and the end of the records, first settle the calls still unanswered
 
 Settling answers every call of the last reply in one user message, in order: its
@@ -41,10 +43,13 @@ from typing import Literal
 
 from pydantic import ValidationError
 
+from hare_code.agent.compact import clear_results, compacted
 from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     Record,
     SessionEvent,
@@ -138,6 +143,12 @@ class _Rebuild:
                     self.history.append(user(*(cut_off(call) for call in calls)))
                 else:
                     self._calls = calls
+            case HistoryCleared(call_ids=ids):
+                self.settle()  # the loop clears after a step's results joined the history
+                self.history, _ = clear_results(self.history, ids)
+            case HistoryCompacted(summary=str(summary), kept_from=kept_from):
+                self.settle()
+                self.history = compacted(self.history, summary, kept_from)
             case _:
                 self.settle()
 
@@ -198,6 +209,10 @@ def restore(records: Sequence[Record], *, tail_size: int) -> Restored:
                 turns, open_turn, usages = turn, turn, []
             case LLMReplied(usage=usage):
                 usages.append(usage)
+            case HistoryCompacted(turn=int(), usage=Usage() as usage):
+                usages.append(usage)  # the loop adds a summary call's usage when it has one
+            case HistoryCompacted(turn=None, usage=Usage() as usage):  # between turns
+                spent = usage if spent is None else spent + usage
             case TurnFinished() | TurnFailed() | TurnCancelled():
                 open_turn = None
                 last_outcome = _OUTCOMES[type(event)]

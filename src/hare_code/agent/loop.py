@@ -1,10 +1,12 @@
 """One agent turn: add the user's words, then call the LLM and run tools until it stops asking.
 
     history: list[Message] = []
-    final = await run_turn(history, "README lines?", llm=llm, tools=tools, system=SYSTEM)
-    final = await run_turn(history, "And RUNBOOK?", llm=llm, tools=tools, system=SYSTEM)
+    final = await run_turn(history, "README lines?", turn=1, llm=llm, tools=tools, system=SYSTEM)
+    final = await run_turn(history, "And RUNBOOK?", turn=2, llm=llm, tools=tools, system=SYSTEM)
 
 The caller owns `history` and passes the same list to every turn; run_turn appends to it.
+The caller also numbers the turns: the history cannot, once compaction summarizes old
+turns away (docs/design/compaction.md 7).
 However the turn ends (a final answer, the step limit, an LLM error, cancellation), the
 history is left valid to send, so the next turn can go on from it:
 
@@ -26,9 +28,15 @@ on, so the model can retry with smaller calls. If it has none, the turn ends wit
 partial answer; its llm.replied carries stop_reason "max_tokens" for the display to flag.
 
 Progress goes to `events` (see hare_code.agent.events); the loop never prints or writes.
+With a Compactor, the history may be made smaller before each LLM call, once it nears
+the context window (agent/compact.py): history.cleared and history.compacted say so. The
+summary call history.compacted makes counts in the turn's usage, and a cancel while it
+runs cancels the turn, the history left as it was.
+
 A turn emits, in order:
 
     turn.started
+    history.cleared, history.compacted             before a step's llm.requested, when it does
     llm.requested, llm.replied                     once per step
     tool.started, tool.finished                    per tool, after an llm.replied with tool_use
     approval.requested, approval.resolved          between them, for a tool that needs approval
@@ -39,6 +47,7 @@ import asyncio
 import time
 from collections import Counter
 
+from hare_code.agent.compact import Compactor, base_chars
 from hare_code.agent.events import (
     NULL_SINK,
     EventSink,
@@ -111,28 +120,40 @@ async def run_turn(
     history: list[Message],
     user_text: str,
     *,
+    turn: int,
     llm: LLM,
     tools: ToolRegistry,
     system: str,
     max_steps: int = DEFAULT_MAX_STEPS,
     events: EventSink = NULL_SINK,
+    compactor: Compactor | None = None,
 ) -> Message:
-    """Run one turn and return the final assistant message (also the last entry of history)."""
+    """Run turn number `turn` and return the final assistant message (also the last entry
+    of history)."""
+    if turn < 1:
+        raise ValueError("turn must be at least 1")
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
     add_user_text(history, user_text)
-    turn = _turn_number(history)
     events.emit(TurnStarted(turn=turn, text=user_text))
     usages: list[Usage | None] = []  # one per reply, summed on every way out of the turn
     failures: Failures = Counter()
+    specs = tools.specs()
+    sent_with = base_chars(system, specs) if compactor is not None else 0
     try:
         for step in range(1, max_steps + 1):
+            if compactor is not None:
+                usages += await compactor.before_call(
+                    history, turn=turn, llm=llm, events=events, base_chars=sent_with
+                )
             events.emit(LLMRequested(turn=turn, step=step))
             # A tuple: no LLM implementation can change or keep a live reference to our list.
-            reply = await llm.complete(system=system, messages=tuple(history), tools=tools.specs())
+            reply = await llm.complete(system=system, messages=tuple(history), tools=specs)
             _refuse_reused_ids(history, reply.message)
             history.append(reply.message)
             usages.append(reply.usage)
+            if compactor is not None:
+                compactor.replied(history, reply.usage)
             events.emit(
                 LLMReplied(
                     turn=turn,
@@ -184,17 +205,6 @@ def _refuse_reused_ids(history: list[Message], reply: Message) -> None:
 def cut_off(call: ToolUseBlock) -> ToolResultBlock:
     """The result of a call in a reply cut off by max_tokens: it was not run."""
     return ToolResultBlock(tool_use_id=call.id, content=CUT_OFF, is_error=True)
-
-
-def _turn_number(history: list[Message]) -> int:
-    """Each turn adds exactly one text block to a user message, and tool results are never
-    text, so counting those blocks numbers the turns without keeping any other state."""
-    return sum(
-        isinstance(block, TextBlock)
-        for message in history
-        if message.role == "user"
-        for block in message.content
-    )
 
 
 async def _answer(

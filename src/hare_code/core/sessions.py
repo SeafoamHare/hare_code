@@ -45,11 +45,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from pydantic import JsonValue
+
 from hare_code import agent_setup
 from hare_code.agent.approval import Approval
+from hare_code.agent.compact import CompactionError
 from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCompacted,
     Record,
     SessionResumed,
     SessionSettings,
@@ -84,6 +88,8 @@ from hare_code.protocol.commands import (
     CoreUnsubscribeCommand,
     EmptyResult,
     SessionCloseCommand,
+    SessionCompactCommand,
+    SessionCompactResult,
     SessionCreateCommand,
     SessionCreatedResult,
     SessionResumeCommand,
@@ -99,6 +105,7 @@ from hare_code.protocol.commands import (
 )
 from hare_code.protocol.common import SessionSummary, TurnOutcome
 from hare_code.protocol.envelope import (
+    CANNOT_COMPACT,
     INTERNAL_ERROR,
     INVALID_PARAMS,
     LLM_UNAVAILABLE,
@@ -201,6 +208,9 @@ class _Session:
                 self._ended("failed", usage)
             case TurnCancelled(usage=usage):
                 self._ended("cancelled", usage)
+            case HistoryCompacted(turn=None, usage=Usage() as usage):
+                # Asked for between turns: in no turn's total, so added here.
+                self.usage = usage if self.usage is None else self.usage + usage
             case _:
                 return False
         return True
@@ -266,6 +276,7 @@ class SessionRegistry:
             SessionUnsubscribeCommand.METHOD, SessionUnsubscribeCommand, self.unsubscribe
         )
         table.register(SessionCloseCommand.METHOD, SessionCloseCommand, self.close)
+        table.register(SessionCompactCommand.METHOD, SessionCompactCommand, self.compact)
         table.register(TurnStartCommand.METHOD, TurnStartCommand, self.start_turn)
         table.register(TurnCancelCommand.METHOD, TurnCancelCommand, self.cancel_turn)
         table.register(ToolApproveCommand.METHOD, ToolApproveCommand, self.approve)
@@ -391,6 +402,7 @@ class SessionRegistry:
                 opening=opening,
                 memory=memory.event(),
                 restored=restored,
+                compactor=agent_setup.compactor(self._config),
             )
         except BaseException:
             if recorder is not None:
@@ -533,6 +545,20 @@ class SessionRegistry:
         except RunnerClosedError as exc:  # a session.close got there first
             raise _not_found(command.session_id) from exc
         return TurnStartResult(turn=turn)
+
+    async def compact(self, command: SessionCompactCommand, _: Connection) -> SessionCompactResult:
+        runner = self._runner(command.session_id)
+        details: dict[str, JsonValue] = {"session_id": command.session_id}
+        try:
+            turns = runner.start_compaction(command.focus)
+        except TurnInProgressError as exc:
+            raise RpcError(TURN_IN_PROGRESS, str(exc), details) from exc
+        except CompactionError as exc:
+            raise RpcError(CANNOT_COMPACT, str(exc), details) from exc
+        except RunnerClosedError as exc:  # a session.close got there first
+            raise _not_found(command.session_id) from exc
+        log.info("session.compact", extra={"session_id": command.session_id, "turns": turns})
+        return SessionCompactResult(turns_summarized=turns)
 
     async def cancel_turn(self, command: TurnCancelCommand, _: Connection) -> TurnCancelResult:
         return TurnCancelResult(cancelled=self._runner(command.session_id).cancel())

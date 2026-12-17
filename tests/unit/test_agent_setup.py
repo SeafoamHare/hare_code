@@ -15,6 +15,7 @@ from hare_code.agent_setup import (
     SYSTEM_PROMPT,
     TASKS_PROMPT,
     WRITE_PROMPT,
+    compactor,
     load_memory,
     load_rules,
     make_llm,
@@ -265,3 +266,10 @@ def test_a_model_is_kept_only_with_its_llm() -> None:
     echo = RECORDED.model_copy(update={"llm": "echo", "model": None})
     assert resumed_settings(echo, CONFIG, llm="nim").model == "configured-model"
     assert resumed_settings(RECORDED, CONFIG, model="").model == "configured-model"
+
+
+def test_compaction_comes_from_the_context_size() -> None:
+    made = compactor(Config(context_tokens=32_000, nim_max_tokens=8192))
+    assert made is not None
+    assert (made.budget.context_tokens, made.budget.reply_tokens) == (32_000, 8192)
+    assert compactor(Config(context_tokens=0)) is None

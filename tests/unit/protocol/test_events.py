@@ -18,6 +18,8 @@ from hare_code.protocol.events import (
     Event,
     EventNotification,
     EventParams,
+    HistoryClearedEvent,
+    HistoryCompactedEvent,
     LLMRepliedEvent,
     LLMRequestedEvent,
     MemoryFile,
@@ -81,6 +83,10 @@ EXAMPLES: list[Event] = [
     ),
     ApprovalResolvedEvent(turn=1, call_id="t1", decision="deny", by="c3", reason="no"),
     ToolFinishedEvent.model_validate(_finished()),
+    HistoryClearedEvent(turn=1, results=9, chars_saved=182000),
+    HistoryCompactedEvent(
+        turn=1, summary_chars=900, turns_summarized=14, tokens_before=96000, tokens_after=9000
+    ),
     LLMRequestedEvent(turn=1, step=2),
     LLMRepliedEvent(turn=1, step=2, stop_reason="end_turn", text="120 lines", usage=None),
     TurnFinishedEvent(turn=1, steps=2, usage=USAGE),
@@ -193,6 +199,8 @@ def test_event_types_match_the_agent_events() -> None:
         "approval.requested",
         "approval.resolved",
         "tool.finished",
+        "history.cleared",
+        "history.compacted",
         "turn.finished",
         "turn.failed",
         "turn.cancelled",

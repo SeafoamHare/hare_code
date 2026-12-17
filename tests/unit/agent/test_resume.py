@@ -16,7 +16,10 @@ import pytest
 from pydantic import BaseModel
 
 from hare_code.agent.approval import Approval, ApprovalRequest
+from hare_code.agent.compact import SUMMARY_MARK, Budget, Compactor, compacted
 from hare_code.agent.events import (
+    HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     Record,
     SessionResumed,
@@ -114,7 +117,14 @@ class NoInput(BaseModel):
 class Session:
     """An AgentRunner with tools that run, hang, or need approval, and every record kept."""
 
-    def __init__(self, tmp_path: Path, steps: Sequence[Step], *, max_steps: int = 20) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        steps: Sequence[Step],
+        *,
+        max_steps: int = 20,
+        compactor: Compactor | None = None,
+    ) -> None:
         self.tool_running = asyncio.Event()
         self.approval_asked = asyncio.Event()
         self.answers: list[Approval | None] = []  # None: never answer
@@ -123,6 +133,7 @@ class Session:
             [
                 *default_tools(),
                 Tool("quick", "quick", NoInput, self._quick, effect=Effect.READ),
+                Tool("big", "big", NoInput, self._big, effect=Effect.READ),
                 Tool("hang", "hang", NoInput, self._hang, effect=Effect.READ),
                 Tool("guarded", "guarded", NoInput, self._quick),  # undeclared: asked
             ],
@@ -130,7 +141,12 @@ class Session:
         )
         self.llm = Script(steps)
         self.runner = AgentRunner(
-            llm=self.llm, tools=tools, system="sys", max_steps=max_steps, opening=STARTED
+            llm=self.llm,
+            tools=tools,
+            system="sys",
+            max_steps=max_steps,
+            opening=STARTED,
+            compactor=compactor,
         )
         self.records: list[Record] = []
         self.runner.subscribe(self.records.append, since_seq=0)
@@ -147,6 +163,9 @@ class Session:
 
     async def _quick(self, _: NoInput, __: ToolContext) -> str:
         return "fast"
+
+    async def _big(self, _: NoInput, __: ToolContext) -> str:
+        return "b" * BIG_CHARS
 
     async def _hang(self, _: NoInput, __: ToolContext) -> str:
         self.tool_running.set()
@@ -216,7 +235,26 @@ async def a_reused_tool_use_id(s: Session) -> None:
     await s.turn("go on")
 
 
+async def old_results_cleared(s: Session) -> None:
+    await s.turn("read them all")
+    await s.turn("one more")
+
+
 MISSING = call("m", "read_file", path="missing.md")
+BIG_CHARS = 600  # over compact.CLEAR_MIN_CHARS
+# A call after a big result is about 312 tokens: over clear_at (288), under compact_at (384).
+CLEAR_ONLY = Budget(context_tokens=580, reply_tokens=100)
+# So small that any turn of LONG text is summarized: clear_at 60 tokens, compact_at 80.
+TIGHT = Budget(context_tokens=200, reply_tokens=100)
+LONG = 300  # characters of a turn's text
+
+
+async def earlier_turns_summarized(s: Session) -> None:
+    for letter in "abcd":
+        await s.turn(letter * LONG)
+    await s.cancelled_turn("e" * LONG, s.llm.waiting.wait)  # while summarizing
+    await s.turn("f" * LONG)
+
 
 # name -> (what it does, the LLM's steps, max_steps, how each turn ends)
 SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int, list[str]]] = {
@@ -297,6 +335,34 @@ SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int
         20,
         ["failed", "finished"],
     ),
+    "old results cleared": (
+        old_results_cleared,
+        [
+            *(assistant(call(f"b{n}", "big")) for n in range(1, 9)),
+            assistant("read 8"),
+            assistant(call("b9", "big")),
+            assistant("read 9"),
+        ],
+        20,
+        ["finished", "finished"],
+    ),
+    "earlier turns summarized": (
+        earlier_turns_summarized,
+        [
+            assistant("one"),
+            assistant("SUMMARY 1"),
+            assistant("two"),
+            assistant("SUMMARY 2"),
+            assistant("three"),
+            RuntimeError("503"),  # the summary fails; the turn goes on
+            assistant("four"),
+            HANG,
+            assistant("SUMMARY 3"),
+            assistant("six"),
+        ],
+        20,
+        ["finished", "finished", "finished", "finished", "cancelled", "finished"],
+    ),
     "a reused tool_use id": (
         a_reused_tool_use_id,
         [
@@ -312,7 +378,11 @@ SCENARIOS: dict[str, tuple[Callable[[Session], Awaitable[None]], list[Step], int
 
 async def run_scenario(name: str, tmp_path: Path) -> Session:
     scenario, steps, max_steps, ends = SCENARIOS[name]
-    session = Session(tmp_path, steps, max_steps=max_steps)
+    compactor = {
+        "old results cleared": Compactor(CLEAR_ONLY),
+        "earlier turns summarized": Compactor(TIGHT),
+    }.get(name)
+    session = Session(tmp_path, steps, max_steps=max_steps, compactor=compactor)
     await scenario(session)
     await session.runner.aclose()
     # It went as the scenario says: a step left over or one too few would fail a turn that
@@ -355,6 +425,57 @@ async def test_a_crash_at_any_record_still_restores(name: str, tmp_path: Path) -
         closed = restore(crashed + closing, tail_size=1000)
         assert closed.open_turn is None
         assert closed.history == restored.history
+
+
+async def test_clearing_is_rebuilt_from_the_ids_alone(tmp_path: Path) -> None:
+    session = await run_scenario("old results cleared", tmp_path)
+    cleared = [r.event for r in session.records if isinstance(r.event, HistoryCleared)]
+    # Results 1 to 6 are the newest until the 7th; each later one pushes one out.
+    assert [event.call_ids for event in cleared] == [("b1",), ("b2",), ("b3",)]
+    history = session.runner.history
+    notes = [r.content for m in history for r in m.tool_results if r.content.startswith("[")]
+    assert len(notes) == 3
+    assert rebuild_history(session.records) == list(history)
+
+
+async def test_a_summary_is_rebuilt_from_its_text_and_where_it_cut(tmp_path: Path) -> None:
+    session = await run_scenario("earlier turns summarized", tmp_path)
+    compactions = [r.event for r in session.records if isinstance(r.event, HistoryCompacted)]
+    assert [e.summary for e in compactions] == ["SUMMARY 1", "SUMMARY 2", None, "SUMMARY 3"]
+    first = session.runner.history[0]
+    assert first.text.startswith(SUMMARY_MARK)
+    assert "SUMMARY 3" in first.text
+    assert rebuild_history(session.records) == list(session.runner.history)
+
+
+async def test_a_summary_asked_for_between_turns_is_rebuilt_and_counted() -> None:
+    cost = Usage(input_tokens=7, output_tokens=2)
+    reply = Usage(input_tokens=100, output_tokens=10)
+    events = [
+        TurnStarted(turn=1, text="a"),
+        LLMReplied(turn=1, step=1, message=assistant("one"), stop_reason="end_turn"),
+        TurnFinished(turn=1, steps=1, usage=reply),
+        TurnStarted(turn=2, text="b"),
+        LLMReplied(turn=2, step=1, message=assistant("two"), stop_reason="end_turn"),
+        TurnFinished(turn=2, steps=1, usage=reply),
+        HistoryCompacted(
+            turn=None,
+            summary="S",
+            kept_from=2,
+            turns_summarized=1,
+            tokens_before=50,
+            tokens_after=20,
+            usage=cost,
+        ),
+    ]
+
+    restored = restore(records(*events), tail_size=10)
+
+    assert list(restored.history) == compacted(
+        [user("a"), assistant("one"), user("b"), assistant("two")], "S", 2
+    )
+    assert (restored.turns, restored.open_turn) == (2, None)
+    assert restored.usage == reply + reply + cost
 
 
 # ---- the rules, one at a time ----

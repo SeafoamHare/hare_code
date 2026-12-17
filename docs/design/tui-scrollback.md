@@ -79,6 +79,7 @@ esc stop turn  /sessions  /watch N  /new  /close  ^d quit
 | 看另一個 session | 表格移動游標 | `/watch N` 或 `/watch s-5e6f`（id 開頭幾個字即可），Tab 補全 | 表格已經不在畫面上 |
 | 看所有 session | 一直在畫面上 | `/sessions` 把當下的表格（`tui/table.py` 的 `COLUMNS`、`row`，加上編號）印進捲動紀錄 | 只在需要時占空間 |
 | 建立 session | Ctrl+N；沒選 session 時按 Enter | `/new`；沒選 session 時按 Enter | Ctrl+N 是翻歷史 |
+| 壓縮正在看的 session | — | `/compact [重點]`：最後一輪之前的都換成摘要；Esc 停止 | [compaction 6](compaction.md#6-手動壓縮compact) |
 | 關閉正在看的 session | Ctrl+W | `/close` | Ctrl+W 是刪一個字 |
 | 結束 | Ctrl+Q | Ctrl+D（空的一行時）或 `/quit` | 和 `hare chat` 一致 |
 | 說明 | 底部的 Footer | `/help` 印出上表 | — |

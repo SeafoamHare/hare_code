@@ -227,6 +227,39 @@ class ToolFinishedEvent(_TurnEvent):
         return self
 
 
+class HistoryClearedEvent(_TurnEvent):
+    """Before the next LLM call, old tool results were cleared from what the model sees,
+    to make room in its context. The session file keeps them whole."""
+
+    type: Literal["history.cleared"] = "history.cleared"
+    turn: PositiveInt | None = Field(  # type: ignore[assignment]
+        description="null: asked for with session.compact, between turns"
+    )
+    results: PositiveInt = Field(description="How many tool results were cleared")
+    chars_saved: NonNegativeInt
+
+
+class HistoryCompactedEvent(_CuttableEvent):
+    """Before the next LLM call, the earlier turns were summarized, to make room in the
+    model's context; or the summary failed, and `error` says why. An `error` starting
+    "skipped: " is a summary not asked for: too little to summarize, said once a session.
+    The summary itself is not sent: it is in the session file. Token counts are estimates."""
+
+    type: Literal["history.compacted"] = "history.compacted"
+    turn: PositiveInt | None = Field(  # type: ignore[assignment]
+        description="null: asked for with session.compact, between turns"
+    )
+    summary_chars: NonNegativeInt | None = Field(
+        description="Length of the summary; null when it failed"
+    )
+    error: str | None = None
+    turns_summarized: PositiveInt
+    tokens_before: NonNegativeInt
+    tokens_after: NonNegativeInt | None = Field(default=None, description="null when it failed")
+    usage: TokenUsage | None = Field(default=None, description="What the summary call cost")
+    focus: str | None = Field(default=None, description="What the user asked it to keep")
+
+
 class TurnFinishedEvent(_TurnEvent):
     """The LLM gave its final answer after `steps` calls. usage sums the turn's replies."""
 
@@ -284,6 +317,8 @@ type Event = Annotated[
     | ApprovalRequestedEvent
     | ApprovalResolvedEvent
     | ToolFinishedEvent
+    | HistoryClearedEvent
+    | HistoryCompactedEvent
     | TurnFinishedEvent
     | TurnFailedEvent
     | TurnCancelledEvent

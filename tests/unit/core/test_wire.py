@@ -11,6 +11,8 @@ from hare_code.agent.events import (
     AgentEvent,
     ApprovalRequested,
     ApprovalResolved,
+    HistoryCleared,
+    HistoryCompacted,
     LLMReplied,
     LLMRequested,
     MemoryLoaded,
@@ -27,7 +29,7 @@ from hare_code.agent.events import (
 )
 from hare_code.agent.llm import Usage
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock, assistant
-from hare_code.core.wire import event_line, to_wire, wire_event
+from hare_code.core.wire import event_line, to_wire, wire_event, wire_usage
 from hare_code.protocol import events as wire
 from hare_code.protocol.events import PREVIEW_MAX_CHARS, EventNotification, parse_server_line
 from hare_code.protocol.transport import MAX_LINE_BYTES
@@ -61,6 +63,25 @@ ONE_OF_EACH: list[AgentEvent] = [
     TurnFinished(turn=1, steps=2, usage=USAGE),
     TurnFailed(turn=2, error="MaxStepsExceededError: no final answer after 20 LLM calls"),
     TurnCancelled(turn=3),
+    HistoryCleared(turn=4, call_ids=("t1", "t2", "t3"), chars_saved=96000),
+    HistoryCompacted(
+        turn=4,
+        summary="## Goal\nsecret plans",
+        kept_from=6,
+        turns_summarized=2,
+        tokens_before=99000,
+        tokens_after=9000,
+        usage=USAGE,
+        focus="the names",
+    ),
+    HistoryCompacted(
+        turn=5,
+        summary=None,
+        error="RuntimeError: 503",
+        kept_from=8,
+        turns_summarized=3,
+        tokens_before=99000,
+    ),
 ]
 
 
@@ -140,6 +161,12 @@ def test_plain_events_carry_over_field_for_field() -> None:
         turn=2, error="MaxStepsExceededError: no final answer after 20 LLM calls"
     )
     assert wire_event(ONE_OF_EACH[9]) == wire.TurnCancelledEvent(turn=3)
+
+
+def test_history_cleared_says_how_many_not_which() -> None:
+    assert wire_event(ONE_OF_EACH[10]) == wire.HistoryClearedEvent(
+        turn=4, results=3, chars_saved=96000
+    )
 
 
 def test_a_reply_is_flattened_to_text_and_tool_calls() -> None:
@@ -351,3 +378,39 @@ def test_a_long_diff_is_cut_and_says_so() -> None:
     assert event.truncated
     assert event.command == "write a.py"
     assert event.diff and asked.diff and asked.diff.startswith(event.diff)
+
+
+def test_history_compacted_sends_the_summarys_length_not_the_summary() -> None:
+    assert wire_event(ONE_OF_EACH[11]) == wire.HistoryCompactedEvent(
+        turn=4,
+        summary_chars=len("## Goal\nsecret plans"),
+        turns_summarized=2,
+        tokens_before=99000,
+        tokens_after=9000,
+        usage=wire_usage(USAGE),
+        focus="the names",
+    )
+    assert "secret plans" not in wire_event(ONE_OF_EACH[11]).model_dump_json()
+    assert wire_event(ONE_OF_EACH[12]) == wire.HistoryCompactedEvent(
+        turn=5,
+        summary_chars=None,
+        error="RuntimeError: 503",
+        turns_summarized=3,
+        tokens_before=99000,
+    )
+
+
+def test_a_compaction_between_turns_has_no_turn() -> None:
+    cleared = HistoryCleared(turn=None, call_ids=("t1",), chars_saved=900)
+    compacted = HistoryCompacted(
+        turn=None,
+        summary="S",
+        kept_from=2,
+        turns_summarized=1,
+        tokens_before=50,
+        tokens_after=20,
+    )
+    assert wire_event(cleared) == wire.HistoryClearedEvent(turn=None, results=1, chars_saved=900)
+    assert wire_event(compacted) == wire.HistoryCompactedEvent(
+        turn=None, summary_chars=1, turns_summarized=1, tokens_before=50, tokens_after=20
+    )
