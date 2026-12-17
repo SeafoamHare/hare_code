@@ -36,7 +36,7 @@ from hare_code.agent.messages import (
 from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
 from hare_code.agent.skills import SkillError, SkillSet
-from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools
+from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools, skill_tools
 
 SYSTEM = "You are hare."
 
@@ -619,3 +619,60 @@ async def test_a_skill_the_session_lacks_starts_no_turn(tools: ToolRegistry) -> 
     runner.start_turn("hi")  # still turn 1: the refused one did not count
     await runner.wait()
     await runner.aclose()
+
+
+def _release_skills(tmp_path: Path) -> SkillSet:
+    folder = tmp_path / "skills" / "release"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: release\ndescription: cut one\n---\n\nTag it.\n")
+    return SkillSet.load(skills_dir=tmp_path / "skills", workspace=tmp_path)
+
+
+async def test_the_llm_is_sent_the_skill_and_the_typed_words(tmp_path: Path) -> None:
+    skills = _release_skills(tmp_path)
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
+    llm = ScriptedLLM([assistant("done")])
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM)
+    runner.start_turn(" v1.2 ", skill="release")
+    await runner.wait()
+    await runner.aclose()
+    (call,) = llm.calls
+    (first,) = call.messages
+    assert first.role == "user"
+    assert first.text.startswith('The user asked you to use the skill "release".')
+    assert "Tag it." in first.text
+    assert first.text.endswith("v1.2")
+    assert "/release" not in first.text and "$ARGUMENTS" not in first.text
+
+
+async def test_a_turn_without_the_skill_argument_sends_the_text_as_typed(tmp_path: Path) -> None:
+    skills = _release_skills(tmp_path)
+    tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
+    llm = ScriptedLLM([assistant("done")])
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM)
+    runner.start_turn("/release v1.2")
+    await runner.wait()
+    await runner.aclose()
+    (first,) = llm.calls[0].messages
+    assert first.text == "/release v1.2"
+
+
+async def test_a_skill_the_model_loads_reaches_its_next_call(tmp_path: Path) -> None:
+    skills = _release_skills(tmp_path)
+    tools = ToolRegistry([*default_tools(), *skill_tools()], ToolContext(tmp_path, skills=skills))
+    llm = ScriptedLLM(
+        [
+            assistant(ToolUseBlock(id="t1", name="skill", input={"name": "release"})),
+            assistant("done"),
+        ]
+    )
+    runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM + "\n\n" + skills.render())
+    runner.start_turn("cut a release")
+    await runner.wait()
+    await runner.aclose()
+    first, second = llm.calls
+    assert "- release (global): cut one" in first.system
+    assert "skill" in {spec.name for spec in first.tools}
+    (result,) = second.messages[-1].tool_results
+    assert result.tool_use_id == "t1" and not result.is_error
+    assert "Tag it." in result.content
