@@ -1,6 +1,6 @@
 # MCP：讓 agent 用外部 server 提供的工具
 
-狀態：實作中（分支 `feat/S10-mcp`），完成到第 14 節的步驟 6。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
+狀態：已實作（分支 `feat/S10-mcp`），第 14 節的步驟都完成了。實作時改變或補充的決定，記在最後的「實作時的決定」一節。
 
 前提：每個工具都要聲明 `params_model`、`effect`、`idempotent`，沒聲明的就當成最危險的 `Effect.SYSTEM`、不 idempotent
 （[tool-safety](tool-safety.md) 2、5）。每次呼叫由 `Policy` 判定放行、拒絕或問人（[tool-policy](tool-policy.md) 2）。
@@ -542,6 +542,14 @@ def load_mcp_config(config: Config) -> tuple[ServerConfig, ...]: ...  # ConfigEr
 - **trace 的 detail 放整個 `servers`**，跟 session 檔一樣，沒有秘密。
 - **恢復時略過 `mcp.loaded`**，跟 9.3 節說的一樣，不用改 `resume.py`；有一個測試確認這件事。
 - **`WIRE_PROTOCOL.md` 在這一步就重新產生了**（原本排在步驟 7），因為 `make verify` 會檢查它是不是最新的。
+
+### 步驟 7：文件
+
+- RUNBOOK 的 [MCP](../RUNBOOK.md#mcp) 一節寫給使用者：設定檔的鍵、核准長什麼樣子、怎麼用 `effect`、`enabled` 和規則檔放行或拿掉工具，
+  以及啟動失敗、server 中途結束時畫面和模型看到的訊息（故障排查）。
+- 寫的時候補了兩件第 8 節沒講清楚的事：核准時選 `a`（這個 session 都放行）只放行**參數完全一樣**的呼叫，因為 MCP 工具沒有
+  subject，記住的是整份參數；規則檔對 MCP 工具只能寫整個工具名稱，`mcp__github__create_issue(...)` 這種帶 pattern 的規則永遠不符合。
+- server 拿到的環境只有 bash 那份固定的清單（`PASSED_ENV` 和 `LC_*`），**不含 `HARE_BASH_ENV`**；要多給的變數寫在 `env`。
 
 ## 參考
 

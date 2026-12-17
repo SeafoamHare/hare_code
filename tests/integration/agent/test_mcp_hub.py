@@ -176,7 +176,9 @@ def test_a_tool_a_deny_rule_names_whole_is_not_given(make_hub: Callable[..., Mcp
     hub = make_hub(fake())
     rules = (
         Rule("deny", "mcp__fake__crash"),
-        Rule("deny", "mcp__fake__echo", "rm *"),  # a pattern: decided call by call
+        Rule(
+            "deny", "mcp__fake__echo", "rm *"
+        ),  # a pattern: never matches, an MCP call has no subject
         Rule("allow", "mcp__fake__fail"),
     )
 
