@@ -502,8 +502,14 @@ class TaggedSink:
     An event that already names an agent passes as it is: it comes from a subagent of this
     one, whose own TaggedSink emits to this. Events of no agent (session.started) pass too.
 
-    last_stop_reason: of the subagent's last llm.replied, which run_turn does not return;
-    None before the first. A final answer cut off by max_tokens is still returned.
+    It also keeps what run_turn does not return, for subagent.finished, from the subagent's
+    own events only:
+
+    steps: its llm.replied so far.
+    last_stop_reason: of its last llm.replied; None before the first. A final answer cut
+    off by max_tokens is still returned.
+    usage: what its turn.finished, turn.failed or turn.cancelled said it cost; None
+    before one, or when the LLM does not count tokens.
     """
 
     def __init__(self, parent: EventSink, path: str) -> None:
@@ -511,11 +517,16 @@ class TaggedSink:
             raise ValueError(f"not a subagent's path: {path!r}")
         self._parent = parent
         self.path = path
+        self.steps = 0
         self.last_stop_reason: StopReason | None = None
+        self.usage: Usage | None = None
 
     def emit(self, event: AgentEvent) -> None:
         if isinstance(event, _Event) and event.agent is None:
             if isinstance(event, LLMReplied):
+                self.steps += 1
                 self.last_stop_reason = event.stop_reason
+            elif isinstance(event, TurnFinished | TurnFailed | TurnCancelled):
+                self.usage = event.usage
             event = event.model_copy(update={"agent": self.path})
         self._parent.emit(event)

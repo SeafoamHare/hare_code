@@ -426,3 +426,21 @@ def test_tagged_sink_keeps_the_last_stop_reason_of_its_own_replies() -> None:
 def test_tagged_sink_needs_a_subagent_s_path(path: str) -> None:
     with pytest.raises(ValueError, match="not a subagent's path"):
         TaggedSink(RecordingSink(), path)
+
+
+def test_tagged_sink_counts_its_own_replies_and_keeps_its_turn_s_usage() -> None:
+    root = RecordingSink()
+    child = TaggedSink(root, "1")
+    grandchild = TaggedSink(child, "1.1")
+    used = Usage(input_tokens=5, output_tokens=1)
+    reply = assistant("ok")
+    assert (child.steps, child.usage) == (0, None)
+
+    child.emit(LLMReplied(turn=1, step=1, message=reply, stop_reason="end_turn", usage=used))
+    grandchild.emit(LLMReplied(turn=1, step=1, message=reply, stop_reason="end_turn"))
+    grandchild.emit(TurnFinished(turn=1, steps=1, usage=used + used))
+    assert (child.steps, child.usage) == (1, None)  # the grandchild's are its own
+
+    child.emit(TurnFailed(turn=1, error="x", usage=used))
+    assert (child.steps, child.usage) == (1, used)
+    assert (grandchild.steps, grandchild.usage) == (1, used + used)

@@ -39,6 +39,7 @@ from hare_code.agent.tools.shell import Shell
 
 if TYPE_CHECKING:  # agent.memory reaches agent.llm, which imports this package
     from hare_code.agent.memory import Memory
+    from hare_code.agent.subagents.spawner import Spawner  # it imports this package
 
 # The tool-name rule of the Anthropic API.
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -46,6 +47,10 @@ _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 CURRENT_CALL_ID: ContextVar[str] = ContextVar("current_call_id", default="-")
 """The id of the tool call running in this task, set by ToolRegistry.run (bash puts it in
 HARE_BASH_RUN)."""
+
+CURRENT_TURN: ContextVar[int] = ContextVar("current_turn", default=1)
+"""The turn of the tool call running in this task, set by ToolRegistry.run with
+CURRENT_CALL_ID (the agent tool names it in subagent.started)."""
 
 CURRENT_SHOWN: ContextVar[Shown | None] = ContextVar("current_shown", default=None)
 """What the person approved for the call running in this task (None: it needed no
@@ -108,6 +113,9 @@ class ToolContext:
     (agent/policy.py); by default only DEFAULT_RULES, and every tool that needs approval
     asks. `approver` is that person (agent/approval.py). None: nobody can answer, so the
     calls that would wait for one are refused.
+
+    `subagents` starts this agent's subagents (agent/subagents/spawner.py); the agent tool
+    needs it. None: this agent cannot start any.
     """
 
     workspace: Path
@@ -116,6 +124,7 @@ class ToolContext:
     approver: Approver | None = None
     policy: Policy = field(default_factory=Policy)
     memory: "Memory | None" = None
+    subagents: "Spawner | None" = None
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()

@@ -1,6 +1,6 @@
 # Subagents：父 agent 派子 agent，像呼叫函式一樣
 
-狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1、2 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
+狀態：實作中（S7，分支 `S7`）：第 13 節的步驟 1 到 3 已完成。實作時改變或補充的決定，記在 [14. 實作時的決定](#14-實作時的決定)。
 
 前提：一個 turn 由 `run_turn` 跑完（`agent/loop.py`）。呼叫的人擁有 `history`，`run_turn` 往裡面 append，最後回傳最後一則
 assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`agent/runner.py`）。工具由 `ToolRegistry` 統一查找、
@@ -501,7 +501,7 @@ def spawner(
 2. ✅ `agent/events.py`：`_Event.agent`、`SubagentStarted`、`SubagentFinished`；`TaggedSink`。舊檔讀取的測試。
    連同步驟 5 的「只重建根的事件」、步驟 8 的連線格式（`protocol/events.py`、`core/wire.py`、`WIRE_PROTOCOL.md`）
    和 `core/trace.py` 一起做了，見 14.2。
-3. `agent/subagents/spawner.py`：前景的 `run`、工具收窄、深度。`agent/tools/agent.py` 的 `agent`（只有前景）。
+3. ✅ `agent/subagents/spawner.py`：前景的 `run`、工具收窄、深度。`agent/tools/agent.py` 的 `agent`（只有前景）。見 14.5。
 4. `agent/approval.py` 和 `core/approvals.py`：`agent` 和新的 key；`protocol/commands.py` 的 `tool.approve`。
 5. `agent/resume.py`：補上 `lost`（只重建根的事件已在步驟 2 完成）。
 6. 背景模式：`start`、`result`、`aclose`、`agent_result`；`AgentRunner.aclose()` 接上。
@@ -545,3 +545,19 @@ def spawner(
 否則根的下一次 LLM 呼叫會記到錯的 turn 上。代價是子 agent 的 HTTP 紀錄會算在派出它的那個 step。要分開，得讓 `on_llm_http`
 知道是哪個 agent 呼叫的，等 spawner 接上時再看需不需要。
 
+### 14.5 Spawner 和 `agent` 工具（步驟 3）
+
+- **根的路徑是 `None`，不是 `""`。** 和事件的 `agent` 一致：根就是沒有路徑。深度從路徑算出來（`depth_of`），不另外存；
+  建一個比 `MAX_DEPTH` 更深的 `Spawner` 直接 `ValueError`。
+- **`Spawner` 拿的是自己這一層的 sink**，根是 session 的 bus，子 agent 是它的 `TaggedSink`（見 14.1），不是第 5 節寫的「根的 bus」。
+- **父 agent 的 turn 從 `CURRENT_TURN` 來。** `subagent.started` 要寫父 agent 的 turn，但工具只拿得到 `ctx`。
+  `ToolRegistry.run` 本來就知道 turn，所以和 `CURRENT_CALL_ID` 一樣，在執行工具時設一個 context variable。`run_turn` 不用改。
+- **`TaggedSink` 也記 `steps` 和 `usage`**，`subagent.finished` 要用，而 `run_turn` 只回傳 message。兩個都只算子 agent 自己的事件，不含孫 agent 的。
+- **`agent_setup` 還沒把 `agent` 給 session。** 工具已經在 `built_in_tools()` 裡（`is_idempotent` 和恢復會用到），
+  但 `session_tools` 要等步驟 7 才加。在那之前沒有 session 拿得到它。
+- **`agent` 還沒有 `background` 參數。** 步驟 6 才加，免得模型看到一個用了只會失敗的參數。
+- **「可能已經改了東西」看實際拿到的工具。** 用完步數時，只有子 agent 真的拿到 `write_file` 或 `bash`，訊息才加上
+  `CHECK_CHANGES`。`--write off` 而且沒有 bash 的 executor 什麼都改不了，不該這樣提醒。
+- **`agent(...)` 規則比對整個角色名稱**，不支援萬用字元：`agent(exec*)` 不會擋 executor。角色只有三個，寫錯的規則應該什麼都不擋，而不是擋到沒想到的角色。
+- **`Spawner` 不從 `agent/subagents/__init__.py` 匯出。** `spawner.py` 匯入 loop，loop 匯入工具，工具又經過這個 package 匯入角色，從 `__init__` 匯出會形成循環匯入。
+- **核准還沒標出是哪個 agent。** 子 agent 的 context 目前直接用父 agent 的 approver；`ApprovalRequest.agent` 和 `(agent, call_id)` 的 key 是步驟 4。
