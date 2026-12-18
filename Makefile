@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify
+.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke
 
 # Run quick local checks. Stops at the first failure.
 check: lint type test
@@ -52,3 +52,17 @@ verify:
 	$(MAKE) test-integration
 	$(MAKE) test-e2e
 	$(MAKE) docs-check
+
+# Container lifecycle (Phase 1 of docs/design/cloud-native.md).
+# `down` intentionally preserves the `hare-data` volume (sessions, tasks, memory).
+image:
+	docker compose build
+
+up:
+	docker compose up -d --build --wait --wait-timeout 30
+
+down:
+	docker compose down
+
+smoke:
+	bash scripts/smoke.sh

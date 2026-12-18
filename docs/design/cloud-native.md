@@ -39,7 +39,7 @@
 |---|---|---|---|
 | B1 | **沒有 CI**：`.github/` 只有 PR 範本，測試只在 macOS 跑過 | 沒人能證明映像是好的；Linux 上可能有沒發現的差異 | 1 |
 | B2 | **沒有容器映像** | 無法部署 | 1 |
-| B3 | **PID 1 不收殭屍**：bash 指令用 `start_new_session`，指令裡背景化（`&`、`disown`）的孫行程會被過繼給 PID 1，hare-core 當 PID 1 時不會 `wait` 它們 | 容器裡殭屍行程累積；`stop_group` 會把殭屍當成還活著，留下背景行程的指令結束時都白等 2 秒（從程式碼推論，待 5.3 的 smoke 測試確認） | 1（`tini`） |
+| B3 | **PID 1 不收殭屍**：bash 指令用 `start_new_session`，指令裡背景化（`&`、`disown`）的孫行程會被過繼給 PID 1，hare-core 當 PID 1 時不會 `wait` 它們 | 容器裡殭屍行程累積；`stop_group` 會把殭屍當成還活著，留下背景行程的指令結束時都白等 2 秒（已於 5.3 smoke 負向對照實證：拿掉 `tini` 時耗時 2017ms 且 `/proc` 殘留 `(sleep) Z`；加上 `tini` 後 34ms、0 殭屍） | 1（`tini`） |
 | B4 | **沒有驗證**（ADR 0002 自己寫明），只能綁 `127.0.0.1` | 綁 `0.0.0.0` 等於把能跑 bash 的服務公開 | 1 先只對 localhost 開 port；3 補 token 驗證 |
 | B5 | **傳輸是裸 TCP**，不是 HTTP | Ingress 和多數雲端負載平衡器看不懂；健康檢查只能用 TCP 或 exec | 2 用 exec probe；3 加 WebSocket |
 | B6 | **workspace 是 client 機器上的路徑**（`Path.cwd()`），hare-core 要在自己的檔案系統找到它 | client 和 hare-core 不在同一台機器時，workspace 根本不存在 | 1 用 `--workspace` 指向掛載的目錄；3 改成由 hare-core 從 git clone |
@@ -134,21 +134,20 @@
 
 ### 5.3 本機一鍵啟動
 
-- [] **`compose.yaml`**：
-      - port 只對本機開：`"127.0.0.1:7437:7437"`。hare-core 沒有驗證（B4），這一行就是目前的安全邊界，要在檔案裡註解說明。
-      - 金鑰用 `env_file: .env` 在執行時帶入，不進映像。
-      - volume：`hare-data:/data`（session、任務、記憶），`./:/workspace`（要讓模型操作的專案）。
-      - `stop_grace_period` 大於 `SHUTDOWN_GRACE_S`（5 秒），讓優雅關機有時間做完。
-      - `read_only: true` 加 `tmpfs: /tmp`，只有 `/data`、`/workspace` 可寫。
-- [] 確認 client 用 `hare chat --workspace /workspace` 能連上容器裡的 hare-core。
-      workspace 是 hare-core 那邊的路徑（B6），這是目前的限制，在 RUNBOOK 寫清楚。
-- [] **`Makefile`** 加：`image`、`up`、`down`、`smoke`。
-- [] **smoke 測試**（`scripts/smoke.sh`）：
-      `make up` → 等 healthcheck → `hare ping` → 用假 LLM 跑一輪 `hare chat`，讀 `/workspace/README.md`
-      → 檢查背景行程的回收 → `docker compose stop` 結束碼 0 → `make down`。
+- [x] **`compose.yaml`**：
+      - port 只對本機開：`"127.0.0.1:${HARE_PORT:-7437}:7437"`。hare-core 沒有驗證（B4），這一行就是目前的安全邊界，已在檔案裡註解說明。
+      - 金鑰用 `env_file`（`path: .env`、`required: false`）在執行時帶入，不進映像；同時用 `environment` 鎖定容器內部拓撲設定（`HARE_HOST=0.0.0.0`、`HARE_PORT=7437`、`HARE_LOG_DIR=""`、`HARE_LOG_FORMAT=json`、`/data/*`），避免 `.env.example` 的本機預設值蓋掉容器設定。
+      - volume：`hare-data:/data`（session、任務、記憶），`${HARE_WORKSPACE:-./}:/workspace`（要讓模型操作的專案）。
+      - `stop_grace_period: 15s` 大於 `SHUTDOWN_GRACE_S`（5 秒），讓優雅關機有時間做完。
+      - `read_only: true` 加 `tmpfs: /tmp:rw,nosuid,nodev,mode=1777,size=64m`，並加上 `cap_drop: [ALL]` 與 `security_opt: [no-new-privileges:true]`，只有 `/data`、`/workspace`、`/tmp` 可寫。
+- [x] 確認 client 用 `hare chat --workspace /workspace` 能連上容器裡的 hare-core。
+      workspace 是 hare-core 那邊的路徑（B6），這是目前的限制，已在 `docs/RUNBOOK.md` 的 `--workspace` 說明補上（完整「在容器裡執行」一節留待 5.6）。
+- [x] **`Makefile`** 加：`image`、`up`、`down`、`smoke`。
+- [x] **smoke 測試**（`scripts/smoke.sh`）：
+      `make up` → 確認 healthcheck `healthy` → `hare ping` → 用假 LLM 跑一輪 `hare chat`，讀 `/workspace/README.md`（並驗證 `/data/sessions` 可寫）
+      → 檢查背景行程的回收 → `docker compose stop` 驗證容器 `ExitCode == 0` → `make down`。
       - 背景行程的回收：用 `hare chat --bash allow` 送 `$ sleep 30 >/dev/null 2>&1 & echo ok`（假 LLM 會照著呼叫 bash）。
-        這個 bash 呼叫要在 1 秒內結束，而且容器裡沒有狀態是 `Z` 的行程（讀 `/proc/*/stat`，slim 映像沒有 `ps`）。
-        拿掉 `tini` 時這項檢查應該失敗；寫的時候先確認一次，才知道它真的測得到。
+        實測有 `tini` 時耗時 34ms（< 1 秒）且 `/proc/[0-9]*/stat` 0 個 `Z` 行程；拿掉 `tini` 時耗時 2017ms 且 `/proc` 出現 `(sleep) Z` 殭屍，smoke 檢查確實失敗。
 
 ### 5.4 CI 裡的映像
 

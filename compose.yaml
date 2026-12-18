@@ -1,0 +1,54 @@
+# Local single-node deployment of hare-core (Phase 1 of docs/design/cloud-native.md).
+#
+# Usage:
+#   make up      # build if needed, start in background, wait until healthy
+#   make down    # stop and remove container (preserves the hare-data volume)
+#   make smoke   # run end-to-end container smoke tests
+
+services:
+  hare-core:
+    image: ${HARE_IMAGE:-hare-core:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      # Security boundary (B4): hare-core has no authentication yet and can run bash
+      # commands (ADR 0002). Bind strictly to the host loopback interface so only local
+      # clients can reach it until Phase 3 adds token authentication.
+      - "127.0.0.1:${HARE_PORT:-7437}:7437"
+    env_file:
+      # Inject runtime secrets (e.g. NVIDIA_API_KEY) and user knobs from .env without
+      # baking them into the image. Optional so CI and fake-LLM runs work without .env.
+      - path: .env
+        required: false
+    environment:
+      # Pin container-topology settings above env_file so a local .env copied from
+      # .env.example (which defaults HARE_HOST=127.0.0.1 and ~/.hare/*) cannot break
+      # container networking, JSON stderr logging, or volume paths.
+      HARE_HOST: "0.0.0.0"
+      HARE_PORT: "7437"
+      HARE_LOG_DIR: ""
+      HARE_LOG_FORMAT: "json"
+      HARE_SESSION_DIR: "/data/sessions"
+      HARE_TASK_DIR: "/data/tasks"
+      HARE_MEMORY_DIR: "/data/memory"
+    volumes:
+      # Persistent sessions, tasks, and memory (pre-owned by UID/GID 10001 in Dockerfile).
+      - hare-data:/data
+      # Project directory exposed to the agent; pass `--workspace /workspace` from the host CLI.
+      - "${HARE_WORKSPACE:-./}:/workspace"
+    # Keep the root filesystem immutable; only /data, /workspace, and a bounded /tmp are writable.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=64m
+    # Drop all Linux capabilities and block privilege escalation (runs as UID 10001).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Exceeds SHUTDOWN_GRACE_S (5s in src/hare_code/core/app.py) with headroom for
+    # closing sessions, BashGuard, and MCP servers cleanly on SIGTERM.
+    stop_grace_period: 15s
+
+volumes:
+  hare-data:

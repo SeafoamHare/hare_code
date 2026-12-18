@@ -78,7 +78,7 @@ cp .env.example .env
 | `--local` | 不經過 `hare-core`，在這個行程裡跑 agent 迴圈 |
 | `--llm echo\|nim` | `echo`（預設）是假 LLM，不連網；`nim` 需要 `NVIDIA_API_KEY`（透過 `hare-core` 時是它那邊的），沒有就結束碼 2 |
 | `--model NAME` | `--llm nim` 用的模型，取代 `HARE_NIM_MODEL`；可用的模型見 `GET $HARE_NIM_BASE_URL/models` |
-| `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕。送給 `hare-core` 前會先轉成絕對路徑 |
+| `--workspace DIR` | 工具能讀的目錄，預設是目前目錄；路徑跑出這個目錄會被拒絕。送給 `hare-core` 前會先轉成絕對路徑。注意：`DIR` 是 **`hare-core` 那邊看到的路徑**，不是 client 這邊的——透過 Docker Compose 執行容器內的 `hare-core` 時，要傳入容器內的掛載路徑（預設 `--workspace /workspace`） |
 | `--max-steps N` | 一輪最多呼叫幾次 LLM。沒給時用 session 所在處的 `HARE_MAX_STEPS`（透過 `hare-core` 看它的，`--local` 看自己的），再沒有就是 20 |
 | `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
