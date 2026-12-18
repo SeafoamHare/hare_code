@@ -1,5 +1,7 @@
 # hare_code
 
+[![CI](https://github.com/SeafoamHare/hare_code/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SeafoamHare/hare_code/actions/workflows/ci.yml)
+
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
 
 目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
