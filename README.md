@@ -36,7 +36,7 @@ make up
 uv run hare chat --workspace /workspace
 ```
 
-`hare-core` 能執行指令但還沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0004](docs/adr/0004-run-hare-core-in-a-container.md)。
+`hare-core` 能執行指令但還沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0006](docs/adr/0006-run-hare-core-in-a-container.md)。
 怎麼帶金鑰、換 workspace、資料放在哪裡，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行)。接下來要部署到 Kubernetes，見[雲原生改造計畫](docs/design/cloud-native.md)。
 
 目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
@@ -332,5 +332,5 @@ scripts/
 - [Subagents](docs/design/subagents.md)：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
 - [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 用容器執行 hare-core](docs/adr/0004-run-hare-core-in-a-container.md)、[0005 工具權限模型](docs/adr/0005-tool-permission-model.md)、[0006 session 檔是唯一的事實來源](docs/adr/0006-session-file-is-the-source-of-truth.md)
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)
 - 封存：[`hare ping` 一次往返](docs/archive/ping-round-trip.md)，S0 的教學圖解

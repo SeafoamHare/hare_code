@@ -29,7 +29,7 @@
 | 設定全走環境變數（含 `.env`，優先序清楚） | `config.py`、RUNBOOK | 12-factor 的 config 已到位，K8s ConfigMap/Secret 直接對得上 |
 | log 可輸出到 stderr、可選 JSON 格式 | `logs.py`、`HARE_LOG_FORMAT=json` | 容器裡關掉檔案 log 即可被收集 |
 | SIGTERM 優雅關機（關 session、等進行中請求 5 秒） | `core/app.py` | 對得上 Pod 的終止流程 |
-| bash 的 process group 一定收乾淨，環境變數白名單 | `agent/tools/shell.py` | 金鑰不會不小心傳給指令（刻意去讀仍然拿得到，見 [ADR 0004](../adr/0004-run-hare-core-in-a-container.md)）；容器化後只差 PID 1 收殭屍 |
+| bash 的 process group 一定收乾淨，環境變數白名單 | `agent/tools/shell.py` | 金鑰不會不小心傳給指令（刻意去讀仍然拿得到，見 [ADR 0006](../adr/0006-run-hare-core-in-a-container.md)）；容器化後只差 PID 1 收殭屍 |
 | 完整測試分層（unit / integration / e2e）與 `make verify` | `Makefile` | CI 只要呼叫它 |
 | ADR 與設計文件 | `docs/adr`、`docs/design` | 作品集最有價值的部分，延續下去 |
 
@@ -70,7 +70,7 @@
 
 | 階段 | 目標 | 主要產出 | 驗收 | 面試能講的點 |
 |---|---|---|---|---|
-| **1. 容器化與 CI** | 一個指令就能在容器裡跑起 hare-core，每個 PR 自動驗證 | CI workflow、Dockerfile、compose、smoke 測試、ADR 0004 | PR 上 CI 綠燈；`make up` 後 `hare ping` 回 pong | 服務能執行 bash 卻沒有驗證，安全邊界畫在哪裡；多階段建置、非 root、為什麼金鑰不能進映像 |
+| **1. 容器化與 CI** | 一個指令就能在容器裡跑起 hare-core，每個 PR 自動驗證 | CI workflow、Dockerfile、compose、smoke 測試、ADR 0006 | PR 上 CI 綠燈；`make up` 後 `hare ping` 回 pong | 服務能執行 bash 卻沒有驗證，安全邊界畫在哪裡；多階段建置、非 root、為什麼金鑰不能進映像 |
 | **2. 本機 K8s** | 在 kind 上跑單副本 hare-core | Helm chart、StatefulSet + PVC、Secret、exec probe、resources | `kubectl rollout restart` 後舊 session 能 `--resume` | 為什麼是 StatefulSet 不是 Deployment、liveness 和 readiness 的差別、terminationGracePeriod 對齊 |
 | **3. 能從遠端安全使用** | 不同機器的 client 能連上 | WebSocket 傳輸（同一套 JSON-RPC 行）、token 驗證、TLS、workspace 由 hare-core 從 git clone | 從另一台機器 `hare chat` 連 `wss://...` 完成一輪 | 修訂 ADR 0002 的理由、驗證放在哪一層 |
 | **4. GitOps 與上雲** | 合併到 main 就自動部署 | 映像推 GHCR、Trivy 掃描、Argo CD、Terraform 建託管 K8s、一鍵 destroy | 改一行設定，從 PR 到上線不用手動 `kubectl` | 回滾怎麼做、Terraform state 怎麼管、成本控制 |
@@ -163,7 +163,7 @@
 
 ### 5.6 文件
 
-- [x] **[ADR 0004](../adr/0004-run-hare-core-in-a-container.md)：容器化**。重點是安全邊界：服務能執行 bash 卻沒有驗證，所以 port 只開給 localhost、不以 root 執行、
+- [x] **[ADR 0006](../adr/0006-run-hare-core-in-a-container.md)：容器化**。重點是安全邊界：服務能執行 bash 卻沒有驗證，所以 port 只開給 localhost、不以 root 執行、
       金鑰不進映像，並寫明這樣擋得住什麼、擋不住什麼。另外記下 base image 的選擇，
       以及刻意延後的事（驗證、多副本、沙箱）。`tini` 是標準做法，一行帶過。
 - [x] RUNBOOK 加「在容器裡執行」一節：`make up`、怎麼帶金鑰、workspace 的限制、資料在哪個 volume。
@@ -174,7 +174,7 @@
 1. 開到 main 的 PR 會自動跑八個檢查（5.1 的六個，加上 5.4 的 `hadolint` 和 `container`），都通過。
 2. 乾淨的機器只要有 Docker 和 uv：`cp .env.example .env && make up && uv run hare ping` 回 pong。
 3. 映像裡沒有 `.env`、不以 root 執行、bash 指令不留殭屍。
-4. ADR 0004、RUNBOOK、README 都更新。
+4. ADR 0006、RUNBOOK、README 都更新。
 
 預估工作量：每天 2 到 3 小時，大約一到兩週。CI 在 Linux 上第一次跑的結果是最大的不確定因素。
 

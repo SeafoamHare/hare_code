@@ -778,7 +778,7 @@ docker compose exec hare-core hare chat --workspace /workspace
 | `docker compose logs -f` | 看 log（JSON 格式；容器裡不寫 log 檔） |
 
 **port 只開給本機，不要改。** `hare-core` 沒有驗證，連得進來的人就能執行指令。也不要自己用 `docker run -p 7437:7437` 啟動，
-那會開給整個區域網路。容器擋得住什麼、擋不住什麼，見 [ADR 0004](adr/0004-run-hare-core-in-a-container.md)。
+那會開給整個區域網路。容器擋得住什麼、擋不住什麼，見 [ADR 0006](adr/0006-run-hare-core-in-a-container.md)。
 
 ### workspace
 

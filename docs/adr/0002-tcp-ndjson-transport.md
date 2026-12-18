@@ -39,7 +39,7 @@ ADR 0001 決定了訊息格式用 JSON-RPC 2.0，但 JSON-RPC 只規範訊息本
 ## 修訂：S3（2026-12-14，2026-12-18 補記）
 
 - **加入 `bash` 和 `write_file` 時，沒有補上驗證。** 上面「影響」說 agent 能執行指令之後一定要補；實際上改用兩道防線：hare-core 預設只聽 `127.0.0.1`，
-  而且會改動東西的工具預設要使用者核准（[ADR 0005](0005-tool-permission-model.md)）。
+  而且會改動東西的工具預設要使用者核准（[ADR 0004](0004-tool-permission-model.md)）。
 - **核准防的是模型，不是其他程式。** 能連上的本機程式可以建立 bash 設成 `allow` 的 session，也可以用 `tool.approve` 代替使用者回答，
   等於能以你的身分執行指令。在單人使用的電腦上接受這個風險，理由見 [bash 4.4](../design/bash.md#44-hare-core-與協定) 和 [bash 7](../design/bash.md#7-考慮過但沒採用)。
 - **所以缺口還在，只是範圍限定在本機。** `HARE_HOST` 不能設成其他位址；要讓別的機器連進來，必須先加上驗證，並另外寫一篇 ADR。
@@ -47,5 +47,5 @@ ADR 0001 決定了訊息格式用 JSON-RPC 2.0，但 JSON-RPC 只規範訊息本
 ## 修訂：容器（2026-12-18）
 
 - **容器裡是唯一的例外：`HARE_HOST` 是 `0.0.0.0`。** 不這樣就收不到從主機轉進來的連線。「只限本機」改由 compose 把 port 開在主機的 `127.0.0.1` 來保證，
-  缺口的範圍不變，見 [ADR 0004](0004-run-hare-core-in-a-container.md)。
+  缺口的範圍不變，見 [ADR 0006](0006-run-hare-core-in-a-container.md)。
 - hare-core 聽非本機位址時會印出 WARNING，提醒沒有驗證。
