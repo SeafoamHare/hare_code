@@ -19,7 +19,8 @@ services:
     env_file:
       # Inject runtime secrets (e.g. NVIDIA_API_KEY) and user knobs from .env without
       # baking them into the image. Optional so CI and fake-LLM runs work without .env.
-      - path: .env
+      # scripts/smoke.sh points HARE_ENV_FILE at .env.example instead.
+      - path: ${HARE_ENV_FILE:-.env}
         required: false
     environment:
       # Pin container-topology settings above env_file so a local .env copied from

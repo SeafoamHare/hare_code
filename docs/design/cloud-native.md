@@ -158,7 +158,7 @@
 
 ### 5.5 小的程式修改（唯一要動到 `src/` 的地方）
 
-- [] `HARE_HOST` 不是 loopback 位址時，hare-core 啟動時印出 WARNING：「沒有驗證，任何連得到這個 port 的人都能執行指令」。
+- [x] `HARE_HOST` 不是 loopback 位址時，hare-core 啟動時印出 WARNING：「沒有驗證，任何連得到這個 port 的人都能執行指令」。
       - 驗收：unit test 檢查 `0.0.0.0` 會警告、`127.0.0.1` 不會。
 
 ### 5.6 文件

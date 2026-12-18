@@ -19,6 +19,7 @@ last, after the connections, so the lines they send while closing are in it too.
 import argparse
 import asyncio
 import errno
+import ipaddress
 import logging
 import os
 import signal
@@ -79,6 +80,34 @@ def format_uptime(ms: int) -> str:
     if minutes:
         return f"{minutes}m {seconds}s"
     return f"{seconds}s"
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether `host` clearly names a loopback address, without doing DNS lookups.
+
+    Accepts any IPv4/IPv6 loopback literal (including IPv4-mapped IPv6 like
+    `::ffff:127.0.0.1`) and `localhost`. Any other hostname is treated as non-loopback
+    so unrecognised bind targets still trigger the exposure warning.
+    """
+    candidate = host.strip()
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return candidate.rstrip(".").lower() == "localhost"
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
+
+
+def warn_if_non_loopback(host: str, port: int) -> None:
+    """Warn when hare-core listens beyond loopback without authentication (ADR 0002)."""
+    if is_loopback_host(host):
+        return
+    log.warning(
+        "listening on non-loopback address without authentication; "
+        "anyone who can reach this port can run commands",
+        extra={"host": host, "port": port},
+    )
 
 
 async def describe_occupant(host: str, port: int) -> str:
@@ -155,6 +184,7 @@ async def _serve(
         raise
 
     log.info("listening", extra={"host": config.host, "port": server.port, "pid": os.getpid()})
+    warn_if_non_loopback(config.host, server.port)
     closing_unused = asyncio.create_task(sessions.close_unused_forever())
     try:
         await stop.wait()

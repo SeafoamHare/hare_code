@@ -2,7 +2,9 @@
 # End-to-end smoke test for the containerized hare-core service (Phase 1.5.3).
 #
 # Verifies what `make verify` (host Python tests) cannot:
-#   1. Image builds and passes its container HEALTHCHECK.
+#   1. Image builds and passes its container HEALTHCHECK, with .env.example as its env file:
+#      what a new user gets from `cp .env.example .env && make up`. Your own .env is not
+#      loaded (the file is still visible in the container, under /workspace).
 #   2. Host CLI reaches hare-core over 127.0.0.1 port forwarding (`hare ping`).
 #   3. Fake LLM reads `/workspace/README.md` via `--workspace /workspace`, and session
 #      recording succeeds under `read_only: true` + non-root UID 10001 into `/data`.
@@ -19,6 +21,7 @@ set -euo pipefail
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-hare-smoke}"
 PORT="${HARE_PORT:-7437}"
 export HARE_PORT="$PORT"
+export HARE_ENV_FILE=".env.example"
 
 step() {
     printf '[smoke] %s\n' "$*"
@@ -45,6 +48,8 @@ hare_cli() {
 }
 
 # 1. Start container and confirm HEALTHCHECK is healthy.
+#    env_file is optional in compose.yaml, so a missing template would go unnoticed.
+[[ -f "$HARE_ENV_FILE" ]] || fail "$HARE_ENV_FILE not found"
 if [[ "${SMOKE_NO_BUILD:-0}" == "1" ]]; then
     step "1/6 docker compose up --no-build (use pre-built image, wait for healthcheck)"
     docker compose up -d --no-build --wait --wait-timeout 30
@@ -57,6 +62,12 @@ cid="$(docker compose ps -q hare-core)"
 [[ -n "$cid" ]] || fail "hare-core container id not found"
 health="$(docker inspect --format '{{.State.Health.Status}}' "$cid")"
 [[ "$health" == "healthy" ]] || fail "expected container health 'healthy', got '$health'"
+
+# Compose reads `KEY=   # note` as the value "# note" (python-dotenv reads it as empty), and
+# not every setting fails to start on such a value.
+comment_values="$(docker compose exec -T hare-core env | grep -E '^[A-Z_]+=#' || true)"
+[[ -z "$comment_values" ]] \
+    || fail "$HARE_ENV_FILE: move the comment above the empty value: $comment_values"
 
 # 2. Verify RPC ping through host loopback port forwarding.
 step "2/6 hare ping -> pong"

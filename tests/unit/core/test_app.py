@@ -1,12 +1,39 @@
-"""hare-core's dispatch table against the protocol's method registry."""
+"""hare-core's dispatch table, startup helpers, and non-loopback exposure warning."""
+
+import asyncio
+import logging
 
 import pytest
 
 from hare_code.config import Config
-from hare_code.core.app import build_dispatch_table, format_uptime
+from hare_code.core.app import (
+    _serve,
+    build_dispatch_table,
+    format_uptime,
+    is_loopback_host,
+    warn_if_non_loopback,
+)
 from hare_code.core.dispatch import DispatchTable
+from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
 from hare_code.protocol.commands import METHODS
+
+
+class _FakeServer(SocketServer):
+    """In-memory stub for SocketServer so unit tests never open a real socket."""
+
+    def __init__(self, port: int = 7437) -> None:
+        self._fake_port = port
+
+    async def start(self) -> None:
+        pass
+
+    @property
+    def port(self) -> int:
+        return self._fake_port
+
+    async def close(self, grace: float = 0.0) -> None:
+        pass
 
 
 def table() -> DispatchTable:
@@ -33,3 +60,67 @@ def test_served_params_model_matches_the_registry() -> None:
 )
 def test_format_uptime(ms: int, text: str) -> None:
     assert format_uptime(ms) == text
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("127.0.0.1", True),
+        ("127.0.0.2", True),
+        ("::1", True),
+        ("::ffff:127.0.0.1", True),
+        ("localhost", True),
+        ("LOCALHOST", True),
+        ("localhost.", True),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("::ffff:0.0.0.0", False),
+        ("192.168.1.10", False),
+        ("10.0.0.1", False),
+        ("example.com", False),
+    ],
+)
+def test_is_loopback_host(host: str, expected: bool) -> None:
+    assert is_loopback_host(host) is expected
+
+
+def test_warn_if_non_loopback_warns_for_all_interfaces(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="hare_code.core.app"):
+        warn_if_non_loopback("0.0.0.0", 7437)
+
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.levelno == logging.WARNING
+    assert "without authentication" in record.message
+    assert "run commands" in record.message
+    assert getattr(record, "host", None) == "0.0.0.0"
+    assert getattr(record, "port", None) == 7437
+
+
+def test_warn_if_non_loopback_is_silent_for_loopback(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="hare_code.core.app"):
+        warn_if_non_loopback("127.0.0.1", 7437)
+
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(("host", "should_warn"), [("0.0.0.0", True), ("127.0.0.1", False)])
+async def test_serve_warns_only_for_non_loopback_host(
+    host: str, should_warn: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = Config(host=host, port=7437, session_dir=None, log_dir=None)
+    sessions = SessionRegistry(config)
+    stop = asyncio.Event()
+    stop.set()
+
+    with caplog.at_level(logging.WARNING, logger="hare_code.core.app"):
+        await _serve(config, stop, grace=0.0, sessions=sessions, server=_FakeServer(port=7437))
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    if should_warn:
+        assert len(warnings) == 1
+        assert "without authentication" in warnings[0].message
+        assert getattr(warnings[0], "host", None) == host
+        assert getattr(warnings[0], "port", None) == 7437
+    else:
+        assert warnings == []
