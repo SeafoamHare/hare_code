@@ -3,7 +3,7 @@
 狀態：已實作（`src/hare_code/core/trace.py`）。用法見 [RUNBOOK](../RUNBOOK.md#trace)。
 讀 trace 的指令見 [`hare trace`](trace-cli.md)。
 
-對應程式碼（實作後）：新增 `core/trace.py`（紀錄模型後來搬到 `protocol/trace.py`，給 `hare trace` 共用）；修改 `core/server.py`、`core/forwarder.py`、
+對應程式碼：新增 `core/trace.py`（紀錄模型後來搬到 `protocol/trace.py`，給 `hare trace` 共用）；修改 `core/server.py`、`core/forwarder.py`、
 `core/sessions.py`、`core/app.py`、`agent/openai_chat.py`、`agent_setup.py`、`config.py`。
 
 ## 0. 為什麼需要
@@ -199,7 +199,7 @@ runner.subscribe(lambda record: self._observe(session, record))
 
 ## 5. 循序圖
 
-表示法和 [S2 協定規劃](s2-protocol.md) 第 4.3 節相同：
+表示法和 [S2 協定](s2-protocol.md) 第 4.3 節相同：
 
 - lifeline 是類別的實例（`:類別`）、角色、元件（`«module»`）或外部系統。函式和方法都畫成訊息，
   例如 `decode_line` 畫成 `:TraceTap` 對自己的訊息。
@@ -466,7 +466,7 @@ sequenceDiagram
    和第一次 HTTP 請求都在 handler 回傳之前（n=12–14）。
 2. **推送在行真正寫出時才出現**，也就是觸發它的程式碼讓出控制權之後（n=15–17）。
 3. **回應排在推送之後**：c1 先收到 `turn.started`，才收到 `turn.start` 的回應，因為它們共用同一個佇列。
-   [S2 協定規劃](s2-protocol.md) 第 4.5 節說兩者到達順序不保證，client 不能依賴任何一種順序。
+   [S2 協定](s2-protocol.md) 第 4.5 節說兩者到達順序不保證，client 不能依賴任何一種順序。
 4. **重試看得出來**：n=19 到 n=20 的 100 毫秒是重試前的等待，不是 LLM 慢。
 
 ### 6.2 回答第 0 節的問題

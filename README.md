@@ -277,8 +277,7 @@ scripts/
 
 - [Wire Protocol](docs/WIRE_PROTOCOL.md)：client 與 agent 之間的契約（自動產生）
 - [RUNBOOK](docs/RUNBOOK.md)：設定與故障排查
-- [`hare ping` 一次往返](docs/design/ping-round-trip.md)：訊息怎麼組裝、傳遞、拆解
-- [S2 協定規劃](docs/design/s2-protocol.md)：新增的 Command 與推送事件
+- [S2 協定](docs/design/s2-protocol.md)：Command 與推送事件的規則、名詞和循序圖
 - [Trace](docs/design/trace.md)：把 IPC、事件、廣播與 LLM 排在同一條時間線上
 - [`hare trace`](docs/design/trace-cli.md)：讀 trace，能過濾、能即時追蹤，而且不會默默漏掉任何一筆
 - [任務清單](docs/design/tasks.md)：AI 自己列任務，一邊做一邊更新；依賴規則與測試
@@ -290,7 +289,8 @@ scripts/
 - [工具呼叫的判定](docs/design/tool-policy.md)：一個 Policy 依使用者的規則放行、拒絕或問人
 - [記憶的分層](docs/design/memory.md)：global、project、session 三層；人寫的指示和模型寫的記憶
 - [對話紀錄的壓縮](docs/design/compaction.md)：context 快滿時清掉舊的工具結果、摘要較早的對話，以及手動的 `/compact`
-- [Subagents](docs/design/subagents.md)（實作中）：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
+- [Subagents](docs/design/subagents.md)：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
 - [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0005 工具權限模型](docs/adr/0005-tool-permission-model.md)、[0006 session 檔是唯一的事實來源](docs/adr/0006-session-file-is-the-source-of-truth.md)
+- 封存：[`hare ping` 一次往返](docs/archive/ping-round-trip.md)，S0 的教學圖解

@@ -37,7 +37,7 @@ ADR 0001 的背景提到需要「單向事件」，但它的決定只涵蓋 clie
 
 5. **`turn.start` 在 turn 開始執行時就回應，turn 的過程和結果都以事件送出。**
 
-格式、欄位和循序圖見 [S2 協定規劃](../design/s2-protocol.md)；連線上的確切格式由 `hare_code.protocol` 的 model 定義，`WIRE_PROTOCOL.md` 從它們產生。
+規則和循序圖見 [S2 協定](../design/s2-protocol.md)；連線上的確切格式由 `hare_code.protocol` 的 model 定義，[`WIRE_PROTOCOL.md`](../WIRE_PROTOCOL.md) 從它們產生。
 
 ## 考慮過的其他做法
 
@@ -60,3 +60,9 @@ ADR 0001 的背景提到需要「單向事件」，但它的決定只涵蓋 clie
 - **新增事件種類不會影響舊的 client，但移除或修改欄位會。** 舊的 client 會略過讀不懂的事件。已經存在的事件如果要移除或改欄位，就必須同時更新兩端。
 - **任何能連上 daemon 的本機程式，都能訂閱任何 session。** 事件裡有使用者的輸入、模型的回覆和檔案內容的 preview。ADR 0002 記下的「沒有驗證機制」這個缺口，因此變得更嚴重；S3 加入會寫檔或執行指令的工具之前一定要補上。
 - **這裡只決定了 daemon 單向推送給 client 的事件。** ADR 0001 預告過 agent 會主動向 client 發出需要回答的請求，例如執行指令前先徵求同意。這種帶 `id` 的請求不在本 ADR 的範圍內；目前的 `RpcClient` 收到它會當成協定錯誤而斷線，加入這個功能時要另外決定。
+
+## 修訂：S3（2026-12-14，2026-12-18 補記）
+
+- **核准不是用 server 送出的請求做的。** 上面最後一點預告的「帶 `id` 的請求」沒有出現：daemon 送出 `approval.requested` 事件，
+  client 用一般的請求 `tool.approve` 回答。這樣每個觀看的 client 都能回答，也不用改 `RpcClient`。細節見 [bash 4.4](../design/bash.md#44-hare-core-與協定)。
+- **沒有驗證的缺口沒有在 S3 補上**，改以只聽本機和核准限制風險，見 [ADR 0002](0002-tcp-ndjson-transport.md) 的 S3 修訂。

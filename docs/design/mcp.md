@@ -11,7 +11,7 @@ subagent 拿到的工具，是父 agent 的工具和角色 `allowed_tools` 的�
 ADR 0001 選 JSON-RPC 的理由之一，就是 MCP 也用它；ADR 0002 沒選 stdio，是因為 hare-core 要能讓多個 client 隨時連上，
 但對「hare 當 client、啟動 server 子行程」的 MCP 來說，stdio 正好合適。
 
-對應程式碼（預計）：新增 `agent/mcp/client.py`（`McpClient`）、`agent/mcp/adapter.py`（MCP 工具轉成 `Tool`）、
+對應程式碼：新增 `agent/mcp/client.py`（`McpClient`）、`agent/mcp/adapter.py`（MCP 工具轉成 `Tool`）、
 `agent/mcp/hub.py`（`McpHub`、`ServerConfig`）。修改的檔案有：`agent/tools/base.py`（`Tool.input_schema`）、
 `agent/events.py`（`McpLoaded`）、`config.py`（`mcp_config`）、`agent_setup.py`（`load_mcp_config`、`session_tools`、
 `MCP_PROMPT`）、`core/app.py`（啟動和關閉 hub）、`core/sessions.py`、`cli/commands/chat.py`、`core/wire.py`、

@@ -8,7 +8,7 @@ assistant message。`AgentRunner` 是 session 裡擁有 history 的那一個（`
 進度以事件送到 `EventSink`，session 檔記下每個事件，恢復時由 `agent/resume.py` 用 `llm.replied` 和 `tool.finished` 重建 history
 （[session-resume](session-resume.md)）。hare-core 的核准用 `call_id` 對應等待中的呼叫（`core/approvals.py`）。
 
-對應程式碼（預計）：新增 `agent/subagents/`（`roles.py`、`spawner.py`）、`agent/tools/agent.py`（`agent`、`agent_result`）；
+對應程式碼：新增 `agent/subagents/`（`roles.py`、`spawner.py`）、`agent/tools/agent.py`（`agent`、`agent_result`）；
 修改 `agent/tools/base.py`（`ToolContext.subagents`）、`agent/tools/__init__.py`（`agent_tools()`、`built_in_tools`）、
 `agent/approval.py`（`ApprovalRequest.agent`）、`agent/events.py`（每個 turn 事件的 `agent`、`subagent.started`、`subagent.finished`）、
 `agent/policy.py`（`SubjectKind` 多了 `role`）、`agent/resume.py`（只重建根的事件）、`agent/runner.py`（接受外面建好的 `EventBus`；
