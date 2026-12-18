@@ -11,7 +11,8 @@
 #   5. `docker compose stop` triggers graceful SIGTERM shutdown with container ExitCode 0.
 #
 # Uses an isolated Compose project name by default so it never touches the developer's
-# real `hare-data` volume.
+# real `hare-data` volume. Set SMOKE_NO_BUILD=1 in CI to test the pre-built image that
+# was just scanned by Trivy without triggering a second build.
 
 set -euo pipefail
 
@@ -43,9 +44,14 @@ hare_cli() {
     HARE_LOG_DIR="" uv run --frozen hare "$@"
 }
 
-# 1. Start container via Makefile and confirm HEALTHCHECK is healthy.
-step "1/6 make up (build, start, wait for healthcheck)"
-make up
+# 1. Start container and confirm HEALTHCHECK is healthy.
+if [[ "${SMOKE_NO_BUILD:-0}" == "1" ]]; then
+    step "1/6 docker compose up --no-build (use pre-built image, wait for healthcheck)"
+    docker compose up -d --no-build --wait --wait-timeout 30
+else
+    step "1/6 make up (build, start, wait for healthcheck)"
+    make up
+fi
 
 cid="$(docker compose ps -q hare-core)"
 [[ -n "$cid" ]] || fail "hare-core container id not found"

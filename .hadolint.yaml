@@ -1,0 +1,6 @@
+# Hadolint configuration shared by local runs and CI (.github/workflows/ci.yml).
+#
+# Fail on warning/error only so `info` suggestions like DL3059 (multiple consecutive RUN
+# instructions) stay informational instead of forcing unrelated layers (e.g. apt-get vs
+# useradd) to be merged at the expense of Docker layer caching.
+failure-threshold: warning

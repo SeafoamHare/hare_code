@@ -151,9 +151,10 @@
 
 ### 5.4 CI 裡的映像
 
-- [] CI 加第二個 job：建映像、跑 smoke 測試（5.1 的 job 通過後才跑）。
-- [] 用 Trivy 掃映像，有 CRITICAL 就失敗；用 hadolint 檢查 Dockerfile。
-- [] 這一階段**先不推**映像到 registry（第 4 階段才做），避免還沒準備好就公開。
+- [x] CI 加 `container` job（`needs: [check, hadolint]`）：用 `docker/setup-buildx-action@v4` + `docker/build-push-action@v7`（`cache-from/to: type=gha`、`load: true`）建出 `hare-core:local`，再以 `SMOKE_NO_BUILD=1 make smoke` 直接對同一顆已掃描的映像跑 smoke 測試，避免 Compose 重建兩次。
+- [x] 用 `aquasecurity/trivy-action@v0.36.0` 掃映像（`scanners: vuln,secret`、`vuln-type: os,library`、`severity: CRITICAL`、`ignore-unfixed: true`、`exit-code: "1"`）；用獨立平行的 `hadolint` job（`hadolint/hadolint-action@v3.5.0` 搭配 `.hadolint.yaml` 設 `failure-threshold: warning`，保留 `apt-get` 與 `useradd` 的 layer cache 分層）檢查 `Dockerfile`。
+      - GitHub branch protection 除 5.1 的六個檢查外，也需一併將 `hadolint` 與 `container` 設為必要條件。
+- [x] 這一階段**先不推**映像到 registry（`push: false`，維持 `permissions: contents: read`；第 4 階段才推 GHCR），避免還沒準備好就公開。
 
 ### 5.5 小的程式修改（唯一要動到 `src/` 的地方）
 
