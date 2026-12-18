@@ -5,7 +5,7 @@
 之後補上：把工作交給子 agent 的工具怎麼聲明（[6.3](#63-委派effect-只算工具自己做的事)，S8）。
 
 前提：工具是凍結 dataclass `Tool` 的實例（`agent/tools/base.py`），由 `ToolRegistry` 統一查找、驗證、核准、限時
-（`agent/tools/registry.py`）。要不要核准，目前由每個工具自己的 `needs_approval` 決定；`read_only` 寫了但還沒人用。
+（`agent/tools/registry.py`）。實作這份設計之前，要不要核准由每個工具自己的 `needs_approval` 決定；`read_only` 寫了但沒人用。
 
 對應程式碼：修改 `agent/tools/base.py`（`Effect`、`ASK_FROM`、`Tool.params_model`、`Tool.effect`、`Tool.idempotent`，
 `Tool.needs_approval` 改成由 `effect` 推出）、`agent/tools/registry.py`（逾時訊息、`rerun_note`）、`agent/tools/__init__.py`

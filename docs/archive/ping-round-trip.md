@@ -1,5 +1,7 @@
 # `hare ping` 一次往返：JSON-RPC 信封怎麼組裝、傳遞、拆解
 
+> 已封存（2026-12-18），不再隨程式碼更新。它是 S0 的教學圖解；現在的協定見 [S2 協定](../design/s2-protocol.md) 和 [WIRE_PROTOCOL](../WIRE_PROTOCOL.md)。
+
 對應程式碼：`cli/commands/ping.py`、`rpc_client.py`、`core/server.py`、`core/dispatch.py`、
 `core/handlers.py`、`protocol/envelope.py`、`protocol/commands.py`。
 

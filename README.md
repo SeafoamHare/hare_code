@@ -1,6 +1,43 @@
 # hare_code
 
+[![CI](https://github.com/SeafoamHare/hare_code/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SeafoamHare/hare_code/actions/workflows/ci.yml)
+
 以學習為目的的 AI coding agent：client → agent → LLM → 結果。
+
+```mermaid
+flowchart LR
+    subgraph host["你的電腦"]
+        chat["hare chat"]
+        tui["hare tui"]
+        subgraph container["容器（或直接在主機上執行）"]
+            core["hare-core<br/>session、核准、事件推送"]
+            tools["工具<br/>bash、讀寫檔、任務、記憶、子 agent"]
+            mcp["MCP server"]
+        end
+        workspace[("workspace<br/>你的專案")]
+        data[("資料<br/>session、任務、記憶")]
+    end
+    llm["LLM<br/>NVIDIA NIM 或假的"]
+
+    chat -->|"JSON-RPC 2.0 / TCP<br/>只開給本機"| core
+    tui --> core
+    core --> tools
+    core --> mcp
+    core --> llm
+    tools --> workspace
+    core --> data
+```
+
+有 Docker 和 [uv](https://docs.astral.sh/uv/) 就能跑起來，不需要金鑰（預設用假的 LLM）：
+
+```bash
+cp .env.example .env
+make up
+uv run hare chat --workspace /workspace
+```
+
+`hare-core` 能執行指令但還沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0006](docs/adr/0006-run-hare-core-in-a-container.md)。
+怎麼帶金鑰、換 workspace、資料放在哪裡，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行)。接下來要部署到 Kubernetes，見[雲原生改造計畫](docs/design/cloud-native.md)。
 
 目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
@@ -23,7 +60,7 @@ AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新�
 
 ## 快速開始
 
-需要 Python 3.12 以上和 [uv](https://docs.astral.sh/uv/)。
+不用容器，直接在主機上執行。需要 Python 3.12 以上和 [uv](https://docs.astral.sh/uv/)。
 
 ```bash
 uv sync
@@ -234,7 +271,9 @@ Enter 在看著的 session 開始一輪（還沒有 session 時會先建立一�
 | `make fmt` | 自動修正 lint 並排版 |
 | `make docs` | 從協議模型重新產生 [`docs/WIRE_PROTOCOL.md`](docs/WIRE_PROTOCOL.md) |
 | `make live` | 只跑呼叫真 LLM 的測試（`live_api`）：要 `NVIDIA_API_KEY`、要連網、會花 token，所以不在 `check` 和 `verify` 裡 |
-| `make verify` | 完整驗收：`uv sync --frozen` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查 |
+| `make verify` | 完整驗收：`uv sync --locked` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查。CI 把每一項拆成獨立的檢查 |
+| `make up`、`make down` | 在容器裡啟動、停止 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行) |
+| `make smoke` | 建映像，對容器跑端到端測試；需要 Docker，所以不在 `verify` 裡 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
 否則 `make verify` 的文件檢查會失敗。
@@ -271,14 +310,14 @@ src/hare_code/
   logs.py       log 格式（text／json）與輸出（stderr＋滾動檔案）
 scripts/
   gen_protocol_doc.py  產生 docs/WIRE_PROTOCOL.md
+  smoke.sh             容器的端到端測試（make smoke）
 ```
 
 ## 文件
 
 - [Wire Protocol](docs/WIRE_PROTOCOL.md)：client 與 agent 之間的契約（自動產生）
 - [RUNBOOK](docs/RUNBOOK.md)：設定與故障排查
-- [`hare ping` 一次往返](docs/design/ping-round-trip.md)：訊息怎麼組裝、傳遞、拆解
-- [S2 協定規劃](docs/design/s2-protocol.md)：新增的 Command 與推送事件
+- [S2 協定](docs/design/s2-protocol.md)：Command 與推送事件的規則、名詞和循序圖
 - [Trace](docs/design/trace.md)：把 IPC、事件、廣播與 LLM 排在同一條時間線上
 - [`hare trace`](docs/design/trace-cli.md)：讀 trace，能過濾、能即時追蹤，而且不會默默漏掉任何一筆
 - [任務清單](docs/design/tasks.md)：AI 自己列任務，一邊做一邊更新；依賴規則與測試
@@ -290,7 +329,8 @@ scripts/
 - [工具呼叫的判定](docs/design/tool-policy.md)：一個 Policy 依使用者的規則放行、拒絕或問人
 - [記憶的分層](docs/design/memory.md)：global、project、session 三層；人寫的指示和模型寫的記憶
 - [對話紀錄的壓縮](docs/design/compaction.md)：context 快滿時清掉舊的工具結果、摘要較早的對話，以及手動的 `/compact`
-- [Subagents](docs/design/subagents.md)（實作中）：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
+- [Subagents](docs/design/subagents.md)：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
 - [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)
+- 封存：[`hare ping` 一次往返](docs/archive/ping-round-trip.md)，S0 的教學圖解

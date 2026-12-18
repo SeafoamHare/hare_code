@@ -25,6 +25,7 @@ from hare_code.cli.approval_prompt import NO_TERMINAL
 from hare_code.cli.commands import chat
 from hare_code.cli.commands.chat import session_command
 from hare_code.cli.main import build_parser, main
+from hare_code.cli.signals import Ended
 from hare_code.config import get_config
 
 EXPECTED = (
@@ -444,3 +445,55 @@ def test_a_slash_name_asks_for_a_listed_skill_in_a_local_chat(
     started = [r.event for r in read_records(session) if isinstance(r.event, TurnStarted)]
     assert [(s.skill, s.typed) for s in started] == [("release", "v1.2"), (None, None)]
     assert "Tag it." in started[0].text and started[1].text == "/tmp/file"
+
+
+# ---- interactive prompt_toolkit helpers ----
+
+
+def test_loop_ending_cancels_guarded_work_and_only_counts_first_signal() -> None:
+    ending = chat._LoopEnding()
+    called: list[str] = []
+
+    async def scenario() -> None:
+        async def work() -> None:
+            asyncio.get_running_loop().call_soon(ending._on_signal, signal.SIGTERM)
+            asyncio.get_running_loop().call_soon(ending._on_signal, signal.SIGHUP)
+            await asyncio.sleep(10)
+
+        with pytest.raises(Ended) as exc:
+            await ending.guard(work(), on_end=lambda: called.append("end"))
+        assert exc.value.exit_code == 128 + signal.SIGTERM
+
+    asyncio.run(scenario())
+    assert ending.received == signal.SIGTERM
+    assert called == ["end"]
+
+
+def test_loop_ending_before_guard_closes_coroutine_and_raises() -> None:
+    ending = chat._LoopEnding()
+    ending._on_signal(signal.SIGHUP)
+
+    async def never_runs() -> str:
+        return "never"  # pragma: no cover
+
+    async def scenario() -> None:
+        with pytest.raises(Ended) as exc:
+            await ending.guard(never_runs())
+        assert exc.value.exit_code == 128 + signal.SIGHUP
+
+    asyncio.run(scenario())
+
+
+def test_quiet_terminal_swallows_oserror_once_terminal_is_gone() -> None:
+    class BrokenStream(io.StringIO):
+        def write(self, s: str) -> int:
+            raise OSError(5, "Input/output error")
+
+        def isatty(self) -> bool:
+            return True
+
+    term = chat._QuietTerminal(BrokenStream())
+    assert term.isatty() is True
+    assert term.write("hi") == 2
+    assert term.isatty() is False
+    term.flush()  # stays quiet once gone

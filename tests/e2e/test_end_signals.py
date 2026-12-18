@@ -37,7 +37,7 @@ from hare_code.rpc_client import RpcCallError, RpcClient
 type StartAgent = Callable[..., subprocess.Popen[str]]
 
 APPS = ("chat", "tui")
-READY = {"chat": "> ", "tui": "No session yet"}  # on screen once it takes input
+READY = {"chat": ">", "tui": "No session yet"}  # on screen once it takes input
 NEW_SESSION = "/new\r"
 
 # What nohup does about signals, without its nohup.out.

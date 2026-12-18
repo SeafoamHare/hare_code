@@ -46,12 +46,13 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
-import importlib
 import logging
 import os
+import signal
 import sys
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Coroutine
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TextIO
 
 from hare_code import agent_setup
 from hare_code.agent.events import (
@@ -72,7 +73,7 @@ from hare_code.agent_setup import LLMChoice, make_llm, system_prompt, task_store
 from hare_code.cli.approval_prompt import TerminalApprover, TerminalPrompt, no_terminal
 from hare_code.cli.remote import Ask, RemoteSession
 from hare_code.cli.render import TerminalRenderer
-from hare_code.cli.signals import Ended, EndSignals
+from hare_code.cli.signals import Ended, EndSignals, end_signals
 from hare_code.config import Config, ConfigError
 from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
@@ -86,6 +87,9 @@ from hare_code.protocol.envelope import (
 )
 from hare_code.protocol.events import ApprovalRequestedEvent, EventParams
 from hare_code.rpc_client import AgentUnavailable, ClientError, RequestTooLarge, RpcCallError
+
+if TYPE_CHECKING:
+    from prompt_toolkit import PromptSession
 
 log = logging.getLogger(__name__)
 
@@ -127,18 +131,29 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
         return 2
     interactive = sys.stdin.isatty()
     renderer = TerminalRenderer(sys.stdout, show_user_text=not interactive)
-    ending = EndSignals()
+    loop_ending = _LoopEnding() if interactive else None
+    sync_ending = None if interactive else EndSignals()
     prompt = TerminalPrompt(sys.stderr)
 
+    def has_ended() -> bool:
+        if loop_ending is not None:
+            return loop_ending.received is not None
+        assert sync_ending is not None
+        return sync_ending.received is not None
+
     def show(params: EventParams) -> None:
-        if ending.received is None:  # else the terminal may be gone
+        if not has_ended():  # else the terminal may be gone
             prompt.break_line()  # an answer from another client ends our question
             renderer(params.event)
 
     command = resume_command(args) if args.resume is not None else session_command(args)
-    # One loop for the whole chat: the connection outlives every turn. Between turns the
-    # loop is idle while input() waits, and hare-core's events wait in the socket.
-    with asyncio.Runner() as loop, ending:
+    # One loop for the whole chat: the connection outlives every turn.
+    ending_ctx: contextlib.AbstractContextManager[Any] = (
+        sync_ending if sync_ending is not None else contextlib.nullcontext()
+    )
+    with asyncio.Runner() as loop, ending_ctx:
+        if loop_ending is not None:
+            loop_ending.install(loop.get_loop())
         # A signal during open() waits for it (at most three times --timeout): stopping
         # halfway could leave a session whose id never arrived.
         try:
@@ -168,7 +183,11 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
             # Only this turn failed, not the chat: sessions are shared, so another client
             # (hare tui) may be running a turn in this one.
             try:
-                loop.run(ending.guard(session.run_turn(text), on_end=session.leave))
+                if loop_ending is not None:
+                    loop.run(loop_ending.guard(session.run_turn(text), on_end=session.leave))
+                else:
+                    assert sync_ending is not None
+                    loop.run(sync_ending.guard(session.run_turn(text), on_end=session.leave))
             except RpcCallError as exc:
                 if exc.error.code == SESSION_NOT_FOUND:
                     raise
@@ -179,7 +198,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
         try:
             created = session.created
             if interactive:
-                _enable_line_editing()
+                prompt_session = _make_prompt_session()
                 print(
                     f"hare chat: hare-core {args.host}:{args.port}, {created.llm_name}, "
                     f"workspace {created.workspace}. Ctrl+D quits, Ctrl+C stops a turn.",
@@ -203,7 +222,13 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                     "log_file": str(log_file) if log_file else None,
                 },
             )
-            return _repl(turn, interactive, ending.read_line)
+            if interactive:
+                assert loop_ending is not None
+                read_line: ReadLine = _prompt_reader(loop, loop_ending, prompt_session)
+            else:
+                assert sync_ending is not None
+                read_line = sync_ending.read_line
+            return _repl(turn, interactive, read_line)
         except Ended as exc:
             if interactive:
                 _end_prompt_line()
@@ -465,8 +490,9 @@ def _run_local(
 
     # From the opening on: what the session read (memory.loaded) is shown first.
     runner.subscribe(show, since_seq=runner.opening_seq)
+    read_line: ReadLine = input
     if interactive:
-        _enable_line_editing()
+        read_line = _make_prompt_session().prompt
         print(
             f"hare chat: local, {llm_name}, workspace {context.workspace}. "
             "Ctrl+D quits, Ctrl+C stops a turn.",
@@ -501,7 +527,7 @@ def _run_local(
         asyncio.run(_turn(runner, text, listed))
 
     try:
-        return _repl(turn, interactive, input)
+        return _repl(turn, interactive, read_line)
     finally:
         try:
             asyncio.run(runner.aclose())  # closes the session file
@@ -619,7 +645,128 @@ def _end_prompt_line() -> None:
         print(file=sys.stderr)
 
 
-def _enable_line_editing() -> None:
-    """Arrow keys and history for input(), where the platform has readline."""
-    with contextlib.suppress(ImportError):
-        importlib.import_module("readline")
+class _QuietTerminal:
+    """stdout for prompt_toolkit: once a write fails (the terminal is gone), later writes
+    do nothing so prompt_toolkit can finish tearing down without raising OSError."""
+
+    def __init__(self, file: TextIO) -> None:
+        self._file = file
+        self._gone = False
+        self.encoding = file.encoding
+        self.errors = file.errors
+
+    def write(self, text: str) -> int:
+        if not self._gone:
+            try:
+                self._file.write(text)
+            except OSError:
+                self._gone = True
+        return len(text)
+
+    def flush(self) -> None:
+        if not self._gone:
+            try:
+                self._file.flush()
+            except OSError:
+                self._gone = True
+
+    def fileno(self) -> int:
+        return self._file.fileno()
+
+    def isatty(self) -> bool:
+        return not self._gone and self._file.isatty()
+
+
+class _LoopEnding:
+    """SIGHUP and SIGTERM on an asyncio loop, for interactive `hare chat` with prompt_toolkit.
+
+    prompt_toolkit installs a SIGWINCH handler via loop.add_signal_handler(), which owns
+    signal.set_wakeup_fd() and would displace EndSignals' pipe. Registering SIGHUP and
+    SIGTERM on the same loop avoids that conflict and keeps every wait inside the loop.
+    """
+
+    def __init__(self) -> None:
+        self.received: signal.Signals | None = None
+        self._stop: Callable[[signal.Signals], None] | None = None
+
+    def install(self, loop: asyncio.AbstractEventLoop) -> None:
+        for sig in end_signals():
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, self._on_signal, sig)
+
+    def _on_signal(self, sig: signal.Signals) -> None:
+        if self.received is not None:
+            return
+        self.received = sig
+        if self._stop is not None:
+            self._stop(sig)
+
+    async def guard[T](
+        self,
+        work: Coroutine[Any, Any, T],
+        *,
+        on_end: Callable[[], None] | None = None,
+        stop_with: Callable[[signal.Signals], None] | None = None,
+    ) -> T:
+        """Await `work`. A signal runs stop_with (or on_end + cancel) and raises Ended."""
+        task = asyncio.current_task()
+        assert task is not None
+
+        def stop(sig: signal.Signals) -> None:
+            if stop_with is not None:
+                stop_with(sig)
+            else:
+                if on_end is not None:
+                    on_end()
+                task.cancel()
+
+        self._stop = stop
+        try:
+            if self.received is not None:
+                work.close()
+                raise Ended(self.received)
+            return await work
+        except asyncio.CancelledError:
+            if self.received is not None:
+                raise Ended(self.received) from None
+            raise  # Ctrl+C
+        finally:
+            self._stop = None
+
+
+def _make_prompt_session() -> "PromptSession[str]":
+    """Interactive line editor (arrow keys, history) without C readline/libedit.
+
+    Imported lazily so `hare ping`, `hare replay`, and piped `hare chat` do not pay
+    prompt_toolkit's import time.
+    """
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    return PromptSession(output=Vt100_Output.from_pty(_QuietTerminal(sys.stdout)))  # type: ignore[arg-type]
+
+
+def _prompt_reader(
+    loop: asyncio.Runner, ending: _LoopEnding, prompt_session: "PromptSession[str]"
+) -> ReadLine:
+    """Read one line via prompt_toolkit on `loop`, ending cleanly on SIGHUP/SIGTERM."""
+
+    def read_line(prompt_text: str) -> str:
+        async def ask() -> str:
+            task = asyncio.current_task()
+            assert task is not None
+
+            def stop_prompt(sig: signal.Signals) -> None:
+                app = prompt_session.app
+                if app.is_running and app.future is not None and not app.future.done():
+                    app.exit(exception=Ended(sig))
+                else:
+                    task.cancel()
+
+            return await ending.guard(
+                prompt_session.prompt_async(prompt_text), stop_with=stop_prompt
+            )
+
+        return loop.run(ask())
+
+    return read_line
