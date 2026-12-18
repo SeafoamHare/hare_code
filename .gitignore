@@ -228,3 +228,6 @@ __marimo__/
 
 # macOS Finder metadata
 .DS_Store
+
+# Personal Docker Compose overrides (docs/RUNBOOK.md)
+compose.override.yaml

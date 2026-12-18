@@ -29,7 +29,7 @@
 | 設定全走環境變數（含 `.env`，優先序清楚） | `config.py`、RUNBOOK | 12-factor 的 config 已到位，K8s ConfigMap/Secret 直接對得上 |
 | log 可輸出到 stderr、可選 JSON 格式 | `logs.py`、`HARE_LOG_FORMAT=json` | 容器裡關掉檔案 log 即可被收集 |
 | SIGTERM 優雅關機（關 session、等進行中請求 5 秒） | `core/app.py` | 對得上 Pod 的終止流程 |
-| bash 的 process group 一定收乾淨，環境變數白名單 | `agent/tools/shell.py` | 金鑰不外洩；容器化後只差 PID 1 收殭屍 |
+| bash 的 process group 一定收乾淨，環境變數白名單 | `agent/tools/shell.py` | 金鑰不會不小心傳給指令（刻意去讀仍然拿得到，見 [ADR 0004](../adr/0004-run-hare-core-in-a-container.md)）；容器化後只差 PID 1 收殭屍 |
 | 完整測試分層（unit / integration / e2e）與 `make verify` | `Makefile` | CI 只要呼叫它 |
 | ADR 與設計文件 | `docs/adr`、`docs/design` | 作品集最有價值的部分，延續下去 |
 
@@ -141,7 +141,7 @@
       - `stop_grace_period: 15s` 大於 `SHUTDOWN_GRACE_S`（5 秒），讓優雅關機有時間做完。
       - `read_only: true` 加 `tmpfs: /tmp:rw,nosuid,nodev,mode=1777,size=64m`，並加上 `cap_drop: [ALL]` 與 `security_opt: [no-new-privileges:true]`，只有 `/data`、`/workspace`、`/tmp` 可寫。
 - [x] 確認 client 用 `hare chat --workspace /workspace` 能連上容器裡的 hare-core。
-      workspace 是 hare-core 那邊的路徑（B6），這是目前的限制，已在 `docs/RUNBOOK.md` 的 `--workspace` 說明補上（完整「在容器裡執行」一節留待 5.6）。
+      workspace 是 hare-core 那邊的路徑（B6），這是目前的限制，已在 `docs/RUNBOOK.md` 的 `--workspace` 說明補上（完整說明見 RUNBOOK 的「在容器裡執行」）。
 - [x] **`Makefile`** 加：`image`、`up`、`down`、`smoke`。
 - [x] **smoke 測試**（`scripts/smoke.sh`）：
       `make up` → 確認 healthcheck `healthy` → `hare ping` → 用假 LLM 跑一輪 `hare chat`，讀 `/workspace/README.md`（並驗證 `/data/sessions` 可寫）
@@ -163,16 +163,16 @@
 
 ### 5.6 文件
 
-- [] **ADR 0004：容器化**。重點是安全邊界：服務能執行 bash 卻沒有驗證，所以 port 只開給 localhost、不以 root 執行、
+- [x] **[ADR 0004](../adr/0004-run-hare-core-in-a-container.md)：容器化**。重點是安全邊界：服務能執行 bash 卻沒有驗證，所以 port 只開給 localhost、不以 root 執行、
       金鑰不進映像，並寫明這樣擋得住什麼、擋不住什麼。另外記下 base image 的選擇，
       以及刻意延後的事（驗證、多副本、沙箱）。`tini` 是標準做法，一行帶過。
-- [] RUNBOOK 加「在容器裡執行」一節：`make up`、怎麼帶金鑰、workspace 的限制、資料在哪個 volume。
-- [] README 第一屏：一張架構圖（第 1 節的現況），加上 `make up` 三步就能跑起來，並連到這份計畫。
+- [x] RUNBOOK 加「在容器裡執行」一節：`make up`、怎麼帶金鑰、workspace 的限制、資料在哪個 volume。
+- [x] README 第一屏：一張架構圖（第 1 節的現況），加上 `make up` 三步就能跑起來，並連到這份計畫。
 
 ### 5.7 第一階段完成的定義
 
-1. 從 main 開出的 PR 會自動跑 `make verify` 和容器 smoke 測試，都通過。
-2. 乾淨的機器只要有 Docker：`cp .env.example .env && make up && uv run hare ping` 回 pong。
+1. 開到 main 的 PR 會自動跑八個檢查（5.1 的六個，加上 5.4 的 `hadolint` 和 `container`），都通過。
+2. 乾淨的機器只要有 Docker 和 uv：`cp .env.example .env && make up && uv run hare ping` 回 pong。
 3. 映像裡沒有 `.env`、不以 root 執行、bash 指令不留殭屍。
 4. ADR 0004、RUNBOOK、README 都更新。
 

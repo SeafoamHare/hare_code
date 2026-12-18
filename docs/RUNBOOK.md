@@ -22,7 +22,7 @@
 | `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
 | `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
 | `HARE_MCP_CONFIG` | `~/.hare/mcp.toml` | 要啟動哪些 MCP server，模型就能用它們的工具。設成空字串就關閉；檔案不存在也一樣。和 `HARE_RULES` 一樣，`hare-core` 啟動時、`hare chat --local` 開始時讀一次，改了要重啟。透過 `hare-core` 時，server 在 `hare-core` 那邊執行。見下面的 [MCP](#mcp) |
-| `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）指令都看不到 |
+| `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）不會傳給指令。這只防止不小心洩漏：指令和 `hare-core` 是同一個使用者，刻意去讀仍然拿得到（例如 Linux 的 `/proc/<pid>/environ`，或 `.env` 檔） |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_SUBAGENTS` | `true` | 新的 session 能不能把工作交給子 agent（`agent` 和 `agent_result` 工具，角色有 planner、executor、reviewer）。`false` 就關閉。恢復的 session 照它開始時的設定，所以這之前的 session 檔恢復後也沒有子 agent。`hare chat --local` 的子 agent 不能在背景跑。透過 `hare-core` 時看 `hare-core` 的設定。見 [子 agent](#子-agent) |
@@ -752,6 +752,111 @@ args = ["mcp-server-fetch"]
 - **開關**：`HARE_SUBAGENTS=false` 讓新的 session 沒有 `agent` 和 `agent_result`。恢復的 session 照它開始時的設定，
   所以加上子 agent 之前錄下的 session 恢復後也沒有。
 
+## 在容器裡執行
+
+`hare-core` 在容器裡跑，`hare` 照常在主機上跑。需要 Docker 和 Docker Compose 2.24 以上。
+
+```bash
+cp .env.example .env                        # 已經有 .env 就跳過
+make up                                     # 建映像、在背景啟動，等到健康檢查通過
+uv run hare ping                            # pong
+uv run hare chat --workspace /workspace     # 一定要加 --workspace，見下方
+```
+
+主機上沒有 uv 的話，用容器裡的 `hare`：
+
+```bash
+docker compose exec hare-core hare chat --workspace /workspace
+```
+
+| 指令 | 做什麼 |
+|---|---|
+| `make up` | 啟動。改了 `.env` 或程式碼之後再執行一次，就會用新的設定重建容器 |
+| `make down` | 停止並移除容器，資料還在 |
+| `make image` | 只建映像 |
+| `make smoke` | 用另一個專案名稱跑一次端到端測試，不會碰到你的資料。會用到同一個 port，所以先 `make down` |
+| `docker compose logs -f` | 看 log（JSON 格式；容器裡不寫 log 檔） |
+
+**port 只開給本機，不要改。** `hare-core` 沒有驗證，連得進來的人就能執行指令。也不要自己用 `docker run -p 7437:7437` 啟動，
+那會開給整個區域網路。容器擋得住什麼、擋不住什麼，見 [ADR 0004](adr/0004-run-hare-core-in-a-container.md)。
+
+### workspace
+
+`--workspace` 是**容器裡**的路徑。compose 把目前目錄掛載到 `/workspace`，要換成別的專案就設 `HARE_WORKSPACE`：
+
+```bash
+HARE_WORKSPACE=~/code/other-project make up
+```
+
+- 那是主機上真正的檔案，模型改了就是改了。容器看不到這個目錄以外的檔案。
+- 目錄裡有 `.env` 的話，模型的 `bash` 讀得到它。`read_file` 會被內建規則擋下，`bash` 只靠你核准時看清楚。
+- Linux 主機上通常只能讀不能寫，見[下方](#linux-上-workspace-不能寫或-git-說-dubious-ownership)。
+
+### 金鑰
+
+要用真的模型，在 `.env` 填 `NVIDIA_API_KEY`，再執行一次 `make up`，然後：
+
+```bash
+uv run hare chat --workspace /workspace --llm nim
+```
+
+金鑰在啟動時才帶進容器，不會寫進映像。但模型的指令讀得到它（`/proc/*/environ`），所以這種時候不要用 `--bash allow`。
+
+`.env` 裡的 `HARE_HOST`、`HARE_LOG_DIR`、`HARE_LOG_FORMAT`、`HARE_SESSION_DIR`、`HARE_TASK_DIR`、`HARE_MEMORY_DIR`
+在容器裡不生效，`compose.yaml` 會蓋掉它們。`HARE_PORT` 只改主機這一側的 port。
+
+### 資料
+
+session、任務和記憶存在 `hare-data` 這個 volume，`make down` 和重建容器都不會刪掉，之後可以用 `--resume` 接著聊。
+主機上的 `hare replay` 讀的是主機的 session，要看容器裡的：
+
+```bash
+docker compose exec hare-core hare replay
+```
+
+要連資料一起刪掉，用 `docker compose down -v`。刪掉之後無法復原。
+
+### 自己的規則、指示和 skill
+
+容器看不到主機的 `~/.hare`，所以你的 `rules.toml`（**包括拒絕規則**）、`HARE.md`、skill 和 `mcp.toml` 預設都不生效，也不會有提示；
+內建的規則仍然有效。要帶進去，在 repo 根目錄寫一個 `compose.override.yaml`（compose 會自動合併，git 會忽略它），只列你有的檔案：
+
+```yaml
+services:
+  hare-core:
+    volumes:
+      - ~/.hare/rules.toml:/data/.hare/rules.toml:ro
+      - ~/.hare/HARE.md:/data/.hare/HARE.md:ro
+      - ~/.hare/skills:/data/.hare/skills:ro
+```
+
+- 保留 `:ro`，模型的指令才改不了你的規則。
+- 不要掛載整個 `~/.hare`：裡面有你在主機上的所有對話。
+- MCP server 會在容器裡啟動，映像裡沒有 `npx`、`uvx` 這類指令，所以多半跑不起來。
+
+### `hare: --workspace: workspace is not a directory: /Users/...`
+
+`hare` 預設把主機的目前目錄當成 workspace，容器裡沒有這個路徑。加上 `--workspace /workspace`。
+
+### `make up` 說 `port is already allocated` 或 `address already in use`
+
+主機上已經有東西在用 7437，通常是你直接啟動的 `hare-core`，或另一個 compose 專案。停掉它，或換一個 port：
+
+```bash
+HARE_PORT=7438 make up
+uv run hare chat --port 7438 --workspace /workspace
+```
+
+### log 有 `listening on non-loopback address without authentication; ...`
+
+`HARE_HOST` 不是本機位址。在容器裡每次啟動都會看到，這是正常的，因為對外的 port 由 `compose.yaml` 限制在本機。
+直接在主機上執行 `hare-core` 時看到它，就把 `HARE_HOST` 改回 `127.0.0.1`：現在連得到這個 port 的人都能執行指令。
+
+### Linux 上 `/workspace` 不能寫，或 git 說 `dubious ownership`
+
+檔案屬於你的 UID，容器裡的使用者是 10001，所以寫檔會得到 `Permission denied`，git 也會拒絕在別人的 repo 裡執行。
+這是目前的限制，macOS 的 Docker Desktop 不會遇到。要讓模型改檔案，先直接在主機上跑 `uv run hare-core`。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -1071,7 +1176,7 @@ agent 沒有回應就斷線了。
 
 | 失敗的步驟 | 原因與處理 |
 |---|---|
-| `uv sync --frozen` | `uv.lock` 跟 `pyproject.toml` 對不上。執行 `uv lock`，然後連同 `uv.lock` 一起 commit。 |
+| `uv sync --locked` | `uv.lock` 跟 `pyproject.toml` 對不上。執行 `uv lock`，然後連同 `uv.lock` 一起 commit。 |
 | `ruff check` / `ruff format --check` | 執行 `make fmt`。剩下修不掉的照訊息手動改。 |
 | `mypy` | 型別錯誤。strict 模式，`src`、`tests`、`scripts` 全都會檢查。 |
 | `pytest tests/unit` / `tests/integration` | 看失敗的測試。改了協議模型時，wire format 測試通常會先抓到。 |
