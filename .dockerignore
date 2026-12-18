@@ -1,0 +1,31 @@
+# Secrets and local virtual environment (never enter the build context)
+.env
+.env.*
+.venv
+
+# Git, CI, editor, and local tooling state
+.git
+.github
+.gitignore
+.claude
+.DS_Store
+
+# Python caches and build artifacts
+**/__pycache__
+**/*.py[cod]
+.mypy_cache
+.ruff_cache
+.pytest_cache
+dist
+build
+*.egg-info
+
+# Not needed to build or run the hare-core image
+tests
+experiments
+docs
+scripts
+Makefile
+README.md
+Dockerfile
+compose.yaml

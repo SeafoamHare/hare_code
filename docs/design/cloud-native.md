@@ -117,20 +117,20 @@
 
 ### 5.2 映像
 
-- [] **`.dockerignore`**（最先寫）：排除 `.env`、`.venv`、`.git`、`.claude`、`.mypy_cache`、`.ruff_cache`、
+- [x] **`.dockerignore`**（最先寫）：排除 `.env`、`.venv`、`.git`、`.claude`、`.mypy_cache`、`.ruff_cache`、
       `.pytest_cache`、`experiments`、`tests`。
       - 驗收：`docker run --rm --entrypoint ls <image> -a /app` 看不到 `.env`。`.env` 裡有真的金鑰，進了映像就等於外洩。
-- [] **`Dockerfile`，多階段**：
-      - builder：有 uv 的 Python 3.12 映像，`uv sync --frozen --no-dev --no-editable`，只裝執行需要的套件。
+- [x] **`Dockerfile`，多階段**：
+      - builder：與 runtime 同版的 `python:3.12-slim-bookworm` 加上固定版本的 `uv`，`uv sync --frozen --no-dev --no-editable`，只裝執行需要的套件。
         先複製 `pyproject.toml`、`uv.lock` 裝相依，再複製 `src/`，讓相依那層可以被快取。
-      - runtime：`python:3.12-slim`，只複製 `.venv`；另外裝 `bash`、`git`、`tini`（模型的 bash 工具需要前兩個）。
-      - 非 root 使用者（固定 UID，例如 10001），`HOME` 指到可寫的目錄。
+      - runtime：`python:3.12-slim-bookworm`，只複製 `.venv`；另外裝 `bash`、`git`、`tini`（模型的 bash 工具需要前兩個）。
+      - 非 root 使用者（固定 UID/GID `10001`），`HOME=/data` 指到可寫的目錄。
       - `ENTRYPOINT ["tini", "--", "hare-core"]`。`tini` 當 PID 1，負責回收 bash 指令留下的孤兒行程（B3）。
-- [] **容器內的預設值用 `ENV` 設定，不改程式碼**：
+- [x] **容器內的預設值用 `ENV` 設定，不改程式碼**：
       `HARE_HOST=0.0.0.0`、`HARE_LOG_DIR=`（只寫 stderr）、`HARE_LOG_FORMAT=json`、
       `HARE_SESSION_DIR=/data/sessions`、`HARE_TASK_DIR=/data/tasks`、`HARE_MEMORY_DIR=/data/memory`。
-- [] **`HEALTHCHECK`** 用既有的 `hare ping --timeout 1`：結束碼 0 就是健康，不需要新增 HTTP 端點。
-- [] 量測並記下映像大小（OCI 壓縮 86.9 MB，本機展開 385 MB，其中 runtime `.venv` 27.6 MB）。
+- [x] **`HEALTHCHECK`** 用既有的 `hare ping --host 127.0.0.1 --timeout 1`：結束碼 0 就是健康，不需要新增 HTTP 端點（明確指定 `127.0.0.1` 避免連線到 `HARE_HOST=0.0.0.0`）。
+- [x] 量測並記下映像大小（OCI 壓縮 82.8 MB，本機展開 370 MB，其中 runtime `.venv` 27 MiB）。
 
 ### 5.3 本機一鍵啟動
 
