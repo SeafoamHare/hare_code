@@ -191,12 +191,12 @@ docs/adr/0007-run-hare-core-on-kubernetes.md
 - [x] Secret 與 ConfigMap（3.7）。
       - 驗收：改一條規則後 `helm upgrade`，Pod 自動重啟並套用新規則；模型的指令改不了 `/etc/hare`（已於 `kind-hare` 實證：`--set-string 'config.rules=deny = ["bash(echo blocked*)"]'` 觸發 `checksum/config` 變更與 Pod 自動重啟，規則立即生效攔截 `echo blocked-test`，且 `touch /etc/hare/tamper` 回報 `Read-only file system`）。
       - 驗收：`helm get values` 和 `helm get manifest` 都看不到金鑰（已實證建 `hare-llm` Secret 後 `hare-core` 讀得進金鑰並於 log 遮蔽為 `**********`，`helm get values --all` 與 `helm get manifest` 皆無金鑰內容，且 Secret 不存在時 Pod 仍可正常啟動）。
-- [ ] 用 initContainer clone workspace（3.3）。
-      - 驗收：模型能在 `/workspace/repo` 執行 `git status`；重啟後未提交的修改還在。
+- [x] 用 initContainer clone workspace（3.3）。
+      - 驗收：模型能在 `/workspace/repo` 執行 `git status`；重啟後未提交的修改還在（已於 `kind-hare` 以公開 repo `https://github.com/octocat/Hello-World.git` 實證：`clone-workspace` 先 clone 至 `/workspace/.repo.tmp` 再搬移至 `/workspace/repo`，模型執行 `git status` 正常無 `dubious ownership`，`kubectl rollout restart` 後 initContainer 跳過已存在的 `/workspace/repo` 且未提交修改 `M README` 與 `dirty.txt` 皆保留）。
 
 ### 5.3 一鍵啟動
 
-- [ ] `Makefile` 加 `k8s-up`（建叢集、建映像、`kind load`、`helm upgrade --install --wait`）、`k8s-forward`、`k8s-down`、`k8s-smoke`。
+- [x] `Makefile` 加 `k8s-up`（建叢集、建映像、`kind load`、`helm upgrade --install --wait`）、`k8s-forward`、`k8s-down`、`k8s-smoke`。
       - 所有 `kubectl` 和 `helm` 指令都明確指定 kind 的 context，**不能用目前的 context**，否則可能裝到別的叢集。
       - 映像的 tag 帶映像 ID 的前幾碼。一直用 `hare-core:local` 的話，重建映像後 Pod template 沒變，`helm upgrade` 不會換新 Pod。
       - `k8s-down` 刪掉整個 kind 叢集，**PVC 也會一起消失**，這和 `make down` 不同，執行前要提示。
@@ -205,14 +205,14 @@ docs/adr/0007-run-hare-core-on-kubernetes.md
 
 使用自己的 kind 叢集（例如 `hare-smoke`），不碰開發用的那個；失敗時印出 Pod 的 log 和 events。
 
-- [ ] 1. 安裝 chart，等到 Ready；確認根檔案系統唯讀，而且 Pod 裡沒有 ServiceAccount token。
-- [ ] 2. 經過 `port-forward` 執行 `hare ping` 和一輪 `hare chat`，記下 session id。
-- [ ] 3. 從另一個 Pod 用 Pod IP 連線，必須失敗。
-- [ ] 4. `kubectl rollout restart`，等新的 Pod 就緒，再用 `hare chat --resume <session id>` 聊一輪。
+- [x] 1. 安裝 chart，等到 Ready；確認根檔案系統唯讀，而且 Pod 裡沒有 ServiceAccount token。
+- [x] 2. 經過 `port-forward` 執行 `hare ping` 和一輪 `hare chat`，記下 session id。
+- [x] 3. 從另一個 Pod 用 Pod IP 連線，必須失敗。
+- [x] 4. `kubectl rollout restart`，等新的 Pod 就緒，再用 `hare chat --resume <session id>` 聊一輪。
          確認是同一個 session，而且記錄檔裡兩輪都在（假 LLM 的回覆看不出有沒有歷史，所以要看記錄檔）。
-- [ ] 5. 模擬當機：在容器裡對 hare-core 送 `SIGKILL`，等容器自動重啟，再 `--resume` 一次。
-- [ ] 6. 指令正在跑的時候重啟 Pod：30 秒內結束，恢復後那一輪記成 `cancelled`。
-- [ ] 7. 背景行程的回收：沿用 `scripts/smoke.sh` 的檢查，確認 `tini` 在 Pod 裡仍然是 PID 1。
+- [x] 5. 模擬當機：在容器裡對 hare-core 送 `SIGKILL`，等容器自動重啟，再 `--resume` 一次。
+- [x] 6. 指令正在跑的時候重啟 Pod：30 秒內結束，恢復後那一輪記成 `cancelled`。
+- [x] 7. 背景行程的回收：沿用 `scripts/smoke.sh` 的檢查，確認 `tini` 在 Pod 裡仍然是 PID 1。
 
 ### 5.5 CI
 

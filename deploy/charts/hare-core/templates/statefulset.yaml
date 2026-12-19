@@ -6,9 +6,6 @@ metadata:
     {{- include "hare-core.labels" . | nindent 4 }}
 spec:
   serviceName: {{ include "hare-core.fullname" . }}
-  # Single-replica by design in Phase 2: sessions live in process memory and
-  # /data/tasks & /data/memory have no file locks. StatefulSet guarantees the
-  # old Pod fully terminates before a replacement mounts /data (3.5).
   replicas: 1
   selector:
     matchLabels:
@@ -16,15 +13,12 @@ spec:
   template:
     metadata:
       annotations:
-        # Force Pod restart on `helm upgrade` when ConfigMap changes, since hare-core reads
-        # rules.toml and mcp.toml only once at startup (docs/design/cloud-native-phase2.md 3.7).
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
       labels:
         {{- include "hare-core.labels" . | nindent 8 }}
     spec:
-      # hare-core never calls the Kubernetes API; do not expose a token to agent bash commands (3.2).
       automountServiceAccountToken: false
-      # Prevent K8s from injecting <SERVICE>_PORT=tcp://... (e.g. HARE_PORT), which breaks config parsing (M9).
+      # Prevent K8s <SERVICE>_PORT=tcp://... injection into HARE_PORT.
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
@@ -35,6 +29,52 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
+      {{- if .Values.workspace.git.url }}
+      initContainers:
+        - name: clone-workspace
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - sh
+            - -eu
+            - -c
+            - |
+              target="/workspace/repo"
+              tmp="/workspace/.repo.tmp"
+              if [ -e "$target" ]; then
+                echo "clone-workspace: $target already exists; skipping clone"
+                exit 0
+              fi
+              rm -rf "$tmp"
+              if [ -n "$REPO_REF" ]; then
+                git clone --branch "$REPO_REF" --single-branch -- "$REPO_URL" "$tmp"
+              else
+                git clone -- "$REPO_URL" "$tmp"
+              fi
+              mv "$tmp" "$target"
+          env:
+            - name: HOME
+              value: "/tmp"
+            - name: GIT_TERMINAL_PROMPT
+              value: "0"
+            - name: REPO_URL
+              value: {{ .Values.workspace.git.url | quote }}
+            - name: REPO_REF
+              value: {{ .Values.workspace.git.ref | default "" | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
       containers:
         - name: hare-core
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -44,7 +84,7 @@ spec:
               containerPort: {{ .Values.port }}
               protocol: TCP
           env:
-            # Override the image default (0.0.0.0) so only `kubectl port-forward` can reach hare-core (3.1).
+            # Loopback only; clients connect via kubectl port-forward.
             - name: HARE_HOST
               value: "127.0.0.1"
             - name: HARE_PORT
@@ -61,15 +101,13 @@ spec:
               value: "/data/tasks"
             - name: HARE_MEMORY_DIR
               value: "/data/memory"
-            # Keep rules, global instructions, MCP config, and global skills under read-only /etc/hare
-            # instead of writable /data/.hare (docs/design/cloud-native-phase2.md 3.2).
-            # HARE_SKILLS_DIR must stay non-empty so project-level <workspace>/.hare/skills keeps working.
             - name: HARE_RULES
               value: "/etc/hare/rules.toml"
             - name: HARE_INSTRUCTIONS
               value: "/etc/hare/HARE.md"
             - name: HARE_MCP_CONFIG
               value: "/etc/hare/mcp.toml"
+            # Non-empty so project-level <workspace>/.hare/skills stays enabled.
             - name: HARE_SKILLS_DIR
               value: "/etc/hare/skills"
             {{- if .Values.llm.existingSecret }}
@@ -88,9 +126,6 @@ spec:
                 - ALL
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          # All probes use exec because hare-core listens only on 127.0.0.1 (tcpSocket hits Pod IP)
-          # and K8s ignores Dockerfile HEALTHCHECK (docs/design/cloud-native-phase2.md 3.4).
-          # `hare ping --timeout` applies separately to connect and RPC call, so keep it <= half of timeoutSeconds.
           startupProbe:
             exec:
               command:
@@ -102,7 +137,6 @@ spec:
                   exec hare ping --host 127.0.0.1 --port {{ .Values.port }} --timeout 2
             periodSeconds: 5
             timeoutSeconds: 5
-            # ~2 min budget to cover MCP server startup (~60s max) before hare-core binds its port.
             failureThreshold: 24
           readinessProbe:
             exec:
@@ -116,8 +150,6 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
-          # Liveness checks only `hare ping` (no writability check: restarting cannot fix a read-only disk
-          # and would abort active turns) with loose thresholds to survive CPU contention (M6).
           livenessProbe:
             exec:
               command:

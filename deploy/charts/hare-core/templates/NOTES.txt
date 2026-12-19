@@ -10,4 +10,4 @@ via `kubectl port-forward`:
   2. In another terminal, verify connectivity and start chatting:
 
      uv run hare ping --host 127.0.0.1 --port {{ .Values.port }}
-     uv run hare chat --host 127.0.0.1 --port {{ .Values.port }} --workspace /workspace
+     uv run hare chat --host 127.0.0.1 --port {{ .Values.port }} --workspace {{ if .Values.workspace.git.url }}/workspace/repo{{ else }}/workspace{{ end }}

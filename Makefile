@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke
+.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-forward k8s-down k8s-smoke
 
 # Run quick local checks. Stops at the first failure.
 check: lint type test
@@ -66,3 +66,49 @@ down:
 
 smoke:
 	bash scripts/smoke.sh
+
+# Local Kubernetes lifecycle (Phase 2 of docs/design/cloud-native-phase2.md).
+# All kubectl/helm calls pin --context/--kube-context explicitly to kind-$(K8S_CLUSTER).
+K8S_CLUSTER ?= hare
+K8S_CONTEXT = kind-$(K8S_CLUSTER)
+K8S_NAMESPACE ?= hare
+K8S_RELEASE ?= hare-core
+K8S_PORT ?= 7437
+K8S_CHART := deploy/charts/hare-core
+K8S_KIND_CONFIG := deploy/kind/cluster.yaml
+
+k8s-up:
+	@set -eu; \
+	if ! kind get clusters | grep -qx '$(K8S_CLUSTER)'; then \
+		kind create cluster --name $(K8S_CLUSTER) --config $(K8S_KIND_CONFIG); \
+	fi; \
+	docker build -t hare-core:local .; \
+	tag="local-$$(docker image inspect --format '{{.Id}}' hare-core:local | sed 's/^sha256://' | cut -c1-12)"; \
+	docker tag hare-core:local "hare-core:$$tag"; \
+	kind load docker-image "hare-core:$$tag" --name $(K8S_CLUSTER); \
+	kubectl --context $(K8S_CONTEXT) create namespace $(K8S_NAMESPACE) --dry-run=client -o yaml \
+		| kubectl --context $(K8S_CONTEXT) apply -f -; \
+	kubectl --context $(K8S_CONTEXT) label namespace $(K8S_NAMESPACE) \
+		pod-security.kubernetes.io/enforce=restricted --overwrite; \
+	helm --kube-context $(K8S_CONTEXT) upgrade --install $(K8S_RELEASE) $(K8S_CHART) \
+		--namespace $(K8S_NAMESPACE) --set-string image.tag="$$tag" --wait --timeout 3m $(HELM_ARGS)
+
+k8s-forward:
+	kubectl --context $(K8S_CONTEXT) -n $(K8S_NAMESPACE) port-forward pod/$(K8S_RELEASE)-0 $(K8S_PORT):7437
+
+k8s-down:
+	@set -eu; \
+	if ! kind get clusters | grep -qx '$(K8S_CLUSTER)'; then \
+		echo "kind cluster '$(K8S_CLUSTER)' does not exist."; \
+		exit 0; \
+	fi; \
+	echo "WARNING: This deletes kind cluster '$(K8S_CLUSTER)' and all PVCs (sessions, tasks, memory, workspace)."; \
+	printf "Continue? [y/N] "; \
+	read -r ans; \
+	case "$$ans" in \
+		y|Y|yes|YES) kind delete cluster --name $(K8S_CLUSTER) ;; \
+		*) echo "Aborted." ;; \
+	esac
+
+k8s-smoke:
+	bash scripts/smoke-k8s.sh
