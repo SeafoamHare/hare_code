@@ -1,0 +1,18 @@
+# Headless Service required by the StatefulSet.
+# hare-core listens strictly on 127.0.0.1 inside the Pod (docs/design/cloud-native-phase2.md 3.1),
+# so cluster peers cannot reach it through this Service; clients connect via `kubectl port-forward`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hare-core.fullname" . }}
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "hare-core.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: rpc
+      port: {{ .Values.port }}
+      targetPort: rpc
+      protocol: TCP

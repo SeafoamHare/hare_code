@@ -183,14 +183,14 @@ docs/adr/0007-run-hare-core-on-kubernetes.md
 
 ### 5.2 Chart
 
-- [ ] StatefulSet、headless Service、兩個 PVC、安全設定（3.1 到 3.3、3.5）。
-      - 驗收：在 `restricted` 的 namespace 裡裝得起來，用假 LLM 聊得完一輪。
-- [ ] 探針與資源（3.4、3.6）。
-      - 驗收：`/data` 掛上 root 擁有、非 root 不能寫的 volume 時，Pod 不會變成 Ready。
-      - 驗收：模型的指令把 CPU 用滿 5 分鐘，Pod 的重啟次數仍然是 0。
-- [ ] Secret 與 ConfigMap（3.7）。
-      - 驗收：改一條規則後 `helm upgrade`，Pod 自動重啟並套用新規則；模型的指令改不了 `/etc/hare`。
-      - 驗收：`helm get values` 和 `helm get manifest` 都看不到金鑰。
+- [x] StatefulSet、headless Service、兩個 PVC、安全設定（3.1 到 3.3、3.5）。
+      - 驗收：在 `restricted` 的 namespace 裡裝得起來，用假 LLM 聊得完一輪（已於 `kind-hare` 的 `restricted` namespace `hare` 實證：`helm lint --strict`、`helm upgrade --install --wait` 通過，驗證非 root `10001`、唯讀根檔案系統、無 SA token、雙 PVC Bound，經 `port-forward` 執行 `hare ping` 與假 LLM `hare chat` 並寫入 `/data/sessions/*.jsonl`）。
+- [x] 探針與資源（3.4、3.6）。
+      - 驗收：`/data` 掛上 root 擁有、非 root 不能寫的 volume 時，Pod 不會變成 Ready（已以獨立 `restricted` namespace + `root:root 0755` 的 hostPath PV 實證：容器內 `hare ping` 回 `pong`，但 `startupProbe` 回報 `/data is not writable`，Pod 維持 `0/1 Running`）。
+      - 驗收：模型的指令把 CPU 用滿 5 分鐘，Pod 的重啟次數仍然是 0（已透過 `hare chat --bash allow` 連續跑 3 輪共 315 秒雙行程滿載，cgroup `nr_throttled=3066/3369`，Pod 維持 `1/1 Running`、`RESTARTS=0` 且無任何 `Unhealthy` 事件）。
+- [x] Secret 與 ConfigMap（3.7）。
+      - 驗收：改一條規則後 `helm upgrade`，Pod 自動重啟並套用新規則；模型的指令改不了 `/etc/hare`（已於 `kind-hare` 實證：`--set-string 'config.rules=deny = ["bash(echo blocked*)"]'` 觸發 `checksum/config` 變更與 Pod 自動重啟，規則立即生效攔截 `echo blocked-test`，且 `touch /etc/hare/tamper` 回報 `Read-only file system`）。
+      - 驗收：`helm get values` 和 `helm get manifest` 都看不到金鑰（已實證建 `hare-llm` Secret 後 `hare-core` 讀得進金鑰並於 log 遮蔽為 `**********`，`helm get values --all` 與 `helm get manifest` 皆無金鑰內容，且 Secret 不存在時 Pod 仍可正常啟動）。
 - [ ] 用 initContainer clone workspace（3.3）。
       - 驗收：模型能在 `/workspace/repo` 執行 `git status`；重啟後未提交的修改還在。
 

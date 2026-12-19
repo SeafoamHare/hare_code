@@ -1,0 +1,63 @@
+# Default values for hare-core (Phase 2 of docs/design/cloud-native-phase2.md).
+# Only includes parameters used in this phase.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: hare-core
+  tag: local
+  # IfNotPresent allows images preloaded into kind without attempting a registry pull.
+  pullPolicy: IfNotPresent
+
+# Listening port inside the Pod (always bound to 127.0.0.1; see docs/design/cloud-native-phase2.md 3.1).
+port: 7437
+
+# Exceeds worst-case shutdown (~5s in-flight requests + ~10s MCP server teardown).
+terminationGracePeriodSeconds: 30
+
+log:
+  level: INFO
+  format: json
+
+# LLM credentials (docs/design/cloud-native-phase2.md 3.7).
+# Never put API keys in values.yaml; create a Kubernetes Secret separately and pass its name here.
+# Referenced with optional: true so CI and fake-LLM runs start without a Secret.
+llm:
+  existingSecret: hare-llm
+  secretKey: NVIDIA_API_KEY
+
+# Files mounted read-only under /etc/hare via ConfigMap (docs/design/cloud-native-phase2.md 3.2, 3.7).
+# Keeping them out of writable /data/.hare prevents agent commands from altering rules or MCP servers.
+config:
+  # Contents of /etc/hare/rules.toml (TOML allow/deny lists; empty uses built-in DEFAULT_RULES only).
+  rules: ""
+  # Contents of /etc/hare/HARE.md (global instructions loaded for every session).
+  instructions: ""
+  # Contents of /etc/hare/mcp.toml (MCP server definitions).
+  mcp: ""
+
+# Starting resource bounds from M6/M7 measurements (docs/design/cloud-native-phase2.md 3.6):
+# - CPU limit below 0.5 degrades `hare ping` sharply (1.4s at 0.5, 4-6s at 0.25).
+# - Idle memory is ~32 MiB; headroom covers probes (~44 MB), MCP servers, and bash commands.
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+# Two separate RWO PVCs created via StatefulSet volumeClaimTemplates:
+# - data (/data): sessions, tasks, memory (long-lived state)
+# - workspace (/workspace): files the agent operates on (replaceable)
+# PVC sizes cannot be changed cleanly after StatefulSet creation; choose them before first install.
+storage:
+  data:
+    size: 1Gi
+    storageClassName: ""
+  workspace:
+    size: 2Gi
+    storageClassName: ""
+  tmp:
+    sizeLimit: 64Mi

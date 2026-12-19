@@ -1,0 +1,13 @@
+hare-core is installed in namespace {{ .Release.Namespace }}.
+
+hare-core listens only on 127.0.0.1:{{ .Values.port }} inside the Pod, so connect
+via `kubectl port-forward`:
+
+  1. Forward the port (keep this terminal open):
+
+     kubectl -n {{ .Release.Namespace }} port-forward pod/{{ include "hare-core.fullname" . }}-0 {{ .Values.port }}:{{ .Values.port }}
+
+  2. In another terminal, verify connectivity and start chatting:
+
+     uv run hare ping --host 127.0.0.1 --port {{ .Values.port }}
+     uv run hare chat --host 127.0.0.1 --port {{ .Values.port }} --workspace /workspace
