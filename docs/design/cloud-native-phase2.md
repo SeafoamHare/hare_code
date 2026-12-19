@@ -216,7 +216,7 @@ docs/adr/0007-run-hare-core-on-kubernetes.md
 
 ### 5.5 CI
 
-- [ ] 加 `k8s` job（`needs: [check, hadolint]`）：`helm lint`，用 buildx 的快取建映像，再跑 `make k8s-smoke`。
+- [x] 加 `k8s` job（`needs: [check, hadolint]`）：`helm lint`，用 buildx 的快取建映像，再跑 `make k8s-smoke`。
       第三方 action 照既有規則固定到 commit。
 - [ ] 把 `k8s` 加進 main 的 branch protection。第 1 階段的八個檢查也還沒設定，一起完成（在 GitHub 網頁上）。
 
