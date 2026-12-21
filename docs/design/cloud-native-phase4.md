@@ -23,27 +23,27 @@
 | CI 完全不登入 Azure、不持有叢集憑證（3.1） | 在 CI 自動 `terraform apply`（3.4 說明為什麼不做） |
 | 成本控制：預算警示、一鍵 destroy、`az aks stop` | 多副本、HPA（6）；bash 沙箱（5） |
 
-這一階段**原則上不改 `src/`**：要改的是交付流程與基礎設施。唯一可能的例外是 M21（client 不帶 `--ca-file` 時用哪一份信任的 CA）。
+這階段原則上不改 `src/`，唯一例外已由 M21 實測確認：**client 在未帶 `--ca-file` 時需支援以 `certifi` 補齊 CA 信任鏈**（python.org macOS Python 3.12 與未裝 `ca-certificates` 的精簡 Linux 容器預設沒有系統 CA）。其餘改動全在交付流程與基礎設施。
 
 和前三階段最大的不同是：**hare-core 第一次放到網際網路上**，而 bash 還沒有沙箱（第 5 階段才有）。所以 3.6 的對外限制與擋住 IMDS（Azure 執行個體中繼資料服務）不是加分項，而是上線的前提。
 
 ## 1. 動手前要實測
 
-在一個暫時的 resource group 裡做，做完就整個刪掉。版本號與結果在實測後填回表格。
+2026-12-21 在暫時 resource group `rg-hare-p4-exp`（`eastasia`、`Azure for Students` 訂閱、`AKS 1.36.1` Free tier、`Standard_B2as_v2` ×1 單區 `1`、`Azure CNI Overlay + Cilium`、`cert-manager v1.22.0`、`Envoy Gateway v1.10.1`、`External Secrets Operator 3.0.0`）完成 5.1 實測，測完即刪除整個 resource group 並 purge Key Vault：
 
 | # | 測什麼 | 結果 | 對設計的影響 |
 |---|---|---|---|
-| M16 | 離台灣近的區域（例如 `japaneast`、`eastasia`）中，AKS 與候選 VM 型號是否可用、訂閱配額是否足夠 | 待測 | 決定 `location` 與 `node_vm_size` |
-| M17 | `az aks get-versions` 列出的 Kubernetes 版本，和 kind 目前用的 `v1.36.1` 差多少 | 待測 | 固定 `kubernetes_version`；kind 是否要跟著換版本，讓 CI 測的版本和雲上的一致 |
-| M18 | Azure CNI Overlay 加 Cilium 是否真的執行第 3 階段的 ingress NetworkPolicy（smoke 第 10 項），以及 3.6 的 egress 規則 | 待測 | 叢集的 `network_data_plane`、`network_policy`。主要防線是 token，NetworkPolicy 是第二道 |
-| M19 | Envoy Gateway 的 `LoadBalancer` Service 加上 `service.beta.kubernetes.io/azure-dns-label-name` 後，能不能拿到 `<label>.<region>.cloudapp.azure.com`；`loadBalancerSourceRanges` 是否生效；WebSocket 經過 Azure LB 時的閒置逾時（Azure LB 預設 4 分鐘） | 待測 | 第 3 階段 M13 的 20 秒 ping 應該夠用，要確認；不夠時調整 LB 的 idle timeout |
-| M20 | cert-manager 透過 Gateway API 的 HTTP-01 向 Let's Encrypt（先用 staging）簽出 `cloudapp.azure.com` 子網域的憑證；這個網域會不會撞到速率限制 | 待測 | HTTP-01 不行時，改成自有網域加 Azure DNS 的 DNS-01 |
-| M21 | 用 uv 裝的 Python 3.12（macOS 與 Linux），client 不帶 `--ca-file` 能不能驗證 Let's Encrypt 的憑證 | 待測 | 不行時，client 改用 `certifi`，或在 RUNBOOK 寫 `SSL_CERT_FILE`。這是本階段唯一可能改到 `src/` 的地方 |
-| M22 | External Secrets Operator 透過 Workload Identity 讀 Key Vault，同步成 `hare-auth`、`hare-llm`；改了 Key Vault 之後多久會同步過去 | 待測 | `refreshInterval` 與輪替流程（3.7） |
-| M23 | CI 在 `main` 上開出的「更新映像 digest」PR 會不會觸發必要檢查（用 `GITHUB_TOKEN` 開的 PR 不會觸發 workflow） | 待測 | 改用 GitHub App 的 token；或改採 Argo CD Image Updater（3.3） |
-| M24 | Azure Disk（`managed-csi`）在 Pod 重建後能不能掛回；`rollout restart` 之後用 `--resume` 接回 | 待測 | node pool 固定在單一可用區，或改用 ZRS 的 StorageClass |
-| M25 | 一天的實際花費（node、LB、公開 IP、磁碟），以及 `az aks stop` 之後還剩下多少 | 待測 | 預算警示的金額；RUNBOOK 的成本表 |
-| M26 | 在 hare-core 的 Pod 裡用 bash 存取 IMDS（`169.254.169.254`）與 Azure WireServer（`168.63.129.16`），在套用 3.6 的 egress 規則前後各試一次 | 待測 | 確認 egress 規則擋得住；擋不住就不能對外開放 |
+| M16 | 離台灣近的區域（例如 `japaneast`、`eastasia`）中，AKS 與候選 VM 型號是否可用、訂閱配額是否足夠 | 訂閱有系統 Policy `sys.regionrestriction`，僅開放 `eastasia`、`japaneast`、`koreacentral`、`indonesiacentral`、`australiaeast`；區域總 vCPU 配額 **6**（`Bsv2`/`Basv2` 10、`DSv3/v4` 4、**`DSv5` 為 0**）。`eastasia`（香港）無可用區限制，`Standard_B2as_v2`（2 vCPU / 8 GiB，\$0.114/hr）與 `Standard_B2s_v2`（\$0.126/hr）三區皆可用；`japaneast` 無 `B2as_v2` 且 `B2s_v2` 限 1、2 區。`B2ls_v2`（4 GiB）雖較省，但單節點跑齊平台元件 + Argo CD + hare-core 偏緊 | 定為 `location = "eastasia"`、`node_vm_size = "Standard_B2as_v2"`（2 vCPU / 8 GiB）、`node_count = 1`；另 AKS 預設 OS 磁碟為 128 GiB `Premium_LRS`（P10，\$21.68/月），Terraform 改設 `os_disk_size_gb = 32`（P4，\$5.81/月）省成本 |
+| M17 | `az aks get-versions` 列出的 Kubernetes 版本，和 kind 目前用的 `v1.36.1` 差多少 | `eastasia` 與 `japaneast` 的 AKS 預設 GA 版本即為 **`1.36`**（`1.36.0`～`1.36.6`，另支援 `1.37.0`～`1.37.2`）；本次以 `1.36.1` 建立與運作皆正常 | `kubernetes_version` 固定 `"1.36.1"`，與 kind `v1.36.1` 完全一致，**kind 不必換版本** |
+| M18 | Azure CNI Overlay 加 Cilium 是否真的執行第 3 階段的 ingress NetworkPolicy（smoke 第 10 項），以及 3.6 的 egress 規則 | **支援**：套用 Ingress（僅允許 `envoy-gateway-system` 連 `7438`）+ Egress（允許 `kube-system/kube-dns:53` 與 `0.0.0.0/0` 排除 IMDS/WireServer）後，`hare-other` namespace Pod 直連 `7438` 逾時被擋，經 Envoy Gateway 連 `wss://` 通過，Pod 內 DNS 與 GitHub HTTPS 正常（HTTP 200） | 確認採 `azure` + `overlay` + `cilium`；chart 的 `networkpolicy.yaml` 開啟 `Egress` 時**必須補上 `kube-system` 的 `kube-dns`（UDP/TCP 53）規則** |
+| M19 | Envoy Gateway 的 `LoadBalancer` Service 加上 `service.beta.kubernetes.io/azure-dns-label-name` 後，能不能拿到 `<label>.<region>.cloudapp.azure.com`；`loadBalancerSourceRanges` 是否生效；WebSocket 經過 Azure LB 時的閒置逾時（Azure LB 預設 4 分鐘） | ① 加上註記後成功取得 `hare-p4-exp2612.eastasia.cloudapp.azure.com`（`20.239.44.129`）；② 加上 `loadBalancerSourceRanges` 後，清單內 IP 可 `hare ping`（`pong`），非清單 IP 連 **443 與 80 皆逾時被擋**；③ WebSocket 以預設 20 秒 ping 閒置 **270.4 秒**（> 4 分鐘）後送 `core.ping` 仍回 `pong` | 不必調 Azure LB idle timeout。但發現 **`loadBalancerSourceRanges` 會同時擋掉 port 80，導致 Let's Encrypt HTTP-01 初次簽發與 60 天自動續簽失敗**；改以 Envoy Gateway `SecurityPolicy`（`clientCIDRs`）搭 `externalTrafficPolicy: Local` 僅限制 443 的 `HTTPRoute`，保留 port 80 給 ACME（3.6） |
+| M20 | cert-manager 透過 Gateway API 的 HTTP-01 向 Let's Encrypt（先用 staging）簽出 `cloudapp.azure.com` 子網域的憑證；這個網域會不會撞到速率限制 | **成功**：`cert-manager v1.22.0` 開啟 `config.enableGatewayAPI=true` 後，`letsencrypt-staging`（< 54s）與 `letsencrypt-prod`（30s，簽發者 `Let's Encrypt / CN=YR1`）皆順利簽發，未撞速率限制（`cloudapp.azure.com` 已在 Public Suffix List） | 沿用 HTTP-01 + `*.eastasia.cloudapp.azure.com`，不必買網域；Argo CD 的 cert-manager 必須開啟 `config.enableGatewayAPI: true` |
+| M21 | 用 uv 裝的 Python 3.12（macOS 與 Linux），client 不帶 `--ca-file` 能不能驗證 Let's Encrypt 的憑證 | **部分失敗**：`uv` 託管 Python 3.12（macOS `3.12.10` 讀 `/private/etc/ssl/cert.pem` 128 張 CA；有裝 `ca-certificates` 的 Linux `3.12.16` 讀 `/etc/ssl/certs`）免 `--ca-file` 可過；但本機 `.venv` 所連的 **python.org macOS Python 3.12.8**（預設 0 張 CA）與**未裝 `ca-certificates` 的精簡 Linux 容器**皆失敗（`unable to get local issuer certificate`），改以 `certifi` 後回 `pong` | 屬於第 0 節預留的唯一 `src/` 修改：`rpc_client.py` 未帶 `--ca-file` 且環境未設 `SSL_CERT_FILE` 時，以 `certifi.where()` 補齊信任鏈（並在 `pyproject.toml` 顯式宣告 `certifi`） |
+| M22 | External Secrets Operator 透過 Workload Identity 讀 Key Vault，同步成 `hare-auth`、`hare-llm`；改了 Key Vault 之後多久會同步過去 | **成功**：ESO `3.0.0` 透過 AKS OIDC 聯合身分 + `Key Vault Secrets User` RBAC 成功建立 `hare-auth` 與 `hare-llm`（使用 `external-secrets.io/v1` API）；`refreshInterval: 15s` 下更新 Key Vault 秘密值後 **17 秒**同步到 K8s Secret。註：安裝時 `podLabels."azure.workload.identity/use"` 必須是字串 `"true"`，否則 Helm `--set` 轉布林會讓 SSA 報錯 | 固定 ESO chart 版本 `3.0.0`（Argo CD values 中 `"true"` 加引號）；`refreshInterval` 設 `1m`，輪替時於 RUNBOOK 記錄以 `force-sync` annotation 立即觸發同步再重啟 Pod（3.7） |
+| M23 | CI 在 `main` 上開出的「更新映像 digest」PR 會不會觸發必要檢查（用 `GITHUB_TOKEN` 開的 PR 不會觸發 workflow） | **確認會卡住**：`main` branch protection 設 `strict: true` 及 9 項必要檢查；目前 repo Actions 設定 `can_approve_pull_request_reviews: false`、`default_workflow_permissions: read`，且 GitHub 規範 `GITHUB_TOKEN` 開的 PR 不會觸發 `pull_request` workflow。另確認 repo 目前為 `private: true` | 維持 3.3 採用 **GitHub App token** 開 PR（5.7 建立）。另留意：若上雲前 repo 尚未轉公開，Argo CD 需設定唯讀 deploy key 或 GitHub App 拉取 Git |
+| M24 | Azure Disk（`managed-csi`）在 Pod 重建後能不能掛回；`rollout restart` 之後用 `--resume` 接回 | **成功**：`eastasia` 內建 `managed-csi` 預設即為 **`StandardSSD_ZRS`**（區域備援、`WaitForFirstConsumer`）。node pool 固定區 `1`，`rollout restart` 後新 Pod **9 秒**就緒並掛回 `/data` 與 `/workspace`，經 `wss://` 執行 `hare chat --resume` 成功接回原 session | 直接沿用內建 `managed-csi`（已是 ZRS，不必自建 StorageClass），node pool 仍固定單一可用區 `1` |
+| M25 | 一天的實際花費（node、LB、公開 IP、磁碟），以及 `az aks stop` 之後還剩下多少 | 依 `eastasia` Azure Retail Prices 與實測 `MC_*` 資源清單（1× `Standard_B2as_v2` \$2.74/天、Standard LB \$0.60/天、2× Standard Public IP \$0.24/天、2× E1 ZRS PVC \$0.03/天、OS 磁碟：預設 128 GiB P10 \$0.72/天或 32 GiB P4 \$0.19/天）：**執行中約 \$3.80/天**（P4；預設 P10 為 \$4.33/天）。實測 `az aks stop` 耗時 1m38s 進入 `Stopped`，LB、2 個 Public IP 與所有磁碟皆保留，**停機後仍計費約 \$1.06/天**（P4；預設 P10 為 \$1.59/天） | Terraform 將 `os_disk_size_gb` 設為 `32`（月省 \$15.87）；預算警示可設 \$30/月；`az aks stop` 只適合隔夜暫停，多日不用應直接 `make cloud-down`（\$0/天） |
+| M26 | 在 hare-core 的 Pod 裡用 bash 存取 IMDS（`169.254.169.254`）與 Azure WireServer（`168.63.129.16`），在套用 3.6 的 egress 規則前後各試一次 | **套用前**：即使 `automountServiceAccountToken: false` 與非 root，`169.254.169.254` 的 metadata（HTTP 200，4976B）與 **kubelet identity token 端點（HTTP 200，2761B）皆可直接取得**，`168.63.129.16:53` 可連通（`:80` 預設逾時）。**套用後**：IMDS 與 WireServer（`:80`、`:53`）**全部逾時被擋**，DNS 與 GitHub HTTPS 仍為 HTTP 200 | 實證 IMDS 風險真實存在且 Cilium egress NetworkPolicy 確實攔截成功，滿足對外開放前提 |
 
 ## 2. 架構
 
@@ -113,7 +113,7 @@
   **秘密的值不進 state**：Terraform 只建立 Key Vault 和權限，不建立 secret 的值（3.7）。`azurerm_kubernetes_cluster` 會把 kubeconfig 存進 state，所以要關掉本機帳戶（見下），state 裡就沒有 admin 憑證。
 - **AKS 的設定**：
   - `sku_tier = "Free"`：控制平面不收費，沒有 SLA。作品集 demo 不需要 SLA。
-  - 一個 system node pool，1 個節點，VM 型號依 M16 與 M25 決定。
+  - 一個 system node pool，1 個節點，固定於可用區 `1`（`zones = ["1"]`），VM 型號 `Standard_B2as_v2`（2 vCPU / 8 GiB RAM），OS 磁碟 `os_disk_size_gb = 32`（P4 LRS，取代預設 128 GiB P10，依 M16、M25）。
   - `oidc_issuer_enabled`、`workload_identity_enabled`：External Secrets 用 Workload Identity 存取 Key Vault，不保存任何 client secret。
   - `network_plugin = "azure"`、`network_plugin_mode = "overlay"`、`network_data_plane = "cilium"`、`network_policy = "cilium"`（M18）。
   - `local_account_disabled = true` 加上 Entra ID 整合與 Azure RBAC：`kubectl` 用 `az aks get-credentials` 加 `kubelogin` 登入，叢集上不存在長期有效的 admin 憑證。
@@ -130,7 +130,7 @@
 
   | wave | Application | 來源 |
   |---|---|---|
-  | -2 | `cert-manager`、`envoy-gateway`、`external-secrets` | 上游的 Helm chart，固定版本（和 kind 相同：cert-manager `v1.22.0`、Envoy Gateway `v1.10.1`） |
+  | -2 | `cert-manager`、`envoy-gateway`、`external-secrets` | 上游的 Helm chart，固定版本：cert-manager `v1.22.0`（開啟 `config.enableGatewayAPI: true`，M20）、Envoy Gateway `v1.10.1`、External Secrets `3.0.0`（`podLabels."azure.workload.identity/use": "true"`，M22） |
   | -1 | `platform` | `deploy/gateway/aks/`、`deploy/envs/aks/secrets/`：GatewayClass、EnvoyProxy、Gateway、ClusterIssuer、Certificate、ClusterSecretStore、ExternalSecret |
   | 0 | `hare-core` | `deploy/charts/hare-core`，加上 `deploy/envs/aks/hare-core.yaml` |
 
@@ -143,13 +143,13 @@
 
 這一節和 3.7 的「秘密的值不經過哪些地方」一起構成上公網後的安全邊界，擋得住與擋不住的情況見 ADR 0012（5.5 動手前寫，寫好後補上連結）。
 
-- `deploy/gateway/aks/` 的 `EnvoyProxy` 把 Envoy 的 Service 設成 `LoadBalancer`，並加上註記：`azure-dns-label-name` 用來取得網域，`loadBalancerSourceRanges` 限制來源 IP（M19）。kind 的 `hostPort` 設定留在 `deploy/gateway/` 原地，不受影響。
+- `deploy/gateway/aks/` 的 `EnvoyProxy` 把 Envoy 的 Service 設成 `LoadBalancer`、加上 `service.beta.kubernetes.io/azure-dns-label-name` 取得網域，並設 `externalTrafficPolicy: Local` 保留真實客戶端 IP。kind 的 `hostPort` 設定留在 `deploy/gateway/` 原地，不受影響。
 - **憑證**：`ClusterIssuer` 分成 `letsencrypt-staging` 和 `letsencrypt-prod`，用 Gateway API 的 HTTP-01 驗證（M20）。所以 Gateway 要多一個 port 80 的 listener 給 ACME 驗證用。先用 staging，確認流程正確後再換 prod，避免撞到速率限制。
-  client 不再需要 `--ca-file`（M21）；`--ca-file` 照常保留給 kind 使用。
-- **只開給指定的來源 IP**：`allowed_source_ranges` 預設只有開發者自己的 IP；要給面試官 demo 時才放寬，demo 完就改回來。
+  client 不再需要 `--ca-file`（M21 實測需由 client 以 `certifi` 補齊 CA 信任鏈）；`--ca-file` 照常保留給 kind 使用。
+- **只開給指定的來源 IP**：依 M19 實測，Azure LoadBalancer 的 `loadBalancerSourceRanges` 會在 L4 同時擋住 port 80 與 443，會讓 Let's Encrypt HTTP-01 初次簽發與自動續簽失敗。因此改在 Envoy Gateway 使用 **`SecurityPolicy`（`authorization.rules.principal.clientCIDRs`）** 綁定於 `hare-core` 的 `HTTPRoute`（port 443），預設只允許開發者自己的 IP，同時保持 port 80 僅接受 ACME 驗證請求；要給面試官 demo 時才放寬 `clientCIDRs`，demo 完就改回來。
   hare-core 能執行 bash，bash 又還沒有沙箱。token 有 256 位元，是主要防線，但沒有理由讓整個網際網路都能碰到握手。
-- **擋住 IMDS**：bash 跑在 hare-core 的 Pod 裡，模型下的指令能存取節點的網路。在 Azure 上，`169.254.169.254` 可以換到節點受控身分（kubelet identity）的 token。
-  chart 的 NetworkPolicy 加上 egress 規則：允許對外（clone 與 LLM API 需要），但擋掉 `169.254.169.254/32` 與 `168.63.129.16/32`（M26）。
+- **擋住 IMDS**：bash 跑在 hare-core 的 Pod 裡，模型下的指令能存取節點的網路。M26 已實證在 Azure 上，`169.254.169.254` 即使在 `automountServiceAccountToken: false` 與非 root 下仍可直接換到節點受控身分（kubelet identity）的 token。
+  chart 的 NetworkPolicy 加上 egress 規則：允許 `kube-system` 的 `kube-dns`（UDP/TCP 53，M18），以及對外 `0.0.0.0/0` 但擋掉 `169.254.169.254/32` 與 `168.63.129.16/32`（M26）。
   hare-core 的 ServiceAccount 不綁任何 Workload Identity（已經是 `automountServiceAccountToken: false`），它本來就不需要存取 Azure。
 - [ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md) 寫的「模型的指令連得到 `127.0.0.1:7437`」仍然成立；IMDS 是上雲之後才出現的新攻擊面。兩者都要等第 5 階段的沙箱，才能從根本解決。
 
@@ -170,7 +170,7 @@
 ### 3.8 成本
 
 - 控制平面 Free tier；1 個節點；預算用 `azurerm_consumption_budget_resource_group` 設警示，收信地址放在不提交的 `terraform.tfvars`。
-- `make cloud-stop`／`cloud-start`（`az aks stop`／`start`）：不用時把節點停掉，但磁碟和公開 IP 仍然計費（M25）。
+- `make cloud-stop`／`cloud-start`（`az aks stop`／`start`）：不用時把節點停掉（省 \$2.74/天 VM 費），但 Standard LB（\$0.60/天）、2 個公開 IP（\$0.24/天）與磁碟（約 \$0.22/天）仍然計費，停機狀態約剩 \$1.06/天（M25）；因此只適合隔夜暫停，多日不用直接 `make cloud-down`。
 - `make cloud-down`：`terraform destroy`，只保留 state 的 resource group。完成後用 `az resource list` 確認沒有殘留，包括 AKS 自動建立的 `MC_*` resource group 裡的磁碟與 IP。
 - 每天的實際花費記在 RUNBOOK。
 
@@ -178,10 +178,10 @@
 
 | 變數 | 預設 | 意義 |
 |---|---|---|
-| `location` | 依 M16 | 區域 |
-| `kubernetes_version` | 依 M17 | 固定版本，升級時改這裡 |
-| `node_vm_size`、`node_count` | 依 M16、M25；`1` | |
-| `budget_amount`、`alert_email` | 無（必填） | 放在不提交的 `terraform.tfvars` |
+| `location` | `"eastasia"`（M16） | 區域（訂閱 Policy 允許且三區皆無機型限制） |
+| `kubernetes_version` | `"1.36.1"`（M17） | 固定版本，與 kind 一致，升級時改這裡 |
+| `node_vm_size`、`node_count`、`os_disk_size_gb` | `"Standard_B2as_v2"`、`1`、`32`（M16、M25） | 單節點 2 vCPU / 8 GiB，P4 OS 磁碟省成本 |
+| `budget_amount`、`alert_email` | 無（必填，建議 `30` USD/月） | 放在不提交的 `terraform.tfvars` |
 
 網域的 DNS label 與來源 IP 允許清單寫在 K8s 物件（`deploy/gateway/aks/`）裡，由 Argo CD 管理，**不在 Terraform 再寫一份**。兩邊各寫一份，就會有兩個真相。
 
@@ -215,7 +215,7 @@ docs/adr/0011-gitops-pull-no-credentials-in-ci.md   pull 模式、digest、回�
 docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界：來源 IP、IMDS、身分、秘密
 ```
 
-修改：chart 的 `values.yaml`、`statefulset.yaml`（`image.digest`）、`networkpolicy.yaml`（egress）；`.github/workflows/ci.yml`（`terraform` job、版本一致檢查）；`Makefile`（`cloud-*`）；`.gitignore`（`*.tfstate`、`terraform.tfvars`、`.terraform/`）；
+修改：chart 的 `values.yaml`、`statefulset.yaml`（`image.digest`）、`networkpolicy.yaml`（egress，含 `kube-dns`）；`src/hare_code/rpc_client.py`、`pyproject.toml`、`uv.lock`（M21：`certifi` CA 信任鏈）；`.github/workflows/ci.yml`（`terraform` job、版本一致檢查）；`Makefile`（`cloud-*`）；`.gitignore`（`*.tfstate`、`terraform.tfvars`、`.terraform/`）；
 `docs/RUNBOOK.md`、`README.md`、`docs/design/cloud-native.md`；ADR 0007 補一段修訂（映像來自 registry、平台元件由 Argo CD 管理）。
 
 ## 5. 工作清單
@@ -229,8 +229,8 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.1 實測
 
-- [ ] 依第 1 節的 M16 到 M26 實測，結果填回表格。
-      - 任何一項不成立時，先改這份文件，再動手。
+- [x] 依第 1 節的 M16 到 M26 實測，結果填回表格。
+      - 任何一項不成立時，先改這份文件，再動手。（已依 M16～M26 結果更新 0、1、3.4～3.9、4 與 5.6）
 
 ### 5.2 映像推到 GHCR
 
@@ -264,8 +264,9 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.6 入口、憑證與對外限制
 
-- [ ] `deploy/gateway/aks/`：LoadBalancer、DNS label、來源 IP 限制、port 80 的 ACME listener、Let's Encrypt（先 staging 再 prod）。
-- [ ] chart 的 egress NetworkPolicy 擋掉 IMDS 與 WireServer（3.6）。
+- [ ] `deploy/gateway/aks/`：LoadBalancer（`externalTrafficPolicy: Local`）、DNS label、port 80 的 ACME listener、Let's Encrypt（先 staging 再 prod）、Envoy `SecurityPolicy` 限制 443 `HTTPRoute` 的來源 IP（M19）。
+- [ ] client TLS 補齊 `certifi` 信任鏈（M21：`src/hare_code/rpc_client.py`、`pyproject.toml`、`uv.lock` + 單元測試）。
+- [ ] chart 的 egress NetworkPolicy 允許 `kube-dns` 並擋掉 IMDS 與 WireServer（3.6、M18、M26）。
       - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。
       - 驗收：從不在允許清單裡的 IP 連 443 連不上。
       - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。
