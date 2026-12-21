@@ -1,6 +1,6 @@
 # 雲原生第 3 階段：能從遠端安全使用
 
-狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin、5.5 授權上限與 git workspace、5.6 Chart 與叢集）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin、5.5 授權上限與 git workspace、5.6 Chart 與叢集、5.7 驗收腳本與 CI）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，Pod 裡只聽 `127.0.0.1`，只能經 `kubectl port-forward` 連線（[ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md)）。
@@ -289,11 +289,12 @@ docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
 
 `scripts/smoke-k8s.sh` 保留第 2 階段的七項，再加上：
 
-- [ ] 8. 從叢集外的另一個容器（接在 docker 的 `kind` 網路上，用 `--add-host hare.local:<節點 IP>`）用 `wss` 完成一輪。這就是「另一台機器」。
-- [ ] 9. 同一個容器：沒有 token 得到 401、帶錯誤的 `Origin` 得到 403、用 `ws://` 連非 loopback 被 client 拒絕。
-- [ ] 10. 從叢集裡另一個 namespace 的 Pod 直接連 Pod IP 的 7438：沒有 token 被 401 擋下；M10 成立時，連線本身就被 NetworkPolicy 擋下。
-- [ ] 11. `kubectl rollout restart` 之後，經 `wss` 用 `--resume` 接回，workspace 裡的修改還在。
-- [ ] CI 的 `k8s` job 跑新的 smoke；新的第三方 action 照既有規則固定到 commit。
+- [x] 8. 從叢集外的另一個容器（接在 docker 的 `kind` 網路上，用 `--add-host hare.local:<節點 IP>`）用 `wss` 完成一輪。這就是「另一台機器」。
+- [x] 9. 同一個容器：沒有 token 得到 401、帶錯誤的 `Origin` 得到 403、用 `ws://` 連非 loopback 被 client 拒絕。
+- [x] 10. 從叢集裡另一個 namespace 的 Pod 直接連 Pod IP 的 7438：沒有 token 被 401 擋下；M10 成立時，連線本身就被 NetworkPolicy 擋下。
+- [x] 11. `kubectl rollout restart` 之後，經 `wss` 用 `--resume` 接回，workspace 裡的修改還在。
+- [x] CI 的 `k8s` job 跑新的 smoke；新的第三方 action 照既有規則固定到 commit。
+      - 實作：`scripts/smoke-k8s.sh` 建完 `hare-smoke` 後呼叫 `scripts/k8s-gateway.sh` 裝 cert-manager、Envoy Gateway 與 `deploy/gateway/`，匯出 `ca.crt` 並替 namespace 加上 `hare-code/gateway-routes=allowed`、移除 `--set gateway.enabled=false`；外部容器複用 `hare-core:local` 映像（`--network kind --add-host hare.local:<節點 IP>`），token 經 `--env-file`（mode 600）帶入、不經過 argv；第 8 項以 `hare chat --url wss://hare.local --ca-file ... --repo https://github.com/octocat/Hello-World.git` 完成一輪並確認 Pod log 不含明文 token；第 9 項分別驗證無 token 回 401、帶 `Origin: https://evil.example` 回 403、`ws://hare.local` 被 client 以結束碼 2 拒絕；第 10 項從 `hare-other` namespace 探測 Pod IP:7438 確認被 NetworkPolicy 擋下逾時；第 11 項先經 `wss` 以 `RemoteSession` 核准 `write_file` 在 clone 的 repo 寫入未提交檔案，再 `rollout restart` 並用 `hare chat --url wss://hare.local --resume` 讀回同一個檔案。`.github/workflows/ci.yml` 的 `k8s` job 原有 `setup-helm`、`kind-action` 等固定 commit SHA 的 action 已足夠，直接執行更新後的 `make k8s-smoke`（`timeout-minutes: 20`；本機完整 11 項實測耗時 3m59s 全數通過）。
 
 ### 5.8 文件
 
