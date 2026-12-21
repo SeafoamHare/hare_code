@@ -1,4 +1,8 @@
-"""A whole turn over TCP: session.create, session.subscribe, turn.start, events, session.close."""
+"""A whole turn: session.create, session.subscribe, turn.start, events, session.close.
+
+The turn and the replay run over both transports, TCP and WebSocket: the same requests
+must bring the same results (docs/design/cloud-native-phase3.md 5.3).
+"""
 
 import asyncio
 from pathlib import Path
@@ -28,7 +32,17 @@ from hare_code.protocol.events import (
     parse_server_line,
 )
 from hare_code.protocol.transport import MAX_LINE_BYTES
-from hare_code.rpc_client import RpcCallError, RpcClient
+from hare_code.rpc_client import EventHandler, RpcCallError, RpcClient
+
+TRANSPORTS = pytest.mark.parametrize("transport", ["tcp", "ws"])
+
+
+async def connect(
+    server: SocketServer, transport: str, on_event: EventHandler | None = None
+) -> RpcClient:
+    """A client of agent_server over "tcp" or "ws" (its WebSocket listener)."""
+    url = f"ws://127.0.0.1:{server.ws_port}" if transport == "ws" else None
+    return await RpcClient.connect("127.0.0.1", server.port, on_event=on_event, url=url)
 
 
 class Inbox:
@@ -66,11 +80,12 @@ async def create(client: RpcClient, workspace: Path) -> SessionCreatedResult:
     return await client.call(SessionCreateCommand.METHOD, command, SessionCreatedResult)
 
 
-async def test_a_turn_over_tcp(
-    agent_server: SocketServer, workspace: Path, session_dir: Path
+@TRANSPORTS
+async def test_a_turn(
+    agent_server: SocketServer, workspace: Path, session_dir: Path, transport: str
 ) -> None:
     inbox = Inbox()
-    async with await RpcClient.connect("127.0.0.1", agent_server.port, on_event=inbox) as client:
+    async with await connect(agent_server, transport, inbox) as client:
         created = await create(client, workspace)
         session_id = created.session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)
@@ -106,15 +121,15 @@ async def test_a_turn_over_tcp(
     assert recorded == ["session.started", *inbox.kinds]
 
 
+@TRANSPORTS
 async def test_another_connection_can_watch_and_replay(
-    agent_server: SocketServer, workspace: Path
+    agent_server: SocketServer, workspace: Path, transport: str
 ) -> None:
     driver = Inbox()
     watcher = Inbox()
-    port = agent_server.port
     async with (
-        await RpcClient.connect("127.0.0.1", port, on_event=driver) as client,
-        await RpcClient.connect("127.0.0.1", port, on_event=watcher) as other,
+        await connect(agent_server, transport, driver) as client,
+        await connect(agent_server, transport, watcher) as other,
     ):
         session_id = (await create(client, workspace)).session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)

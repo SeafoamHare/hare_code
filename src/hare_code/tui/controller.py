@@ -153,11 +153,14 @@ class TuiController:
         new_session: SessionCreateCommand,
         *,
         timeout: float = 5.0,
+        url: str | None = None,
     ) -> None:
-        """new_session: what a new session (or a question with none chosen) asks for."""
+        """new_session: what a new session (or a question with none chosen) asks for.
+        url: connect over WebSocket to it instead of TCP to host:port."""
         self._view = view
         self._host = host
         self._port = port
+        self._url = url
         self._new_session = new_session
         self._timeout = timeout
         self._client: RpcClient | None = None
@@ -207,7 +210,7 @@ class TuiController:
         """Connect, show every session, and watch the first. A failure ends the TUI."""
         try:
             self._client = await RpcClient.connect(
-                self._host, self._port, self._timeout, on_event=self._on_event
+                self._host, self._port, self._timeout, on_event=self._on_event, url=self._url
             )
             snapshot = await self._call(
                 CoreSubscribeCommand.METHOD, CoreSubscribeCommand(), CoreSubscribedResult

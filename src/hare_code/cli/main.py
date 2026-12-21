@@ -7,6 +7,7 @@ from pathlib import Path
 
 from hare_code.cli.commands import chat, ping, replay, trace, version
 from hare_code.config import TOOL_MODES, Config, ConfigError, get_config, with_overrides
+from hare_code.protocol.transport import check_agent_url
 
 
 def _connection_options(config: Config) -> argparse.ArgumentParser:
@@ -19,6 +20,12 @@ def _connection_options(config: Config) -> argparse.ArgumentParser:
     options = argparse.ArgumentParser(add_help=False)
     options.add_argument("--host", help=f"agent host (default: {config.host})")
     options.add_argument("--port", type=int, help=f"agent port (default: {config.port})")
+    options.add_argument(
+        "--url",
+        help="connect over WebSocket instead, e.g. ws://127.0.0.1:7438 (hare-core's "
+        "HARE_WS_HOST and HARE_WS_PORT); ws:// only to a loopback address; not with "
+        "--host or --port",
+    )
     options.add_argument(
         "--timeout", type=float, default=5.0, help="seconds to wait (default: %(default)s)"
     )
@@ -94,7 +101,7 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         "--local",
         action="store_true",
         help="run the agent loop in this process, without hare-core; "
-        "--host, --port and --timeout are then unused",
+        "--host, --port, --url and --timeout are then unused",
     )
     recording = chat_parser.add_mutually_exclusive_group()
     recording.add_argument(
@@ -155,10 +162,18 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
 
 
 def _apply_connection_flags(config: Config, args: argparse.Namespace) -> None:
-    """Validate --host / --port / --timeout on top of `config`; store the results on `args`.
+    """Validate --host / --port / --url / --timeout on top of `config`; store the results on
+    `args`, and on args.agent what to call the agent in messages (the url, or host:port).
 
     Raises ConfigError naming the flag or variable, e.g. "--port 99999: ...".
     """
+    if args.url is not None:
+        if args.host is not None or args.port is not None:
+            raise ConfigError("--url: give either --url or --host/--port, not both")
+        try:
+            check_agent_url(args.url)
+        except ValueError as exc:
+            raise ConfigError(f"--url {args.url!r}: {exc}") from exc
     resolved = with_overrides(config, host=args.host, port=args.port)
     if resolved.port == 0:
         # Config allows 0 because hare-core binds "any free port" with it; a client cannot
@@ -168,6 +183,7 @@ def _apply_connection_flags(config: Config, args: argparse.Namespace) -> None:
     if not (math.isfinite(args.timeout) and args.timeout > 0):
         raise ConfigError(f"--timeout {args.timeout}: must be a number of seconds greater than 0")
     args.host, args.port = resolved.host, resolved.port
+    args.agent = args.url or f"{args.host}:{args.port}"
 
 
 def main(argv: list[str] | None = None) -> int:

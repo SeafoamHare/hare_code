@@ -165,6 +165,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                     on_event=show,
                     timeout=args.timeout,
                     ask=_asker(prompt, interactive, renderer.label),
+                    url=args.url,
                 )
             )
         except KeyboardInterrupt:
@@ -200,7 +201,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
             if interactive:
                 prompt_session = _make_prompt_session()
                 print(
-                    f"hare chat: hare-core {args.host}:{args.port}, {created.llm_name}, "
+                    f"hare chat: hare-core {args.agent}, {created.llm_name}, "
                     f"workspace {created.workspace}. Ctrl+D quits, Ctrl+C stops a turn.",
                     file=sys.stderr,
                 )
@@ -214,7 +215,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
             log.info(
                 "chat started",
                 extra={
-                    "agent": f"{args.host}:{args.port}",
+                    "agent": args.agent,
                     "session_id": created.session_id,
                     "llm": created.llm_name,
                     "workspace": created.workspace,

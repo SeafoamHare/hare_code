@@ -24,7 +24,12 @@ from pydantic import (
     field_validator,
 )
 
-from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
+from hare_code.protocol.transport import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DEFAULT_WS_PORT,
+    is_loopback_host,
+)
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["text", "json"]
@@ -39,6 +44,8 @@ LOG_FORMATS: tuple[str, ...] = get_args(LogFormat)
 ENV_VARS = {
     "host": "HARE_HOST",
     "port": "HARE_PORT",
+    "ws_host": "HARE_WS_HOST",
+    "ws_port": "HARE_WS_PORT",
     "log_level": "HARE_LOG_LEVEL",
     "log_format": "HARE_LOG_FORMAT",
     "log_dir": "HARE_LOG_DIR",
@@ -84,6 +91,11 @@ class Config(BaseModel):
 
     host: str = Field(default=DEFAULT_HOST, min_length=1)
     port: int = Field(default=DEFAULT_PORT, ge=0, le=65535)
+    # hare-core also listens for WebSocket here (protocol.transport_ws). None (the default,
+    # or set to empty): it does not. Loopback only until WebSocket has token authentication
+    # (docs/design/cloud-native-phase3.md 5.4).
+    ws_host: str | None = None
+    ws_port: int = Field(default=DEFAULT_WS_PORT, ge=0, le=65535)
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "text"
@@ -156,6 +168,23 @@ class Config(BaseModel):
             raise ValueError(
                 f"must be larger than HARE_NIM_MAX_TOKENS ({reply}), the room kept for the "
                 "reply; 0 turns compaction off"
+            )
+        return value
+
+    @field_validator("ws_host", mode="before")
+    @classmethod
+    def _blank_is_off(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("ws_host")
+    @classmethod
+    def _loopback_only(cls, value: str | None) -> str | None:
+        if value is not None and not is_loopback_host(value):
+            raise ValueError(
+                "must be a loopback address (127.0.0.1, ::1, localhost): "
+                "WebSocket has no authentication yet"
             )
         return value
 

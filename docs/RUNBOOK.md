@@ -6,6 +6,8 @@
 |---|---|---|
 | `HARE_HOST` | `127.0.0.1` | `hare-core` 監聽、`hare` 連線的位址 |
 | `HARE_PORT` | `7437` | 同上的 port，0–65535 |
+| `HARE_WS_HOST` | 空白（不聽） | `hare-core` 另外用 WebSocket 監聽的位址，`hare --url ws://...` 連它；目前只接受 loopback（還沒有驗證），其他位址拒絕啟動（結束碼 2） |
+| `HARE_WS_PORT` | `7438` | 同上的 port，0–65535 |
 | `HARE_LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR`，大小寫不拘 |
 | `HARE_LOG_FORMAT` | `text` | `text` 給人看，`json` 一行一個物件給機器讀；stderr 和檔案用同一種 |
 | `HARE_LOG_DIR` | `~/.hare/logs` | 滾動 log 檔放這裡（`hare-core.log`）；設成空字串就只寫 stderr |

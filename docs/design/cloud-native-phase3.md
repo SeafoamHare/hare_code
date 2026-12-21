@@ -1,6 +1,6 @@
 # 雲原生第 3 階段：能從遠端安全使用
 
-狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測與 5.2 抽出傳輸層）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層與 5.3 WebSocket server 與 client）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，Pod 裡只聽 `127.0.0.1`，只能經 `kubectl port-forward` 連線（[ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md)）。
@@ -166,7 +166,8 @@ uv run hare ping --url wss://hare.local:8443 --ca-file hare-ca.crt
 ```text
 src/hare_code/
   protocol/transport.py              加上 WebSocket 的預設 port 與共用的介面
-  core/transport_ws.py               WebSocket server：握手驗證、Origin、一則訊息一行
+  protocol/transport_ws.py           WebSocket 的 LineReader／LineWriter（server 與 client 共用）
+  core/server.py                     WebSocket 監聽；5.4 加上握手驗證與 Origin
   core/auth.py                       讀 token 雜湊、比對、principal
   core/workspaces.py                 clone 與路徑規則
   rpc_client.py                      支援 ws:// 與 wss://
@@ -207,9 +208,12 @@ docs/adr/0009-workspace-from-git.md
 
 ### 5.3 WebSocket server 與 client（還沒有驗證，只允許 loopback）
 
-- [ ] 加入 `websockets` 相依，實作 server 與 client；`HARE_WS_HOST` 這一步只接受 loopback 位址。
+- [x] 加入 `websockets` 相依，實作 server 與 client；`HARE_WS_HOST` 這一步只接受 loopback 位址。
       - 驗收：integration 測試用 WebSocket 跑完既有 e2e 的一輪對話、事件訂閱與 `since_seq` 補送，結果和 TCP 相同。
       - 驗收：超過 1 MiB 的訊息兩端都會關閉連線。
+      - 實作：`websockets>=17.4`；`protocol/transport_ws.py` 的 `WsLineReader`／`WsLineWriter`（server 與 client 共用，所以放在 `protocol` 而不是 `core`）；`SocketServer.start_websocket()` 開第二個監聽，兩邊共用 `_serve()` 與關機流程；`HARE_WS_HOST`（空白＝不聽）、`HARE_WS_PORT`（`7438`）；`RpcClient.connect(url=...)` 與 CLI 的 `--url`（和 `--host`／`--port` 擇一，只接受 `ws://` 連 loopback；`wss://` 與 `--ca-file` 留到 5.4）。
+      - 測試：`test_session_methods.py` 的一輪對話與補送改成 TCP／WebSocket 各跑一次；`test_websocket.py`（integration）測 1 MiB 上限兩個方向、第一則不是 JSON 物件就關閉、關機；`tests/e2e/test_websocket.py` 用真的行程比對 `hare chat` 經 TCP 與 WebSocket 的輸出相同。
+      - 差異：WebSocket 訊息不含換行，所以同樣 1 MiB 上限可多放 1 byte 內容；`RpcClient` 送出前的檢查仍把換行算進去，比較保守。
 
 ### 5.4 驗證與 Origin
 

@@ -19,9 +19,16 @@ class FakeApp:
     ending: tuple[int, str | None] = (0, None)
 
     def __init__(
-        self, host: str, port: int, new_session: SessionCreateCommand, *, timeout: float
+        self,
+        host: str,
+        port: int,
+        new_session: SessionCreateCommand,
+        *,
+        timeout: float,
+        url: str | None = None,
     ) -> None:
         self.host, self.port, self.new_session, self.timeout = host, port, new_session, timeout
+        self.url = url
         self.return_code: int | None = None
         self.failure: str | None = None
         FakeApp.made.append(self)
@@ -43,6 +50,9 @@ def app(home: Path, monkeypatch: pytest.MonkeyPatch) -> type[FakeApp]:
         (["tui", "--max-steps", "0"], "--max-steps 0: must be at least 1"),
         (["tui", "--port", "0"], "the port the agent listens on, not 0"),
         (["tui", "--timeout", "0"], "--timeout 0"),
+        (["tui", "--url", "ws://127.0.0.1:7438", "--port", "7500"], "not both"),
+        (["tui", "--url", "ws://10.0.0.5:7438"], "only reach a loopback address"),
+        (["tui", "--url", "http://127.0.0.1:7438"], "must start with ws://"),
     ],
 )
 def test_bad_flags(
@@ -64,6 +74,14 @@ def test_the_flags_reach_the_app(app: type[FakeApp], home: Path) -> None:
     assert made.new_session == SessionCreateCommand(
         workspace=str(home / "sub"), llm="nim", model="m/x", max_steps=3, record=False
     )
+    assert made.url is None
+
+
+def test_the_url_reaches_the_app(app: type[FakeApp]) -> None:
+    assert main(["tui", "--url", "ws://localhost:7438"]) == 0
+
+    (made,) = app.made
+    assert made.url == "ws://localhost:7438"
 
 
 def test_a_failure_is_printed_after_the_screen_is_gone(

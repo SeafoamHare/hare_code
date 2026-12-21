@@ -21,7 +21,8 @@ def task_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 async def agent_server(session_dir: Path, task_dir: Path) -> AsyncIterator[SocketServer]:
-    """The real agent server, in this process, listening on an ephemeral port.
+    """The real agent server, in this process, listening on an ephemeral port, and for
+    WebSocket on another (ws_url).
 
     Its session files go to the session_dir fixture, its task lists to task_dir.
     """
@@ -30,6 +31,7 @@ async def agent_server(session_dir: Path, task_dir: Path) -> AsyncIterator[Socke
     )
     server = SocketServer(build_dispatcher(sessions), port=0)
     await server.start()
+    await server.start_websocket("127.0.0.1", 0)
     yield server
     await server.close()
     await sessions.aclose()

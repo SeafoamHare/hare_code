@@ -55,6 +55,7 @@ from hare_code.protocol.transport import (
     LineWriter,
     as_line_reader,
     as_line_writer,
+    check_agent_url,
 )
 
 log = logging.getLogger(__name__)
@@ -122,7 +123,14 @@ class RpcClient:
         timeout: float = 5.0,
         *,
         on_event: EventHandler | None = None,
+        url: str | None = None,
     ) -> Self:
+        """Connect over TCP to host:port, or, given url (ws://...), over WebSocket.
+
+        A url a client may not use (protocol.transport.check_agent_url) raises ValueError.
+        """
+        if url is not None:
+            return await cls._connect_websocket(url, timeout, on_event)
         try:
             async with asyncio.timeout(timeout):
                 reader, writer = await asyncio.open_connection(host, port, limit=MAX_LINE_BYTES)
@@ -133,6 +141,33 @@ class RpcClient:
                 f"cannot reach the agent at {host}:{port} (is hare-core running?)"
             ) from exc
         return cls(reader, writer, on_event=on_event)
+
+    @classmethod
+    async def _connect_websocket(
+        cls, url: str, timeout: float, on_event: EventHandler | None
+    ) -> Self:
+        check_agent_url(url)
+        # Imported here: only a WebSocket connection pays for importing websockets.
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import InvalidHandshake
+
+        from hare_code.protocol.transport_ws import WsLineReader, WsLineWriter
+
+        try:
+            async with asyncio.timeout(timeout):
+                # open_timeout=None: ours covers the TCP connect and the handshake together.
+                # proxy=None: the agent is on loopback, never behind HTTPS_PROXY.
+                connection = await connect(
+                    url, max_size=MAX_LINE_BYTES, open_timeout=None, proxy=None
+                )
+        except TimeoutError as exc:
+            raise AgentTimeout(f"connecting to {url} timed out") from exc
+        except (OSError, InvalidHandshake) as exc:
+            raise AgentUnavailable(
+                f"cannot reach the agent at {url} (is hare-core listening for WebSocket? "
+                f"see HARE_WS_HOST): {exc}"
+            ) from exc
+        return cls(WsLineReader(connection), WsLineWriter(connection), on_event=on_event)
 
     async def call[R: BaseModel](
         self, method: str, params: BaseModel, result_model: type[R], timeout: float = 5.0

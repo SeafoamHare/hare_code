@@ -97,6 +97,7 @@ class RemoteSession:
         on_event: EventHandler,
         timeout: float = 5.0,
         ask: Ask | None = None,
+        url: str | None = None,
     ) -> Self:
         """Connect, create (or resume) the session, subscribe to its events.
 
@@ -105,7 +106,7 @@ class RemoteSession:
         for a resume SESSION_NOT_FOUND, SESSION_OPEN).
         """
         session = cls(on_event, timeout, ask)
-        client = await RpcClient.connect(host, port, timeout, on_event=session._receive)
+        client = await RpcClient.connect(host, port, timeout, on_event=session._receive, url=url)
         session._client = client
         try:
             session._created = await session._call(command.METHOD, command, SessionCreatedResult)

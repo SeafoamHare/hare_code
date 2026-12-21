@@ -1,4 +1,5 @@
-"""`hare-core`: build the dispatch table and serve it over TCP until told to stop.
+"""`hare-core`: build the dispatch table and serve it over TCP (and, with HARE_WS_HOST,
+over WebSocket too) until told to stop.
 
 Lifecycle:
 
@@ -19,7 +20,6 @@ last, after the connections, so the lines they send while closing are in it too.
 import argparse
 import asyncio
 import errno
-import ipaddress
 import logging
 import os
 import signal
@@ -47,6 +47,7 @@ from hare_code.core.sessions import SessionRegistry
 from hare_code.core.trace import JsonlTraceWriter, Tracer, TraceTap
 from hare_code.logs import configure_logging
 from hare_code.protocol.commands import PingCommand, PongResult
+from hare_code.protocol.transport import is_loopback_host
 from hare_code.rpc_client import ClientError, RpcClient
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,10 @@ PROBE_TIMEOUT_S = 1.0
 
 class AlreadyRunning(Exception):
     """The address is taken. The message says by what and what to do about it."""
+
+
+class CannotListen(Exception):
+    """The WebSocket listener (HARE_WS_HOST) could not bind; the message says where."""
 
 
 def build_dispatch_table(sessions: SessionRegistry) -> DispatchTable:
@@ -80,23 +85,6 @@ def format_uptime(ms: int) -> str:
     if minutes:
         return f"{minutes}m {seconds}s"
     return f"{seconds}s"
-
-
-def is_loopback_host(host: str) -> bool:
-    """Whether `host` clearly names a loopback address, without doing DNS lookups.
-
-    Accepts any IPv4/IPv6 loopback literal (including IPv4-mapped IPv6 like
-    `::ffff:127.0.0.1`) and `localhost`. Any other hostname is treated as non-loopback
-    so unrecognised bind targets still trigger the exposure warning.
-    """
-    candidate = host.strip()
-    try:
-        addr = ipaddress.ip_address(candidate)
-    except ValueError:
-        return candidate.rstrip(".").lower() == "localhost"
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        return addr.ipv4_mapped.is_loopback
-    return addr.is_loopback
 
 
 def warn_if_non_loopback(host: str, port: int) -> None:
@@ -145,7 +133,10 @@ async def serve(
     mcp: the MCP servers (docs/design/mcp.md 6), not started yet. They start before
     hare-core listens, so every session has them, and are closed when this returns.
 
-    Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
+    With config.ws_host set, it also listens for WebSocket on config.ws_host:ws_port.
+
+    Raises AlreadyRunning when the address is taken, OSError for any other bind failure,
+    CannotListen when the WebSocket listener cannot bind.
     """
     sessions = SessionRegistry(
         config,
@@ -182,8 +173,19 @@ async def _serve(
         if exc.errno == errno.EADDRINUSE:
             raise AlreadyRunning(await describe_occupant(config.host, config.port)) from exc
         raise
+    if config.ws_host is not None:
+        try:
+            await server.start_websocket(config.ws_host, config.ws_port)
+        except OSError as exc:
+            await server.close()
+            raise CannotListen(
+                f"cannot listen for WebSocket on {config.ws_host}:{config.ws_port} "
+                f"(HARE_WS_HOST, HARE_WS_PORT): {exc.strerror or exc}"
+            ) from exc
 
     log.info("listening", extra={"host": config.host, "port": server.port, "pid": os.getpid()})
+    if server.ws_port is not None:
+        log.info("listening for WebSocket", extra={"host": config.ws_host, "port": server.ws_port})
     warn_if_non_loopback(config.host, server.port)
     closing_unused = asyncio.create_task(sessions.close_unused_forever())
     try:
@@ -301,7 +303,7 @@ def run(argv: list[str] | None = None) -> int:
     tracer = Tracer(trace_writer) if trace_writer is not None else None
     try:
         asyncio.run(_main(config, tracer, rules, servers))
-    except AlreadyRunning as exc:
+    except (AlreadyRunning, CannotListen) as exc:
         log.error("cannot start: %s", exc)
         return 1
     except OSError as exc:

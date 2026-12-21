@@ -1,4 +1,8 @@
-"""TCP server speaking newline-delimited JSON-RPC (docs/adr/0002-tcp-ndjson-transport.md).
+"""TCP server speaking newline-delimited JSON-RPC (docs/adr/0002-tcp-ndjson-transport.md),
+and, after start_websocket, the same JSON-RPC over WebSocket (protocol.transport_ws).
+
+Both listeners feed one loop (_serve) through LineReader / LineWriter, so a connection
+behaves the same whatever carries it, and shutdown treats every connection alike.
 
 Owns connections and framing only. It never looks inside a message: every complete
 line goes to the Dispatcher, and whatever comes back is sent as one line (nothing, for a
@@ -12,7 +16,8 @@ make the browser POST a text body to a local port, without asking and without be
 to read the answer. The HTTP headers would only be bad lines, each answered with an error,
 and then the body's lines would run as requests. An HTTP request never starts with `{`, so
 such a connection is closed after its first line. This is not authentication: any program
-on this machine can still connect.
+on this machine can still connect. A WebSocket connection gets the same check; what guards
+it against web pages is the handshake (Origin, docs/design/cloud-native-phase3.md 3.3).
 
 Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
 request already being handled finish and send its reply (up to `grace` seconds), then
@@ -30,6 +35,9 @@ import itertools
 import logging
 from typing import Literal, Protocol
 
+from websockets.asyncio.server import Server as WsServer
+from websockets.asyncio.server import ServerConnection, serve
+
 from hare_code.core.dispatch import Dispatcher
 from hare_code.core.forwarder import EventForwarder
 from hare_code.protocol.transport import (
@@ -42,6 +50,7 @@ from hare_code.protocol.transport import (
     TcpLineReader,
     TcpLineWriter,
 )
+from hare_code.protocol.transport_ws import WsLineReader, WsLineWriter
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +97,7 @@ class SocketServer:
         self._tap = tap
         self._conn_ids = itertools.count(1)
         self._server: asyncio.Server | None = None
+        self._ws_server: WsServer | None = None
         self._closing = False
         # One task per connection; the busy ones are between reading a line and queuing its reply.
         self._connections: set[asyncio.Task[object]] = set()
@@ -106,6 +116,24 @@ class SocketServer:
             raise RuntimeError("server not started")
         return int(self._server.sockets[0].getsockname()[1])
 
+    async def start_websocket(self, host: str, port: int) -> None:
+        """Also accept WebSocket connections on host:port; call after start().
+
+        Raises OSError (e.g. EADDRINUSE) if the address is taken. `websockets` pings every
+        20 seconds, its default: a proxy in front (a Gateway) cuts a connection idle for
+        longer than its own timeout, 300 s for Envoy (phase 3 plan, M12 and M13).
+        """
+        if self._server is None:
+            raise RuntimeError("start() the TCP listener first")
+        self._ws_server = await serve(self._handle_websocket, host, port, max_size=MAX_LINE_BYTES)
+
+    @property
+    def ws_port(self) -> int | None:
+        """The bound WebSocket port, or None when there is no WebSocket listener."""
+        if self._ws_server is None:
+            return None
+        return int(self._ws_server.sockets[0].getsockname()[1])
+
     async def close(self, grace: float = 0.0) -> None:
         """Stop accepting, finish in-flight requests within `grace` seconds, close everything."""
         if self._server is None or self._closing:
@@ -113,6 +141,10 @@ class SocketServer:
         self._closing = True
         await self._stop_accepting()
         self._server.close()
+        if self._ws_server is not None:
+            # Not close_connections: like TCP, an in-flight request gets its grace period.
+            # The connections are closed below, through the same path as TCP's.
+            self._ws_server.close(close_connections=False)
 
         for task in self._connections - self._busy:
             task.cancel()
@@ -129,6 +161,8 @@ class SocketServer:
         if self._connections:
             await asyncio.gather(*self._connections, return_exceptions=True)
         await self._server.wait_closed()
+        if self._ws_server is not None:
+            await self._ws_server.wait_closed()
 
     async def _stop_accepting(self) -> None:
         """Stop taking connections off the listener, keeping the ones already taken.
@@ -144,7 +178,11 @@ class SocketServer:
         """
         assert self._server is not None
         loop = asyncio.get_running_loop()
-        for sock in self._server.sockets:
+        # websockets' Server sits on an asyncio.Server too: the same race, the same fix.
+        listening = [*self._server.sockets]
+        if self._ws_server is not None:
+            listening += self._ws_server.sockets
+        for sock in listening:
             loop.remove_reader(sock.fileno())
         await asyncio.sleep(0)
 
@@ -154,6 +192,12 @@ class SocketServer:
         """asyncio's callback for each accepted TCP connection."""
         await self._serve(
             TcpLineReader(reader), TcpLineWriter(writer), writer.get_extra_info("peername")
+        )
+
+    async def _handle_websocket(self, connection: ServerConnection) -> None:
+        """websockets' handler for each connection whose handshake succeeded."""
+        await self._serve(
+            WsLineReader(connection), WsLineWriter(connection), connection.remote_address
         )
 
     async def _serve(self, reader: LineReader, writer: LineWriter, peer: object) -> None:

@@ -21,7 +21,7 @@ LOG_FILE_NAME = "hare-tui.log"
 
 
 def run(args: argparse.Namespace, config: Config) -> int:
-    """cli.main has already checked --host, --port and --timeout."""
+    """cli.main has already checked --host, --port, --url and --timeout."""
     if args.max_steps is not None and args.max_steps < 1:
         print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
         return 2
@@ -34,12 +34,14 @@ def run(args: argparse.Namespace, config: Config) -> int:
     log.info(
         "tui started",
         extra={
-            "agent": f"{args.host}:{args.port}",
+            "agent": args.agent,
             "log_file": str(log_file) if log_file else None,
         },
     )
 
-    app = ScrollbackTui(args.host, args.port, session_command(args), timeout=args.timeout)
+    app = ScrollbackTui(
+        args.host, args.port, session_command(args), timeout=args.timeout, url=args.url
+    )
     app.run()
     if app.failure is not None:
         print(app.failure, file=sys.stderr)

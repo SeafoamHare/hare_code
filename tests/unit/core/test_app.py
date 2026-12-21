@@ -10,13 +10,13 @@ from hare_code.core.app import (
     _serve,
     build_dispatch_table,
     format_uptime,
-    is_loopback_host,
     warn_if_non_loopback,
 )
 from hare_code.core.dispatch import DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
 from hare_code.protocol.commands import METHODS
+from hare_code.protocol.transport import is_loopback_host
 
 
 class _FakeServer(SocketServer):
@@ -31,6 +31,10 @@ class _FakeServer(SocketServer):
     @property
     def port(self) -> int:
         return self._fake_port
+
+    @property
+    def ws_port(self) -> int | None:
+        return None
 
     async def close(self, grace: float = 0.0) -> None:
         pass

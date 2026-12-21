@@ -9,14 +9,14 @@ from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.rpc_client import ClientError, RpcClient
 
 
-async def _ping(host: str, port: int, timeout: float) -> PongResult:
-    async with await RpcClient.connect(host, port, timeout) as client:
+async def _ping(host: str, port: int, timeout: float, url: str | None = None) -> PongResult:
+    async with await RpcClient.connect(host, port, timeout, url=url) as client:
         return await client.call(PingCommand.METHOD, PingCommand(), PongResult, timeout)
 
 
 def run(args: argparse.Namespace) -> int:
     try:
-        pong = asyncio.run(_ping(args.host, args.port, args.timeout))
+        pong = asyncio.run(_ping(args.host, args.port, args.timeout, args.url))
     except ClientError as exc:
         print(f"hare: ping failed: {exc}", file=sys.stderr)
         return 1

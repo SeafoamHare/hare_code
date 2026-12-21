@@ -26,6 +26,15 @@ def test_environment_overrides_defaults() -> None:
     assert config.port == 7500  # environment values are strings; coerced to int
 
 
+def test_websocket_is_off_unless_its_host_is_set() -> None:
+    assert load_config({}).ws_host is None
+    assert load_config({"HARE_WS_HOST": "  "}).ws_host is None
+
+    config = load_config({"HARE_WS_HOST": "127.0.0.1", "HARE_WS_PORT": "7500"})
+
+    assert (config.ws_host, config.ws_port) == ("127.0.0.1", 7500)
+
+
 def test_unrelated_variables_are_ignored() -> None:
     assert load_config({"PATH": "/bin", "HARE_OTHER": "x"}) == Config()
 
@@ -56,6 +65,9 @@ def test_unrelated_variables_are_ignored() -> None:
         pytest.param({"HARE_BASH_ENV": "A B"}, "HARE_BASH_ENV", id="bash-env-space"),
         pytest.param({"HARE_APPROVAL_TIMEOUT": "0"}, "HARE_APPROVAL_TIMEOUT", id="approval-zero"),
         pytest.param({"HARE_MAX_STEPS": "0"}, "HARE_MAX_STEPS", id="max-steps-zero"),
+        pytest.param({"HARE_WS_HOST": "0.0.0.0"}, "HARE_WS_HOST", id="ws-host-not-loopback"),
+        pytest.param({"HARE_WS_HOST": "hare.local"}, "HARE_WS_HOST", id="ws-host-a-name"),
+        pytest.param({"HARE_WS_PORT": "70000"}, "HARE_WS_PORT", id="ws-port-too-big"),
     ],
 )
 def test_bad_value_names_the_variable(environ: dict[str, str], variable: str) -> None:

@@ -9,16 +9,22 @@ them knows what carries the lines:
     LineReader   read_line()                       one message, None at the end
     LineWriter   write_line(), close(), abort()    one message; close gently or at once
 
-TCP is the implementation today (TcpLineReader, TcpLineWriter): one message is one line
-ending in a newline. Another transport implements the same two interfaces and the code
-above it does not change.
+Two transports implement them:
+
+    TCP         TcpLineReader, TcpLineWriter (here): one message is one line ending in
+                a newline. hare-core always listens on it.
+    WebSocket   protocol.transport_ws: one message is one text message, no newline.
+                hare-core listens on it only when HARE_WS_HOST is set.
 """
 
 import asyncio
+import ipaddress
+import urllib.parse
 from typing import Protocol
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 7437
+DEFAULT_WS_PORT = 7438
 
 # The longest line either side will read, as the asyncio StreamReader `limit`. A line up
 # to this many bytes, newline included, always fits. Past it the reader cannot find where
@@ -50,8 +56,8 @@ class LineWriter(Protocol):
         """Send one message (without its line ending); return once it is handed to the
         connection and the connection is not backed up.
 
-        The message is queued whole before the first await, so messages from overlapping
-        calls never interleave. Raises OSError when the link breaks.
+        A message goes out whole, so messages from overlapping calls never interleave.
+        Raises OSError when the link breaks.
         """
         ...
 
@@ -121,3 +127,47 @@ def as_line_reader(reader: LineReader | asyncio.StreamReader) -> LineReader:
 def as_line_writer(writer: LineWriter | asyncio.StreamWriter) -> LineWriter:
     """A LineWriter as is; an asyncio StreamWriter wrapped as TCP."""
     return TcpLineWriter(writer) if isinstance(writer, asyncio.StreamWriter) else writer
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether `host` clearly names a loopback address, without doing DNS lookups.
+
+    Accepts any IPv4/IPv6 loopback literal (including IPv4-mapped IPv6 like
+    `::ffff:127.0.0.1`) and `localhost`. Any other hostname is treated as non-loopback
+    so unrecognised bind targets still trigger the exposure warning.
+    """
+    candidate = host.strip()
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return candidate.rstrip(".").lower() == "localhost"
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
+
+
+def check_agent_url(url: str) -> str:
+    """`url` if a client may connect to it; ValueError saying why not.
+
+    Only ws:// for now, and only to a loopback address: WebSocket has no authentication
+    and no TLS yet (docs/design/cloud-native-phase3.md 5.4), and a token must never cross
+    the network in the clear. Never contains credentials: the URL goes into logs.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "wss":
+        raise ValueError("wss:// is not supported yet; use ws:// to a loopback address")
+    if parts.scheme != "ws":
+        raise ValueError("must start with ws://")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("must not contain a user name or password")
+    if not parts.hostname:
+        raise ValueError("has no host")
+    try:
+        parts.port  # noqa: B018 - parsing it is the check
+    except ValueError as exc:
+        raise ValueError(f"has a bad port: {exc}") from exc
+    if not is_loopback_host(parts.hostname):
+        raise ValueError(
+            "ws:// sends everything in the clear, so it may only reach a loopback address"
+        )
+    return url
