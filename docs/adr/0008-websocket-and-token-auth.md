@@ -17,14 +17,14 @@ hare 的核心是伺服器主動推送事件（[ADR 0003](0003-push-events-as-no
 
 1. **兩個入口、兩種信任。**
    - TCP（`7437`）維持不驗證，只聽 `127.0.0.1`：給 Pod 裡的探針、`kubectl exec` 和 `port-forward` 用，這些已經由 K8s API 驗證。
-   - WebSocket（`7438`，`HARE_WS_HOST`）是唯一對外的入口，一則 text message 就是原本的一行，JSON-RPC、事件、`seq` 與 `since_seq` 全部不變。傳輸層抽成「讀一行／寫一行」的介面（`protocol/transport.py`），TCP 和 WebSocket 各一份實作。
+   - WebSocket（`7438`，`HARE_WS_HOST`）是唯一對外的入口，一則 text message 就是原本的一行，JSON-RPC、事件、`seq` 與 `since_seq` 全部不變。兩個入口共用同一套連線處理，只有「讀一行／寫一行」各有一份實作。
 2. **驗證放在 WebSocket 握手，不做成 JSON-RPC method。**
-   用 `websockets` 的 `process_request` 檢查 `Authorization: Bearer <token>`，失敗回 HTTP 401，連線不升級，不建 `EventForwarder`，也進不了 Dispatcher 和 trace；只記一行 log。
+   握手時檢查 `Authorization: Bearer <token>`，失敗回 HTTP 401，連線不升級，不建 `EventForwarder`，也進不了 Dispatcher 和 trace；只記一行 log。
    沒通過的連線連協定解析都碰不到，所以 Dispatcher 和每個 handler 都不必知道驗證的存在。
 3. **hare-core 只存 token 的 SHA-256 雜湊。**
-   `HARE_TOKENS_FILE` 一行一個雜湊，可以有多個，以便輪替；只在啟動時讀。比對時先算雜湊，再對每個雜湊用 `hmac.compare_digest`。
+   `HARE_TOKENS_FILE` 一行一個雜湊，可以有多個，以便輪替；只在啟動時讀。比對用固定時間的比較，不從回應時間洩漏資訊。
    token 由 `secrets.token_urlsafe(32)` 產生（256 位元），雜湊外洩也還原不出 token，所以不加鹽、不用慢雜湊，也不做暴力嘗試的速率限制。
-   log 和 trace 只記 `principal`：對中的雜湊的前 8 個十六進位字元，看得出是哪一把，又不洩漏它。
+   log 和 trace 只記由雜湊導出的 `principal`，看得出是哪一把，又不洩漏它。
 4. **Origin：帶了 `Origin` 而不在 `HARE_WS_ORIGINS` 上就回 403**，預設清單是空的。
    網頁可以讓瀏覽器開 WebSocket 連到任何位址（跨站 WebSocket 劫持，CSWSH），瀏覽器一定送 `Origin`；命令列 client 不送，所以不受影響。Origin 先於 token 檢查，網頁連「token 對不對」都問不到。
    這是 TCP「第一行必須是 `{`」那道檢查在 WebSocket 上的對應。
@@ -34,8 +34,9 @@ hare 的核心是伺服器主動推送事件（[ADR 0003](0003-push-events-as-no
 6. **client 不讓 token 以明文或可見的方式出現。**
    token 從 `HARE_TOKEN` 或 `--token-file` 讀，不提供 `--token`（命令列參數會出現在 `ps` 和 shell 歷史）；只放在 header，不放在 URL（URL 會進代理的 access log）。
    `ws://` 只准連 loopback；`wss://` 用系統信任的 CA，或 `--ca-file` 指定的 CA，**不提供跳過憑證驗證的選項**。
-   `websockets` 在 DEBUG 等級會把握手的每個 header 寫進 log，所以兩端交給它的 logger 都固定在 INFO 以上。
+   這包括第三方套件的除錯紀錄：任何 log 等級下，握手的 header 都不能寫進 log（實作時發現的例子見第 3 階段計畫 5.4）。
 7. **TLS 在 Gateway 終止**，Gateway 到 Pod 是叢集內的 `ws://`；hare-core 不管憑證與輪替（第 3 階段計畫 3.5）。
+   代價是 token 在叢集內以明文傳送一段，見下表；這一階段接受：能看到這段流量的，通常是節點上的 root，它本來就讀得到 Pod 的記憶體與檔案。
 
 ## 擋得住什麼、擋不住什麼
 
@@ -43,15 +44,16 @@ hare 的核心是伺服器主動推送事件（[ADR 0003](0003-push-events-as-no
 |---|---|---|
 | 沒有 token 或 token 錯誤的連線送出 JSON-RPC | 擋得住 | 握手時 401，連線不升級 |
 | 網頁讓瀏覽器連 hare-core 的 WebSocket（CSWSH） | 擋得住 | `Origin` 不在清單上就 403 |
-| 從 log、trace 或 URL 取得 token | 擋得住 | 只記 `principal`；token 只在 header；`websockets` 的 DEBUG 握手紀錄關掉 |
+| 從 log、trace 或 URL 取得 token | 擋得住 | 只記 `principal`；token 只在 header；握手的 header 不進 log |
 | 從 hare-core 的檔案或記憶體還原 token | 擋得住 | 只有雜湊 |
-| 竊聽網路取得 token | 擋得住 | 對外只有 `wss://`；`ws://` 只准 loopback，client 端就拒絕 |
+| 竊聽叢集外的網路取得 token | 擋得住 | 對外只有 `wss://`；`ws://` 只准 loopback，client 端就拒絕 |
 | 設定錯誤時對外開出沒有驗證的入口 | 擋得住 | 非 loopback 卻沒有 token 時拒絕啟動 |
 | 叢集裡其他 Pod 直連 Pod IP 的 `7438` | 擋得住 | 需要 token；NetworkPolicy 是第二道防線（第 3 階段計畫 3.1） |
-| 持有 token 的人做 token 允許範圍外的事 | **這一篇不處理** | 授權上限另外決定（第 3 階段計畫 3.4、5.5） |
+| 持有 token 的人做 token 允許範圍外的事 | **這一篇不處理** | 授權上限見 [ADR 0010](0010-remote-connections-have-a-permission-cap.md) |
 | 區分持有 token 的不同使用者 | **擋不住** | 假設只有一位使用者，session 共用；多租戶在第 5 階段 |
 | 模型的指令連 `127.0.0.1:7437`，繞過驗證 | **擋不住** | 同 Pod，和 ADR 0007 相同；第 5 階段的沙箱把指令移出這個 Pod |
 | token 外洩後被使用 | **擋不住** | 只能輪替：換掉雜湊檔並重啟 |
+| 竊聽叢集內 Gateway 到 Pod 的流量取得 token | **擋不住** | 這一段是 `ws://`；要擋時改成 Gateway 到 Pod 也走 TLS |
 
 ## 考慮過的其他做法
 
@@ -59,6 +61,7 @@ hare 的核心是伺服器主動推送事件（[ADR 0003](0003-push-events-as-no
 - **改成 HTTP API 或 gRPC**：hare 靠伺服器主動推送事件，換成 request/response 要重新設計訂閱與補送；gRPC 串流可行，但協定、client 和 trace 全部重寫。
 - **驗證做成第一個 JSON-RPC method（`auth.login`）**：未驗證的連線已經進到 Dispatcher，每個 handler 都要檢查連線狀態，漏一個就是漏洞。
 - **token 放在 query string**：瀏覽器的 WebSocket API 不能設 header，所以常見，但 URL 會留在 Gateway 和代理的 access log。hare 的 client 是命令列，可以送 header。
+- **在 hare-core 自己終止 TLS（Gateway 只轉送 TLS，或直接對外）**：token 全程加密，但 hare-core 要管憑證與輪替，而 Gateway 和 cert-manager 本來就做這件事；直接對外還要自己面對網際網路。
 - **mTLS**：在 Gateway 做 client 憑證驗證，要發與撤銷 client 憑證，對單一使用者太重；第 5 階段的 OIDC 會取代 token，到時一起重新評估。
 - **`aiohttp`**：也能做 WebSocket server 與 client，但會帶進整套 HTTP framework；`websockets` 純 asyncio、沒有額外相依。
 
@@ -68,7 +71,6 @@ hare 的核心是伺服器主動推送事件（[ADR 0003](0003-push-events-as-no
 - **新增設定**：hare-core 的 `HARE_TOKENS_FILE`、`HARE_WS_ORIGINS`；client 的 `HARE_TOKEN`、`--token-file`、`--ca-file`。
 - **輪替 token 要重啟 hare-core**：雜湊只在啟動時讀。雜湊檔可以同時放新舊兩把，換完再拿掉舊的。
 - **trace 的 `conn.opened` 多了 `transport` 與 `principal`**，`hare trace` 一併顯示。
-- WebSocket 訊息不含換行，所以同樣 1 MiB 上限可多放 1 byte 內容；client 送出前仍把換行算進去。
 
 刻意延後：
 

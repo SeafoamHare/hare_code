@@ -187,4 +187,4 @@
 ## 7. 待決定
 
 - 第 4 階段的雲（GKE、EKS、AKS）：依目標職缺最常列的那一個決定。
-- 第 3 階段的 workspace：每個 session 從 git clone，還是上傳壓縮檔。建議 git clone，比較符合 coding agent 的實際用法。
+- ~~第 3 階段的 workspace：每個 session 從 git clone，還是上傳壓縮檔。~~ 已決定：git clone，見 [ADR 0009](../adr/0009-workspace-from-git.md)。

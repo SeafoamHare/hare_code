@@ -40,5 +40,11 @@
 - **核准不能代替驗證。** 能連上 hare-core 的程式可以自己建立 bash 設成 `allow` 的 session，也可以代替使用者回答核准。見 [ADR 0002](0002-tcp-ndjson-transport.md) 的 S3 修訂。
 - 多人共用一個 hare-core 時，這個模型不夠用：它不隔離不同 session 的指令。那時需要沙箱，要另外寫一篇 ADR。
 
+## 修訂：遠端連線（2026-12-21）
+
+- **決定 session 的模式時，多了一個依連線來源的上限。** 經 WebSocket 的連線，`bash`、`write` 最後生效的模式不能超過伺服器設定的上限，預設 `ask`；
+  工具聲明與 `Policy` 的判定順序不變，拒絕規則仍然優先。見 [ADR 0010](0010-remote-connections-have-a-permission-cap.md)。
+- 上面「核准不能代替驗證」對遠端連線改由 [ADR 0008](0008-websocket-and-token-auth.md) 的 token 補上；本機 TCP 照舊。
+
 細節見 [tool-safety](../design/tool-safety.md)（聲明）、[tool-policy](../design/tool-policy.md)（判定順序和規則）、
 [bash](../design/bash.md#4-核准)（核准流程）、[mcp](../design/mcp.md)（外部工具）。

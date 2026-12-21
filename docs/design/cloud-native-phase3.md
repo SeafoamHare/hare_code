@@ -98,7 +98,8 @@ TCP 不加驗證，理由是它只在 `127.0.0.1` 上，能連的只有 Pod 裡�
 
 ### 3.4 授權：遠端連線能做的事比本機少
 
-token 只回答「是誰」，不回答「能做什麼」。目前任何連上的 client 都能做三件危險的事，透過 WebSocket 時要收緊：
+token 只回答「是誰」，不回答「能做什麼」。目前任何連上的 client 都能做三件危險的事，透過 WebSocket 時要收緊。
+完整的理由與擋不住的情況見 [ADR 0010](../adr/0010-remote-connections-have-a-permission-cap.md)。
 
 | 能做的事 | 本機 TCP | WebSocket |
 |---|---|---|
@@ -107,8 +108,10 @@ token 只回答「是誰」，不回答「能做什麼」。目前任何連上�
 | 對任何 session 送 `tool.approve`、訂閱所有 session | 可以 | 可以（見下） |
 
 - 上限的判斷放在 `SessionRegistry`，依連線的來源（TCP 或 WebSocket）決定，不信任 client 送來的任何欄位。`session.resume` 一樣受限：不能藉由恢復一個本機建立、設成 `allow` 的 session 來繞過。
+  上限套在最後生效的模式上，不只是 client 要求的值：伺服器的 `HARE_BASH`、`HARE_WRITE` 或 session 檔記下的模式是 `allow` 時，遠端也只能拿到上限。
+- 經 WebSocket 恢復時，記下的 workspace 必須在 clone 根目錄底下，否則拒絕：不能藉由恢復一個 workspace 指向任意路徑的本機 session 來繞過第一列（[ADR 0010](../adr/0010-remote-connections-have-a-permission-cap.md) 第 4 點）。
 - **這一階段假設只有一位使用者**：持有 token 的人都是同一個人，所以 session 仍然共用，任何連線都能回答核准。
-  多人時要把 session 綁到 `principal`，那是第 5 階段多租戶的一部分，在 ADR 裡列為刻意延後。
+  多人時要把 session 綁到 `principal`，那是第 5 階段多租戶的一部分，在 ADR 0010 裡列為刻意延後。
 
 ### 3.5 TLS 與入口：Gateway API
 
@@ -123,17 +126,24 @@ token 只回答「是誰」，不回答「能做什麼」。目前任何連上�
 
 這也是總計畫 §7 待決定事項的答案：用 git clone，不用上傳壓縮檔。coding agent 實際上就是在操作一個 repo，而且 clone 下來的 repo 可以用 `git diff` 看出模型改了什麼。
 
-- `session.create` 新增 `repo: {url, ref}`，和 `workspace` **只能擇一**。hare-core clone 到 `/workspace/<session_id>/repo`；`ref` 可以是分支、tag 或 commit，空白就是預設分支。
+完整的理由與安全限制見 [ADR 0009](../adr/0009-workspace-from-git.md)。
+
+- `session.create` 新增 `repo: {url, ref}`，和 `workspace` **只能擇一**。hare-core clone 到 `/workspace/<session_id>/repo`（clone 根目錄是 `HARE_CLONE_DIR`）；`ref` 可以是分支、tag 或 commit，空白就是預設分支。
   放在子目錄是因為 M3：git 不接受擁有者不符的 volume 根目錄。
-- clone 完成後，session 的 workspace 就是那個路徑，記進 session 檔。`session.resume` 沿用它，**不重新 clone**，模型沒提交的修改都還在。
+- clone 完成後，session 的 workspace 就是那個路徑，連同 `repo` 的 `url`、`ref` 與實際 checkout 的 commit 記進 session 檔（`session.started`）。`session.resume` 沿用它，**不重新 clone**，模型沒提交的修改都還在。
+  repo 目錄不見了（例如被手動清掉）時，恢復失敗，錯誤訊息說明 workspace 不存在。
 - **clone 的安全限制**：
-  - 只接受 `https://` 的 URL，網址裡不能有帳號密碼（否則會寫進 session 檔和 log）。
-  - 執行 git 時設 `GIT_ALLOW_PROTOCOL=https`、`GIT_TERMINAL_PROMPT=0`，並用和 bash 工具相同的環境變數白名單，**不把 API 金鑰傳給 git**。
-  - 有逾時（`HARE_CLONE_TIMEOUT`，預設依 M14 決定），用非同步子行程執行，不擋住其他連線。
-  - 先 clone 到暫時目錄再改名，失敗時清掉，不留下一半的 repo。
-- `session.create` 要等 clone 完成才回應，client 對這個請求用較長的逾時。M14 量出來太慢時，再改成先回應、再用事件回報 clone 的進度。
+  - 只接受 `https://` 的 URL，網址裡不能有帳號密碼、query 或 fragment（帳密會寫進 session 檔和 log）。
+  - `ref` 不能以 `-` 開頭，不能含空白與控制字元；URL 與 `ref` 放在 `--` 之後傳給 git，不讓它們被當成選項。
+  - 執行 git 時設 `GIT_ALLOW_PROTOCOL=https`（submodule 與重新導向也受限）、`GIT_TERMINAL_PROMPT=0`、`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=/dev/null`，不讀 Pod 裡任何 git 設定檔。
+  - 環境變數用和 bash 工具相同的白名單（`agent/tools/shell.py` 的 `PASSED_ENV`），**不把 API 金鑰傳給 git**。
+  - 不 clone submodule，clone 後也不跑任何安裝指令。
+  - 有逾時（`HARE_CLONE_TIMEOUT`，預設 120 秒），用非同步子行程執行，不擋住其他連線。
+  - 先 clone 到同一個 `<session_id>` 目錄下的暫時目錄，成功後才改名成 `repo`。失敗、逾時、或 hare-core 在 clone 時關機，都結束子行程並刪掉整個 `<session_id>` 目錄，不留下一半的 repo，也不建立 session 檔。
+  - 錯誤訊息區分 URL 不合規則、repo 或 `ref` 不存在、逾時、磁碟不足；git 的 stderr 經過裁切才放進錯誤，不整段轉回 client。
+- `session.create` 要等 clone 完成才回應，client 對這個請求的逾時要比 `HARE_CLONE_TIMEOUT` 長。M14 量到中型 repo 2.3 秒、大型 12.5 秒，同步就夠了；之後要支援更大的 repo，再改成先回應、再用事件回報 clone 的進度。
 - **不受信任的 repo**：repo 裡的 `HARE.md` 和 `.hare/skills` 會被載入，等於讓 repo 的作者能對模型下指示（prompt injection）。權限規則只來自 `/etc/hare`，repo 改不了規則，這一點要有測試保護。
-  在 ADR 裡寫明：遠端預設 `ask` 的理由之一就是這個。
+  這是 [ADR 0010](../adr/0010-remote-connections-have-a-permission-cap.md) 把遠端預設上限設為 `ask` 的理由之一。
 - 第 2 階段的 initContainer 與 `workspace.git` values **移除**：兩種 clone 方式並存只會讓人困惑。
 - 不做自動清理：session 關閉後 workspace 保留，`--resume` 才接得回來。PVC 滿了時 clone 會失敗，錯誤訊息要說明是磁碟不足；手動清理的方法寫進 RUNBOOK。保留期限等第 6 階段 session 外部化時一起設計。
 
@@ -161,6 +171,7 @@ uv run hare ping --url wss://hare.local:8443 --ca-file hare-ca.crt
 | `HARE_WS_ORIGINS` | 空白 | 允許的 `Origin`，逗號分隔；空白代表帶 `Origin` 的握手一律拒絕 |
 | `HARE_TOKEN` | 空白 | client 出示的 token；`--token-file` 優先 |
 | `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | WebSocket 連線最多能要求的模式 |
+| `HARE_CLONE_DIR` | 空白（不接受 `repo`） | clone 根目錄，K8s 裡是 `/workspace`；每個 session clone 到 `<這裡>/<session_id>/repo` |
 | `HARE_CLONE_TIMEOUT` | `120`（秒，依 M14 決定） | |
 
 ## 4. 要新增和修改的檔案
@@ -179,13 +190,14 @@ deploy/
     httproute.yaml、certificate.yaml、networkpolicy.yaml
 scripts/smoke-k8s.sh                 加上遠端的檢查（5.7）
 docs/adr/0008-websocket-and-token-auth.md
-docs/adr/0009-workspace-from-git.md
+docs/adr/0009-workspace-from-git.md            （5.5 動手前寫）
+docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
 ```
 
 修改：`core/server.py`、`core/forwarder.py`、`core/sessions.py`、`core/app.py`、`config.py`、`protocol/commands.py`、
 `cli/commands/chat.py`、`cli/remote.py`、`pyproject.toml`、`uv.lock`、chart 的 `values.yaml` 與 `statefulset.yaml`、`Makefile`、
 `.github/workflows/ci.yml`、`docs/WIRE_PROTOCOL.md`（由 `make docs` 產生的部分）、`docs/RUNBOOK.md`、`README.md`、
-`docs/design/cloud-native.md`、ADR 0002（補一段修訂）。
+`docs/design/cloud-native.md`、ADR 0002 與 ADR 0004（各補一段修訂）。
 
 ## 5. 工作清單
 
@@ -234,12 +246,15 @@ docs/adr/0009-workspace-from-git.md
 ### 5.5 授權上限與 git workspace
 
 - [ ] 依連線來源套用 3.4 的上限，`session.resume` 也受限。
+      - 先寫 [ADR 0010](../adr/0010-remote-connections-have-a-permission-cap.md)（從 ADR 0009 拆出授權的部分，已完成，狀態為「提議」）。
       - 驗收：WebSocket 連線送 `bash: allow` 時被拒絕（或降為 `ask`，實作時決定並寫進協定文件）；送 `workspace` 絕對路徑被拒絕。
 - [ ] `session.create` 的 `repo`，以及 3.6 的 clone 規則。
+      - 先寫 [ADR 0009](../adr/0009-workspace-from-git.md)（原排在 5.8，和 ADR 0008 一樣提前，已完成）。
       - 驗收：clone 公開 repo 後模型能在裡面執行 `git status`；`--resume` 不重新 clone，沒提交的修改還在。
       - 驗收：`file://`、`ssh://`、`ext::`、網址帶帳號密碼的都被拒絕；clone 逾時或失敗不留下目錄。
       - 驗收：clone 時 git 的環境變數裡沒有 `NVIDIA_API_KEY`。
       - 驗收：repo 裡的檔案改不了權限規則。
+- [ ] 實作完成後，把 ADR 0009、0010 的狀態改為「已採用」，並把實作時決定的細節（超過上限時回錯誤還是降級）寫回 ADR 0010。
 
 ### 5.6 Chart 與叢集
 
@@ -261,8 +276,9 @@ docs/adr/0009-workspace-from-git.md
 ### 5.8 文件
 
 - [x] **ADR 0008**：WebSocket 與 token 驗證（5.4 時寫）。為什麼兩個入口、為什麼驗證放在握手、為什麼只存雜湊、擋得住什麼和擋不住什麼。
-- [ ] **ADR 0009**：workspace 從 git clone。為什麼不上傳、clone 的安全限制、不受信任的 repo 帶來的風險。
-- [ ] ADR 0002 補一段修訂：對外的入口改成必須驗證的 WebSocket，TCP 仍然只在本機。
+- [x] **ADR 0009**：workspace 從 git clone（5.5 動手前寫）。為什麼不上傳、clone 的原則、不受信任的 repo 帶來的風險；具體參數留在 3.6。
+- [x] **ADR 0010**：遠端連線的權限上限（5.5 動手前寫）。為什麼依連線來源、為什麼套在最後生效的模式、為什麼 `resume` 也受限。
+- [x] ADR 0002 補一段修訂：對外的入口改成必須驗證的 WebSocket，TCP 仍然只在本機。ADR 0004 補一段修訂：模式多了依連線來源的上限。
 - [ ] `WIRE_PROTOCOL` 加「傳輸」一節；RUNBOOK 加「從遠端連線」：產生 token、信任 CA、連線、輪替 token、讓區網連進來、清理 workspace。
 - [ ] README 與[總計畫](cloud-native.md)的狀態。
 
@@ -273,7 +289,7 @@ docs/adr/0009-workspace-from-git.md
 3. 遠端連線不能指定任意路徑當 workspace，也不能超過伺服器設定的權限上限。
 4. log、trace、Helm 的紀錄裡都沒有 token；hare-core 不知道 token 本身，只有雜湊。
 5. 沒有驗證的 TCP 仍然只聽 `127.0.0.1`，第 2 階段的七項檢查照樣通過。
-6. PR 上的 `k8s` 檢查通過；ADR 0008、0009、RUNBOOK、README 都更新。
+6. PR 上的 `k8s` 檢查通過；ADR 0008、0009、0010、RUNBOOK、README 都更新。
 
 ## 7. 風險
 
