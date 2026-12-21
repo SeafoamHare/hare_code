@@ -32,7 +32,16 @@ from typing import Literal, Protocol
 
 from hare_code.core.dispatch import Dispatcher
 from hare_code.core.forwarder import EventForwarder
-from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
+from hare_code.protocol.transport import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    MAX_LINE_BYTES,
+    LineReader,
+    LineTooLong,
+    LineWriter,
+    TcpLineReader,
+    TcpLineWriter,
+)
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +151,13 @@ class SocketServer:
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        peer = writer.get_extra_info("peername")
+        """asyncio's callback for each accepted TCP connection."""
+        await self._serve(
+            TcpLineReader(reader), TcpLineWriter(writer), writer.get_extra_info("peername")
+        )
+
+    async def _serve(self, reader: LineReader, writer: LineWriter, peer: object) -> None:
+        """Run one connection until it ends, whatever carries its lines."""
         task = asyncio.current_task()
         assert task is not None
         if self._closing:
@@ -161,12 +176,12 @@ class SocketServer:
             while not self._closing:
                 await forwarder.wait_for_room()
                 try:
-                    line = await reader.readline()
-                except ValueError:
-                    # No newline within the StreamReader limit: framing is lost, so drop the link.
+                    line = await reader.read_line()
+                except LineTooLong:
+                    # Where the message ends is lost, so drop the link.
                     log.warning("line from %s exceeds the read limit; closing", peer)
                     break
-                if not line:
+                if line is None:
                     break  # EOF
                 if not line.strip():
                     continue

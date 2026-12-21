@@ -48,7 +48,14 @@ from hare_code.protocol.envelope import (
     JsonRpcResponse,
 )
 from hare_code.protocol.events import EventNotification, EventParams, parse_server_line
-from hare_code.protocol.transport import MAX_LINE_BYTES
+from hare_code.protocol.transport import (
+    MAX_LINE_BYTES,
+    LineReader,
+    LineTooLong,
+    LineWriter,
+    as_line_reader,
+    as_line_writer,
+)
 
 log = logging.getLogger(__name__)
 
@@ -86,17 +93,18 @@ class RpcClient:
     """One connection to the agent. Calls may overlap; each reply finds its call by id.
 
     Construct it inside a running event loop (connect() does): it starts its reader.
+    reader and writer are the connection's two halves; asyncio streams are taken as TCP.
     """
 
     def __init__(
         self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
+        reader: LineReader | asyncio.StreamReader,
+        writer: LineWriter | asyncio.StreamWriter,
         *,
         on_event: EventHandler | None = None,
     ) -> None:
-        self._reader = reader
-        self._writer = writer
+        self._reader = as_line_reader(reader)
+        self._writer = as_line_writer(writer)
         self._on_event = on_event
         self._ids = itertools.count(1)
         self._last_id = 0  # the highest id sent: a reply above it answers nothing we asked
@@ -140,12 +148,13 @@ class RpcClient:
             method=method,
             params=params.model_dump(mode="json", exclude_unset=True),
         )
-        line = request.model_dump_json().encode() + b"\n"
-        if len(line) > MAX_LINE_BYTES:
+        line = request.model_dump_json().encode()
+        size = len(line) + 1  # with the newline that ends it on the wire
+        if size > MAX_LINE_BYTES:
             # The agent cannot read such a line and would drop the connection.
             raise RequestTooLarge(
                 f"{method}: the message is too long to send "
-                f"({len(line)} bytes; the limit is {MAX_LINE_BYTES})"
+                f"({size} bytes; the limit is {MAX_LINE_BYTES})"
             )
         self._last_id = request_id
         # Registered before the request goes out: the reply may arrive before we await it.
@@ -170,11 +179,10 @@ class RpcClient:
             raise ProtocolError(f"{method}: result does not match {result_model.__name__}") from exc
 
     async def _send(self, method: str, request_id: int, line: bytes) -> None:
-        # write() is synchronous and takes the whole line, so overlapping calls never
+        # write_line queues the whole line before it waits, so overlapping calls never
         # interleave half lines.
-        self._writer.write(line)
         try:
-            await self._writer.drain()
+            await self._writer.write_line(line)
         except OSError as exc:
             # Turned into AgentUnavailable here: a socket-level ETIMEDOUT is a TimeoutError,
             # and call() must not mistake it for its own timeout.
@@ -187,13 +195,13 @@ class RpcClient:
         try:
             while True:
                 try:
-                    line = await self._reader.readline()
-                except (OSError, ValueError):
+                    line = await self._reader.read_line()
+                except (OSError, LineTooLong):
                     # OSError, not just ConnectionError: EHOSTUNREACH or a socket-level
-                    # ETIMEDOUT is a broken connection too. ValueError: a line past the limit.
+                    # ETIMEDOUT is a broken connection too.
                     self._fail(AgentUnavailable, "lost the connection", "connection lost")
                     return
-                if not line:
+                if line is None:
                     self._fail(
                         AgentUnavailable, "was closed by the agent", "agent closed the connection"
                     )

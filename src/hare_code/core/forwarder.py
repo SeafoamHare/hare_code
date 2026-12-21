@@ -36,6 +36,7 @@ from hare_code.agent.events import Record
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
 from hare_code.core.wire import event_line, to_wire
 from hare_code.protocol.events import EventParams
+from hare_code.protocol.transport import LineWriter, as_line_writer
 
 log = logging.getLogger(__name__)
 
@@ -50,16 +51,18 @@ FLUSH_TIMEOUT_S = 1.0
 class EventForwarder:
     def __init__(
         self,
-        writer: asyncio.StreamWriter,
+        writer: LineWriter | asyncio.StreamWriter,
         *,
         peer: object = None,
         name: str = "?",
         max_pending: int = MAX_PENDING_LINES,
         on_written: Callable[[bytes], None] | None = None,
     ) -> None:
-        """on_written hears each line (without its newline) once it is written and drained:
+        """writer is the connection's sending half; an asyncio StreamWriter is taken as TCP.
+
+        on_written hears each line (without its newline) once it is written and drained:
         the order it hears them in is the order they left. It must be quick."""
-        self._writer = writer
+        self._writer = as_line_writer(writer)
         self._peer = peer
         self._name = name
         self._on_written = on_written
@@ -162,12 +165,12 @@ class EventForwarder:
                 await asyncio.wait({self._task}, timeout=flush_timeout)
                 if not self._task.done():
                     self._task.cancel()
-                    self._writer.transport.abort()
+                    self._writer.abort()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
         self._writer.close()
         # The writer task is done, but its last lines may still be in the transport's buffer.
-        abort = asyncio.get_running_loop().call_later(flush_timeout, self._writer.transport.abort)
+        abort = asyncio.get_running_loop().call_later(flush_timeout, self._writer.abort)
         try:
             with contextlib.suppress(OSError):
                 await self._writer.wait_closed()
@@ -179,13 +182,12 @@ class EventForwarder:
             while (line := await self._queue.get()) is not None:
                 if self._queue.qsize() <= self._room_limit:
                     self._room.set()
-                self._writer.write(line + b"\n")
-                await self._writer.drain()
+                await self._writer.write_line(line)
                 self._written(line)
         except OSError as exc:  # not only ConnectionError: a socket timeout is an OSError too
             log.info("connection to %s lost while writing: %s", self._peer, exc)
             self._stop("write failed")
-            self._writer.transport.abort()
+            self._writer.abort()
 
     def _written(self, line: bytes) -> None:
         if self._on_written is None:
@@ -201,7 +203,7 @@ class EventForwarder:
         self._stop(why)
         # Abort, not close: close would wait to flush to a client that is not reading. The
         # connection's reader then sees EOF, and the server calls aclose.
-        self._writer.transport.abort()
+        self._writer.abort()
 
     def _stop(self, why: str) -> None:
         """No more sending, and no more events: end every subscription now."""

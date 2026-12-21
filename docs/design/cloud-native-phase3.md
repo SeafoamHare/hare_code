@@ -1,6 +1,6 @@
 # 雲原生第 3 階段：能從遠端安全使用
 
-狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾與 5.1 實測）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測與 5.2 抽出傳輸層）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，Pod 裡只聽 `127.0.0.1`，只能經 `kubectl port-forward` 連線（[ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md)）。
@@ -199,7 +199,10 @@ docs/adr/0009-workspace-from-git.md
 
 ### 5.2 抽出傳輸層（不改行為）
 
-- [ ] `SocketServer`、`EventForwarder`、`RpcClient` 改用「讀一行／寫一行／關閉」的介面，TCP 是唯一的實作。
+- [x] `SocketServer`、`EventForwarder`、`RpcClient` 改用「讀一行／寫一行／關閉」的介面，TCP 是唯一的實作。
+      - 介面在 `protocol/transport.py`：`LineReader`（`read_line`，結束時回 `None`）與 `LineWriter`（`write_line`、`close`、`wait_closed`、`abort`、`is_closing`），TCP 實作是 `TcpLineReader`／`TcpLineWriter`；行太長統一丟 `LineTooLong`（`ValueError` 子類別）。
+      - `SocketServer` 的連線迴圈抽成不分傳輸的 `_serve(reader, writer, peer)`，5.3 的 WebSocket server 直接重用；監聽與關機時序仍是 TCP 專屬。
+      - `EventForwarder`、`RpcClient` 的建構子仍接受 asyncio stream（自動包成 TCP 實作），所以既有測試不用改。
       - 驗收：`make verify` 全部通過，測試一行都不用改。這一步只重構。
 
 ### 5.3 WebSocket server 與 client（還沒有驗證，只允許 loopback）
