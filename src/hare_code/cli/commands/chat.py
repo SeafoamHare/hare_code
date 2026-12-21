@@ -330,6 +330,10 @@ def _refused(exc: RpcCallError) -> int:
     if error.code == CLONE_FAILED:
         print(f"hare: --repo: {error.message}", file=sys.stderr)
         return 2
+    for flag in ("bash", "write"):  # above what hare-core lets a remote client ask for
+        if error.code == INVALID_PARAMS and flag in data and "error" in data:
+            print(f"hare: --{flag} {data[flag]}: {data['error']}", file=sys.stderr)
+            return 2
     if error.code == INVALID_PARAMS and "repo" in data:
         print(f"hare: --repo: {data.get('error', error.message)}", file=sys.stderr)
         return 2

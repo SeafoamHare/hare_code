@@ -1,8 +1,10 @@
 """hare-core listening for WebSocket (HARE_WS_HOST), and `hare --url` talking to it.
 
 Real processes on both ends; only what a user sees is checked. A chat over WebSocket
-must look exactly like the same chat over TCP. With HARE_TOKENS_FILE, only a client with
-the token gets in, and the token is nowhere in what either side writes.
+must look exactly like the same chat over TCP; over WebSocket its workspace is a clone
+(--repo), since a remote client names no path and gets at most HARE_REMOTE_BASH_MAX
+(docs/adr/0010-remote-connections-have-a-permission-cap.md). With HARE_TOKENS_FILE, only a
+client with the token gets in, and the token is nowhere in what either side writes.
 """
 
 import re
@@ -12,6 +14,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from hare_code.core.auth import hash_token, new_token
 
@@ -37,10 +40,17 @@ def wait_for_port(port: int, timeout: float = 5.0) -> None:
     raise TimeoutError(f"nothing listens on port {port} within {timeout}s")
 
 
-def start_with_websocket(start_agent: StartAgent, free_port: Callable[[], int]) -> tuple[int, int]:
+def start_with_websocket(
+    start_agent: StartAgent,
+    free_port: Callable[[], int],
+    env: dict[str, str] | None = None,
+) -> tuple[int, int]:
     """A hare-core listening on TCP and WebSocket; returns both ports."""
     port, ws_port = free_port(), free_port()
-    start_agent(port=port, env={"HARE_WS_HOST": "127.0.0.1", "HARE_WS_PORT": str(ws_port)})
+    start_agent(
+        port=port,
+        env={"HARE_WS_HOST": "127.0.0.1", "HARE_WS_PORT": str(ws_port), **(env or {})},
+    )
     wait_for_port(ws_port)
     return port, ws_port
 
@@ -58,17 +68,50 @@ def test_ping_over_websocket(
 
 
 def test_a_chat_over_websocket_looks_like_one_over_tcp(
-    start_agent: StartAgent, free_port: Callable[[], int], run_hare: RunHare, tmp_path: Path
+    start_agent: StartAgent,
+    free_port: Callable[[], int],
+    run_hare: RunHare,
+    tmp_path: Path,
+    git_host: Any,
 ) -> None:
     (tmp_path / "README.md").write_text("a\nb\nc\n")
-    port, ws_port = start_with_websocket(start_agent, free_port)
+    url = git_host.publish({"README.md": "a\nb\nc\n"})
+    clones = {"HARE_CLONE_DIR": str(tmp_path / "clones"), **git_host.env}
+    port, ws_port = start_with_websocket(start_agent, free_port, clones)
 
     over_tcp = run_hare("chat", "--port", str(port), stdin=QUESTIONS)
-    over_ws = run_hare("chat", "--url", f"ws://127.0.0.1:{ws_port}", stdin=QUESTIONS)
+    over_ws = run_hare("chat", "--url", f"ws://127.0.0.1:{ws_port}", "--repo", url, stdin=QUESTIONS)
 
     assert over_tcp.returncode == over_ws.returncode == 0, over_ws.stderr
     assert "(fake LLM) README.md: 3 lines" in over_ws.stdout
     assert untimed(over_ws.stdout) == untimed(over_tcp.stdout)
+
+
+def test_over_websocket_hare_core_caps_what_a_session_may_be(
+    start_agent: StartAgent,
+    free_port: Callable[[], int],
+    run_hare: RunHare,
+    tmp_path: Path,
+    git_host: Any,
+) -> None:
+    url = git_host.publish({"README.md": "a\n"})
+    env = {"HARE_CLONE_DIR": str(tmp_path / "clones"), "HARE_BASH": "allow", **git_host.env}
+    _, ws_port = start_with_websocket(start_agent, free_port, env)
+    ws = f"ws://127.0.0.1:{ws_port}"
+
+    a_path = run_hare("chat", "--url", ws)
+    allow = run_hare("chat", "--url", ws, "--repo", url, "--bash", "allow")
+    lowered = run_hare("chat", "--url", ws, "--repo", url, stdin="$ echo ran\n")
+
+    assert a_path.returncode == 2
+    assert "hare: --workspace: over WebSocket hare-core picks the workspace" in a_path.stderr
+    assert allow.returncode == 2
+    assert "hare: --bash allow: over WebSocket bash may be ask at most" in allow.stderr
+    assert "HARE_REMOTE_BASH_MAX" in allow.stderr
+    # HARE_BASH=allow, lowered to ask: the command waits for an approval nobody can give.
+    assert lowered.returncode == 0, lowered.stderr
+    assert "ran" not in lowered.stdout.replace("echo ran", "")
+    assert "denied" in lowered.stdout
 
 
 def test_hare_core_refuses_websocket_beyond_loopback_without_tokens(

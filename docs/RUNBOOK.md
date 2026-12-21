@@ -28,6 +28,7 @@
 | `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
 | `HARE_MCP_CONFIG` | `~/.hare/mcp.toml` | 要啟動哪些 MCP server，模型就能用它們的工具。設成空字串就關閉；檔案不存在也一樣。和 `HARE_RULES` 一樣，`hare-core` 啟動時、`hare chat --local` 開始時讀一次，改了要重啟。透過 `hare-core` 時，server 在 `hare-core` 那邊執行。見下面的 [MCP](#mcp) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）不會傳給指令。這只防止不小心洩漏：指令和 `hare-core` 是同一個使用者，刻意去讀仍然拿得到（例如 Linux 的 `/proc/<pid>/environ`，或 `.env` 檔） |
+| `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | 經 WebSocket 建立或恢復的 session，`bash`、`write_file` 最多能拿到什麼（`off` < `ask` < `allow`）。`--bash allow` 超過就拒絕（`hare: --bash allow: ...`）；`HARE_BASH` 或 session 檔記下的值超過時降為這個值。TCP 不受限。見[從遠端連線](#從遠端連線)與 [ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md) |
 | `HARE_CLONE_DIR` | （空） | `hare chat --repo` 的 repo clone 到哪裡：每個 session 一個 `<這裡>/<session id>/repo`。設成空字串（預設）就不接受 `--repo`。K8s 裡是 `/workspace`。見下面的 [從 git repo 開始](#從-git-repo-開始) |
 | `HARE_CLONE_TIMEOUT` | `120` | 一次 clone 最多幾秒，超過就停下來、刪掉。`hare chat --repo` 等 session 的時間是這個值加上 `--timeout`，所以 client 那邊的值也要跟著調 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
@@ -1035,6 +1036,19 @@ uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
 - 輪替：把新 token 的雜湊加到檔案、重啟、換掉 client 的 token，再刪掉舊的雜湊、重啟。
 - log 和 trace 只記 `principal`，也就是雜湊的前 8 碼：`connection opened: ws 127.0.0.1:52144 as 3b1f09ac`。用它對照是哪一把 token。
 - `ws://` 只准連 loopback；連其他機器一定要 `wss://`（`--ca-file` 指定自簽的 CA）。
+
+經 WebSocket 能做的事比 TCP 少（[ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md)），和連線的位址、token 無關，只看是哪一個監聽器接的：
+
+- 不能指定 workspace 路徑，要用 `--repo`（`hare-core` 要設 `HARE_CLONE_DIR`，見[從 git repo 開始](#從-git-repo-開始)）：
+
+  ```bash
+  uv run hare chat --url ws://127.0.0.1:7438 --token-file ~/.hare/token --repo https://github.com/octocat/Hello-World.git
+  ```
+
+  沒給 `--repo` 時 `hare chat` 會送出目前的目錄，得到 `hare: --workspace: over WebSocket hare-core picks the workspace: give repo, not a path`。
+- `bash`、`write_file` 最多是 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`（預設 `ask`）：`--bash allow` 得到 `hare: --bash allow: over WebSocket bash may be ask at most (hare-core's HARE_REMOTE_BASH_MAX)`。
+  `hare-core` 的 `HARE_BASH=allow` 對遠端的 session 也只算 `ask`。要讓遠端不經核准執行指令，只能由伺服器調高上限，這是刻意的。
+- `--resume` 只接得回 workspace 是 `hare-core` clone 的 session；在本機用路徑建立的 session 要經 TCP 接（`cannot resume ...: resume this one over TCP`）。接回時記下的 `allow` 一樣降為上限。
 
 ## 故障排查
 

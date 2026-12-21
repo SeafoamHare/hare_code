@@ -287,7 +287,11 @@ class SocketServer:
         self._connections.add(task)
         conn = f"c{next(self._conn_ids)}"
         forwarder = EventForwarder(
-            writer, peer=peer, name=conn, on_written=functools.partial(self._tap.line, conn, "out")
+            writer,
+            peer=peer,
+            name=conn,
+            remote=peer.transport == "ws",  # the listener says so, not the client
+            on_written=functools.partial(self._tap.line, conn, "out"),
         )
         log.info(
             "connection opened: %s",

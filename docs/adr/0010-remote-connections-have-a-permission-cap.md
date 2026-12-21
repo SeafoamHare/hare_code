@@ -1,6 +1,6 @@
 # ADR 0010：經 WebSocket 的連線，能做的事由伺服器依連線來源設上限
 
-- 狀態：提議（第 3 階段計畫 5.5 實作後改為「已採用」）
+- 狀態：已採用（第 3 階段計畫 5.5 實作）
 - 日期：2026-12-21
 
 ## 背景
@@ -32,7 +32,10 @@ ADR 0008 讓持有 token 的人從叢集外連進來，但 token 只回答「是
 5. **判斷集中在 `SessionRegistry` 一個地方**，建立與恢復 session 都經過它，不散在各個 handler。
 6. **這一階段假設只有一位使用者。** 持有 token 的人都是同一個人，所以 session 仍然共用，任何通過驗證的連線都能送 `tool.approve`、訂閱所有 session。
 
-尚未決定的細節：client 明確要求超過上限的模式時，要回錯誤還是降為上限。兩種做法都滿足第 3 點，在 5.5 實作時決定並寫進 [WIRE_PROTOCOL](../WIRE_PROTOCOL.md)。
+7. **client 明確要求超過上限時回錯誤；預設值或 session 檔記下的值超過上限時降為上限。**（5.5 實作時決定）
+   - 明確要求 `bash: allow` 卻只拿到 `ask`，client 會以為不用核准，結果每個指令都停下來等；回 `INVALID_PARAMS`（`data` 是 `{"bash": "allow", "error": "... HARE_REMOTE_BASH_MAX"}`），`hare chat` 印成 `hare: --bash allow: ...`，使用者知道要找伺服器管理者。
+   - client 沒要求、是伺服器的預設（`HARE_BASH=allow`）或恢復的 session 記下的模式超過上限時，client 沒有做錯事，所以不拒絕，而是降為上限；session 實際拿到的模式寫在 `session.started`、`session.resumed` 和 session 檔裡。
+   - 檢查在 clone 之前：因為模式被拒絕的 session 不會白白 clone 一份 repo。
 
 ## 擋得住什麼、擋不住什麼
 
@@ -58,7 +61,8 @@ ADR 0008 讓持有 token 的人從叢集外連進來，但 token 只回答「是
 ## 影響
 
 - **新增設定**：hare-core 的 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`，預設 `ask`。
-- **協定**：`session.create`、`session.resume` 對 WebSocket 連線多了限制，錯誤或降級的行為寫進 WIRE_PROTOCOL。本機 TCP 的行為不變。
+- **協定**：`session.create`、`session.resume` 對 WebSocket 連線多了限制，拒絕與降級的行為（第 7 點）寫進 [WIRE_PROTOCOL](../WIRE_PROTOCOL.md) 的 `session.create`、`session.resume`。本機 TCP 的行為不變。
+- **實作**：連線的來源是 `Connection.remote`，由 `SocketServer` 依接受連線的監聽器設定（`EventForwarder(remote=...)`）；判斷都在 `SessionRegistry._capped` 與 `resume` 的 workspace 檢查。
 - **遠端使用 `--bash allow` 需要伺服器管理者調高上限**，這是刻意的：放棄核准是伺服器的決定，不是 client 的。
 - 這是 [ADR 0004](0004-tool-permission-model.md) 的延伸：工具聲明與 `Policy` 的判定順序不變，只是在決定 session 的模式時多了一個依連線來源的上限。
 

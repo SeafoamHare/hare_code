@@ -1,11 +1,14 @@
 """A whole turn: session.create, session.subscribe, turn.start, events, session.close.
 
 The turn and the replay run over both transports, TCP and WebSocket: the same requests
-must bring the same results (docs/design/cloud-native-phase3.md 5.3).
+must bring the same results (docs/design/cloud-native-phase3.md 5.3). Over WebSocket the
+workspace is a clone of a repo holding the same README, since a remote client cannot name
+a path (docs/adr/0010-remote-connections-have-a-permission-cap.md).
 """
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import JsonValue
@@ -16,6 +19,7 @@ from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import (
     EmptyResult,
+    RepoSource,
     SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
@@ -75,22 +79,35 @@ def workspace(tmp_path: Path) -> Path:
     return path
 
 
-async def create(client: RpcClient, workspace: Path) -> SessionCreatedResult:
-    command = SessionCreateCommand(workspace=str(workspace))
+@pytest.fixture
+def where(transport: str, workspace: Path, git_host: Any) -> Path | str:
+    """The workspace for transport: the path over TCP, a repo with the same README over
+    WebSocket."""
+    if transport == "tcp":
+        return workspace
+    return str(git_host.publish({"README.md": (workspace / "README.md").read_text()}))
+
+
+async def create(client: RpcClient, workspace: Path | str) -> SessionCreatedResult:
+    """A session in workspace: a path, or a str that is a repo's URL."""
+    if isinstance(workspace, Path):
+        command = SessionCreateCommand(workspace=str(workspace))
+    else:
+        command = SessionCreateCommand(repo=RepoSource(url=workspace))
     return await client.call(SessionCreateCommand.METHOD, command, SessionCreatedResult)
 
 
 @TRANSPORTS
 async def test_a_turn(
     agent_server: SocketServer,
-    workspace: Path,
+    where: Path | str,
     session_dir: Path,
     transport: str,
     ws_endpoint: WsEndpoint,
 ) -> None:
     inbox = Inbox()
     async with await connect(agent_server, transport, ws_endpoint, inbox) as client:
-        created = await create(client, workspace)
+        created = await create(client, where)
         session_id = created.session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)
         await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
@@ -127,7 +144,7 @@ async def test_a_turn(
 
 @TRANSPORTS
 async def test_another_connection_can_watch_and_replay(
-    agent_server: SocketServer, workspace: Path, transport: str, ws_endpoint: WsEndpoint
+    agent_server: SocketServer, where: Path | str, transport: str, ws_endpoint: WsEndpoint
 ) -> None:
     driver = Inbox()
     watcher = Inbox()
@@ -135,7 +152,7 @@ async def test_another_connection_can_watch_and_replay(
         await connect(agent_server, transport, ws_endpoint, driver) as client,
         await connect(agent_server, transport, ws_endpoint, watcher) as other,
     ):
-        session_id = (await create(client, workspace)).session_id
+        session_id = (await create(client, where)).session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)
         await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
         start = TurnStartCommand(session_id=session_id, text="hello")

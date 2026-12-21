@@ -58,6 +58,13 @@ class Connection(Protocol):
         """The connection's name in logs and traces ("c3"); approval.resolved's `by`."""
         ...
 
+    @property
+    def remote(self) -> bool:
+        """It came in over WebSocket, not TCP on loopback: what it may ask for is capped
+        (docs/adr/0010-remote-connections-have-a-permission-cap.md). The listener that
+        accepted it decides, never anything the client sends."""
+        ...
+
     def follow(self, session_id: str) -> Callable[[Record], None]:
         """An EventBus handler that sends that session's records to this connection."""
         ...

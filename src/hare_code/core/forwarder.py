@@ -55,16 +55,20 @@ class EventForwarder:
         *,
         peer: object = None,
         name: str = "?",
+        remote: bool = False,
         max_pending: int = MAX_PENDING_LINES,
         on_written: Callable[[bytes], None] | None = None,
     ) -> None:
         """writer is the connection's sending half; an asyncio StreamWriter is taken as TCP.
+
+        remote: the connection came in over WebSocket (Connection.remote); the server says.
 
         on_written hears each line (without its newline) once it is written and drained:
         the order it hears them in is the order they left. It must be quick."""
         self._writer = as_line_writer(writer)
         self._peer = peer
         self._name = name
+        self._remote = remote
         self._on_written = on_written
         # None is the last item: it tells the writer task to stop.
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=max_pending)
@@ -80,6 +84,10 @@ class EventForwarder:
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def remote(self) -> bool:
+        return self._remote
 
     @property
     def closed(self) -> bool:

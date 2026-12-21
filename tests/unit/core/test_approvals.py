@@ -100,6 +100,8 @@ def test_the_timeout_reads_naturally(seconds: float, span: str) -> None:
 class Connection:
     """What a client sees of one session, and of the overview."""
 
+    remote = False
+
     def __init__(self, name: str = "c1") -> None:
         self.name = name
         self.records: list[Record] = []

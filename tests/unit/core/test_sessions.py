@@ -78,6 +78,7 @@ class FakeConnection:
     """Collects what a subscription sends, and the subscriptions it holds."""
 
     name = "c1"
+    remote = False  # over TCP; a test sets True for WebSocket
 
     def __init__(self) -> None:
         self.records: list[Record] = []

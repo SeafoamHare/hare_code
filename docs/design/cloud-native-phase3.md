@@ -1,6 +1,6 @@
 # 雲原生第 3 階段：能從遠端安全使用
 
-狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin、5.5 授權上限與 git workspace）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，Pod 裡只聽 `127.0.0.1`，只能經 `kubectl port-forward` 連線（[ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md)）。
@@ -245,9 +245,12 @@ docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
 
 ### 5.5 授權上限與 git workspace
 
-- [ ] 依連線來源套用 3.4 的上限，`session.resume` 也受限。
+- [x] 依連線來源套用 3.4 的上限，`session.resume` 也受限。
       - 先寫 [ADR 0010](../adr/0010-remote-connections-have-a-permission-cap.md)（從 ADR 0009 拆出授權的部分，已完成，狀態為「提議」）。
       - 驗收：WebSocket 連線送 `bash: allow` 時被拒絕（或降為 `ask`，實作時決定並寫進協定文件）；送 `workspace` 絕對路徑被拒絕。
+      - 決定：client **明確要求**超過上限回 `INVALID_PARAMS`（`data.bash`／`data.write`）；伺服器預設或 session 檔記下的值超過上限時**降為上限**，實際的模式寫在 `session.started`／`session.resumed`。理由寫進 ADR 0010 第 7 點，行為寫進 WIRE_PROTOCOL 的 `session.create`／`session.resume`。
+      - 實作：`Connection.remote`（`SocketServer` 依監聽器設定，`EventForwarder(remote=...)`）；`SessionRegistry._capped` 依 `off < ask < allow` 判斷，在 clone 之前檢查；WebSocket 的 `session.create` 帶 `workspace` 回 `INVALID_PARAMS`；WebSocket 的 `session.resume` 只接受 `GitCloner.holds()` 的 workspace（解開符號連結後在 `HARE_CLONE_DIR` 底下）。設定 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`，預設 `ask`。
+      - 測試：`tests/unit/core/test_remote_cap.py`；整合測試的 WebSocket 一律改用 `repo`（`agent_server` 從 `git_host` clone）；`tests/e2e/test_websocket.py` 用真的行程檢查 `--workspace` 與 `--bash allow` 被拒、`HARE_BASH=allow` 降為 `ask`。
 - [x] `session.create` 的 `repo`，以及 3.6 的 clone 規則。
       - 先寫 [ADR 0009](../adr/0009-workspace-from-git.md)（原排在 5.8，和 ADR 0008 一樣提前，已完成）。
       - 驗收：clone 公開 repo 後模型能在裡面執行 `git status`；`--resume` 不重新 clone，沒提交的修改還在。
@@ -260,7 +263,7 @@ docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
         client：`hare chat --repo URL [--ref REF]`，等 session 的時間是 `HARE_CLONE_TIMEOUT + --timeout`。`hare tui` 還沒有 `--repo`。
       - 測試：`tests/conftest.py` 的 `git_host` 是 127.0.0.1 上的 https git server（自簽憑證、dumb HTTP），hare-core 經 `HARE_BASH_ENV=GIT_SSL_CAINFO` 信任它，和使用者對自架 git server 的做法相同；需要 `openssl` 指令。
         `tests/unit/core/test_workspaces.py`（URL 與 ref 規則）、`tests/integration/core/test_workspaces.py`（真的 git：ref、失敗不留目錄、`file://` 被 `GIT_ALLOW_PROTOCOL` 擋下、環境變數、逾時、取消）、`tests/integration/core/test_repo_sessions.py`（session 層級）、`tests/e2e/test_repo.py`（真的行程，含 `--resume`）。
-- [ ] 實作完成後，把 ADR 0009、0010 的狀態改為「已採用」，並把實作時決定的細節（超過上限時回錯誤還是降級）寫回 ADR 0010。
+- [x] 實作完成後，把 ADR 0009、0010 的狀態改為「已採用」，並把實作時決定的細節（超過上限時回錯誤還是降級）寫回 ADR 0010。
 
 ### 5.6 Chart 與叢集
 

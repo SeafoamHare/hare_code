@@ -62,6 +62,8 @@ ENV_VARS = {
     "bash": "HARE_BASH",
     "bash_env": "HARE_BASH_ENV",
     "write": "HARE_WRITE",
+    "remote_bash_max": "HARE_REMOTE_BASH_MAX",
+    "remote_write_max": "HARE_REMOTE_WRITE_MAX",
     "clone_dir": "HARE_CLONE_DIR",
     "clone_timeout_s": "HARE_CLONE_TIMEOUT",
     "rules": "HARE_RULES",
@@ -135,6 +137,12 @@ class Config(BaseModel):
     # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
     bash_env: tuple[str, ...] = ()
     write: ToolMode = "ask"
+    # The most a session created or resumed over WebSocket gets for bash and write_file,
+    # whatever it asks for and whatever HARE_BASH, HARE_WRITE or its session file say
+    # (docs/adr/0010-remote-connections-have-a-permission-cap.md): off < ask < allow.
+    # Connections over TCP, which listens on loopback only, are not capped.
+    remote_bash_max: ToolMode = "ask"
+    remote_write_max: ToolMode = "ask"
     # Where hare-core clones the repo of a session created with `repo` (core/workspaces.py,
     # docs/adr/0009-workspace-from-git.md): <clone_dir>/<session id>/repo. None (the
     # default, or set to empty): hare-core clones nothing, and refuses `repo`.
@@ -247,7 +255,7 @@ class Config(BaseModel):
     def _upper(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
 
-    @field_validator("bash", "write", mode="before")
+    @field_validator("bash", "write", "remote_bash_max", "remote_write_max", mode="before")
     @classmethod
     def _lower_mode(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value

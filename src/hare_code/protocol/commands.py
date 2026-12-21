@@ -110,6 +110,12 @@ class SessionCreateCommand(_Payload):
     hare-core clones for this session alone (`repo`): exactly one of the two. With repo,
     hare-core answers once the clone is done, which may take up to its HARE_CLONE_TIMEOUT.
 
+    Over WebSocket (docs/adr/0010-remote-connections-have-a-permission-cap.md): workspace
+    is refused (INVALID_PARAMS, data.workspace), only repo; and bash and write get at most
+    hare-core's HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX (ask unless set). Asking for
+    more is INVALID_PARAMS (data.bash or data.write); a null that would mean more (its
+    HARE_BASH is allow) gets the cap, which session.started shows.
+
     There is no API key field on purpose: keys live only in hare-core's environment.
     """
 
@@ -156,7 +162,11 @@ class SessionResumeCommand(_Payload):
 
     The session keeps its id, its workspace, its task list and its file, and the history
     the model saw (docs/design/session-resume.md). A cloned workspace is not cloned again:
-    what the model changed there is still there. Its other settings are the recorded
+    what the model changed there is still there.
+
+    Over WebSocket, only a session whose workspace hare-core cloned is resumed (else
+    INVALID_PARAMS), and bash and write are capped as in session.create: asking for more
+    is refused, a recorded mode above the cap is lowered to it. Its other settings are the recorded
     ones: a null field keeps the recorded value, unlike in session.create, where null
     means hare-core's default. Approvals given with allow_session are asked again.
     """

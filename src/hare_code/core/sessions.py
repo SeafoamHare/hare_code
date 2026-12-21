@@ -17,6 +17,12 @@ session alone (core.workspaces, docs/adr/0009-workspace-from-git.md): a repo tha
 the rules is INVALID_PARAMS, a clone that fails is CLONE_FAILED. Either way nothing is
 left behind: no clone, no session file. session.resume never clones again.
 
+A connection over WebSocket gets less than one over TCP (Connection.remote,
+docs/adr/0010-remote-connections-have-a-permission-cap.md): it cannot name a workspace
+path, only a repo; it resumes only sessions whose workspace hare-core cloned; and bash and
+write_file get at most HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX. Asking for more is
+INVALID_PARAMS; a default or a recorded mode above the cap is lowered to it.
+
 A session with bash in ask mode (session.create's `bash`, else HARE_BASH) waits before
 every command until a client answers tool.approve, or approval_timeout_s passes
 (core.approvals). Its summary is `waiting` meanwhile, so the overview shows who needs an
@@ -49,6 +55,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Literal
 
 from pydantic import JsonValue
 
@@ -85,7 +92,7 @@ from hare_code.agent.runner import (
 from hare_code.agent.skills import SkillError
 from hare_code.agent.tools import ToolContext
 from hare_code.agent_setup import LLMChoice
-from hare_code.config import Config
+from hare_code.config import Config, ToolMode
 from hare_code.core.approvals import PendingApprovals
 from hare_code.core.dispatch import Connection, DispatchTable, RpcError
 from hare_code.core.overview import OverviewBus
@@ -335,6 +342,14 @@ class SessionRegistry:
     ) -> SessionCreatedResult:
         if self._closed:
             raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
+        if connection.remote and command.workspace is not None:
+            raise _bad_workspace(
+                command.workspace,
+                "over WebSocket hare-core picks the workspace: give repo, not a path",
+            )
+        # Before the clone: a session refused for its modes should not cost one.
+        bash = self._capped(connection, "bash", command.bash, self._config.bash)
+        write = self._capped(connection, "write", command.write, self._config.write)
         session_id = self._new_id()
         repo: ClonedRepo | None = None
         if command.repo is not None:
@@ -348,8 +363,8 @@ class SessionRegistry:
             workspace=str(context.workspace),
             llm=command.llm,
             model=agent_setup.model_name(command.llm, command.model, self._config),
-            bash=command.bash or self._config.bash,
-            write=command.write or self._config.write,
+            bash=bash,
+            write=write,
             max_steps=command.max_steps or self._config.max_steps,
             task_list=name,
             subagents=self._config.subagents,
@@ -423,6 +438,15 @@ class SessionRegistry:
                 raise _cannot_resume(session_id, f"the file is of session {recorded.session_id}")
             if self._closed or session_id in self._sessions:  # while the file was read
                 raise _open(session_id)
+            if connection.remote and not (
+                self._cloner is not None and self._cloner.holds(Path(recorded.workspace))
+            ):
+                # Else a session created over TCP would lend its path to a remote client.
+                raise _cannot_resume(
+                    session_id,
+                    "over WebSocket only a session whose workspace hare-core cloned can be "
+                    "resumed; resume this one over TCP",
+                )
             try:
                 context = self._workspace(recorded.workspace)
             except RpcError as exc:
@@ -436,8 +460,8 @@ class SessionRegistry:
                 self._config,
                 llm=command.llm,
                 model=command.model,
-                bash=command.bash,
-                write=command.write,
+                bash=self._capped(connection, "bash", command.bash, recorded.bash),
+                write=self._capped(connection, "write", command.write, recorded.write),
                 max_steps=command.max_steps,
             )
             return self._start(settings, context, connection, lambda: recorder, restored)
@@ -798,6 +822,36 @@ class SessionRegistry:
     def _runner(self, session_id: str) -> AgentRunner:
         return self._session(session_id).runner
 
+    def _capped(
+        self,
+        connection: Connection,
+        tool: Literal["bash", "write"],
+        asked: ToolMode | None,
+        otherwise: ToolMode,
+    ) -> ToolMode:
+        """The mode tool gets: asked, else otherwise (hare-core's default, or the recorded
+        one), at most the remote cap when the connection is remote.
+
+        Asking for more than the cap is refused, so a client never thinks it got what it
+        did not. A default or a recorded mode above it is lowered, and session.started
+        or session.resumed says what the session got.
+        """
+        mode = asked or otherwise
+        if not connection.remote:
+            return mode
+        cap = self._config.remote_bash_max if tool == "bash" else self._config.remote_write_max
+        if asked is not None and _MODE_RANK[asked] > _MODE_RANK[cap]:
+            raise RpcError(
+                INVALID_PARAMS,
+                "Invalid params",
+                {
+                    tool: asked,
+                    "error": f"over WebSocket {tool} may be {cap} at most "
+                    f"(hare-core's HARE_REMOTE_{tool.upper()}_MAX)",
+                },
+            )
+        return mode if _MODE_RANK[mode] <= _MODE_RANK[cap] else cap
+
     def _workspace(self, workspace: str) -> ToolContext:
         path = Path(workspace)
         # Relative would mean relative to hare-core's cwd, never what the client meant.
@@ -821,6 +875,9 @@ class SessionRegistry:
                 INTERNAL_ERROR, f"hare-core cannot write its session file: {exc.strerror}"
             ) from exc
 
+
+# How much a mode lets the model do without anyone's approval.
+_MODE_RANK: dict[ToolMode, int] = {"off": 0, "ask": 1, "allow": 2}
 
 # What a session id in a file name looks like: `s-` and hex from new_session_id, or a
 # test's own ids. Nothing a glob or a path could make more of.
