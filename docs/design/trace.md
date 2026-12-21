@@ -107,7 +107,7 @@ hare-core 是單一行程、單一 event loop，所以 `n` 的順序就是事情
 
 ```python
 class LineTap(Protocol):
-    def opened(self, conn: str, peer: object) -> None: ...
+    def opened(self, conn: str, peer: Peer) -> None: ...  # address, transport, principal
     def line(self, conn: str, direction: Literal["in", "out"], line: bytes) -> None: ...
     def closed(self, conn: str) -> None: ...
 ```
@@ -173,7 +173,7 @@ runner.subscribe(lambda record: self._observe(session, record))
 |---|---|---|
 | `trace.started` | `Tracer` 建立時 | pid、version（hare-core 的）、format（trace 格式版本） |
 | `trace.closed` | `Tracer.close()` | last_n：它前面那一筆的 `n`。沒有這一筆，代表 run 的結尾可能遺失 |
-| `conn.opened` | `LineTap.opened` | conn、peer |
+| `conn.opened` | `LineTap.opened` | conn、peer、transport（`tcp`／`ws`）、principal（WebSocket 的 token 雜湊前 8 碼，沒有就是 null） |
 | `conn.closed` | `LineTap.closed` | conn |
 | `rpc.request` | 進來的行，有 `id` | conn、id、method、params |
 | `rpc.notification` | 進來的行，沒有 `id` | conn、method、params |

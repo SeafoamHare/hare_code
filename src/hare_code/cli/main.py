@@ -7,7 +7,7 @@ from pathlib import Path
 
 from hare_code.cli.commands import chat, ping, replay, trace, version
 from hare_code.config import TOOL_MODES, Config, ConfigError, get_config, with_overrides
-from hare_code.protocol.transport import check_agent_url
+from hare_code.protocol.transport import WsEndpoint, check_agent_url
 
 
 def _connection_options(config: Config) -> argparse.ArgumentParser:
@@ -22,9 +22,21 @@ def _connection_options(config: Config) -> argparse.ArgumentParser:
     options.add_argument("--port", type=int, help=f"agent port (default: {config.port})")
     options.add_argument(
         "--url",
-        help="connect over WebSocket instead, e.g. ws://127.0.0.1:7438 (hare-core's "
-        "HARE_WS_HOST and HARE_WS_PORT); ws:// only to a loopback address; not with "
-        "--host or --port",
+        help="connect over WebSocket instead, e.g. wss://hare.local:8443 or "
+        "ws://127.0.0.1:7438 (hare-core's HARE_WS_HOST and HARE_WS_PORT); ws:// only to "
+        "a loopback address; not with --host or --port",
+    )
+    options.add_argument(
+        "--token-file",
+        type=Path,
+        help="with --url: a file holding the token to show hare-core (default: HARE_TOKEN); "
+        "there is no --token, since a flag shows in ps and the shell's history",
+    )
+    options.add_argument(
+        "--ca-file",
+        type=Path,
+        help="with a wss:// --url: trust this CA (PEM) instead of the system's, e.g. the "
+        "cluster's self-signed one",
     )
     options.add_argument(
         "--timeout", type=float, default=5.0, help="seconds to wait (default: %(default)s)"
@@ -161,19 +173,51 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
     return parser
 
 
+def _read_token(path: Path) -> str:
+    """The token in --token-file: its only line. The message never repeats the content."""
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+        raise ConfigError(f"--token-file {str(path)!r}: cannot read it: {reason}") from None
+    if not token or any(c.isspace() for c in token):
+        raise ConfigError(f"--token-file {str(path)!r}: must hold one token and nothing else")
+    return token
+
+
+def _ws_endpoint(config: Config, args: argparse.Namespace) -> WsEndpoint | None:
+    """--url, --token-file and --ca-file (or HARE_TOKEN) as one WsEndpoint; None without --url."""
+    if args.url is None:
+        for flag, value in (("--token-file", args.token_file), ("--ca-file", args.ca_file)):
+            if value is not None:
+                raise ConfigError(f"{flag}: only with --url")
+        return None
+    if args.host is not None or args.port is not None:
+        raise ConfigError("--url: give either --url or --host/--port, not both")
+    try:
+        check_agent_url(args.url)
+    except ValueError as exc:
+        raise ConfigError(f"--url {args.url!r}: {exc}") from exc
+    if args.ca_file is not None:
+        if not args.url.startswith("wss://"):
+            raise ConfigError("--ca-file: only with a wss:// --url")
+        if not args.ca_file.is_file():
+            raise ConfigError(f"--ca-file {str(args.ca_file)!r}: no such file")
+    if args.token_file is not None:
+        token: str | None = _read_token(args.token_file)
+    else:
+        token = config.token.get_secret_value() if config.token is not None else None
+    return WsEndpoint(args.url, token=token, ca_file=args.ca_file)
+
+
 def _apply_connection_flags(config: Config, args: argparse.Namespace) -> None:
-    """Validate --host / --port / --url / --timeout on top of `config`; store the results on
-    `args`, and on args.agent what to call the agent in messages (the url, or host:port).
+    """Validate --host / --port / --url / --token-file / --ca-file / --timeout on top of
+    `config`; store the results on `args` (args.ws: the WsEndpoint, or None for TCP), and
+    on args.agent what to call the agent in messages (the url, or host:port).
 
     Raises ConfigError naming the flag or variable, e.g. "--port 99999: ...".
     """
-    if args.url is not None:
-        if args.host is not None or args.port is not None:
-            raise ConfigError("--url: give either --url or --host/--port, not both")
-        try:
-            check_agent_url(args.url)
-        except ValueError as exc:
-            raise ConfigError(f"--url {args.url!r}: {exc}") from exc
+    args.ws = _ws_endpoint(config, args)
     resolved = with_overrides(config, host=args.host, port=args.port)
     if resolved.port == 0:
         # Config allows 0 because hare-core binds "any free port" with it; a client cannot

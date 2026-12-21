@@ -165,7 +165,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                     on_event=show,
                     timeout=args.timeout,
                     ask=_asker(prompt, interactive, renderer.label),
-                    url=args.url,
+                    ws=args.ws,
                 )
             )
         except KeyboardInterrupt:

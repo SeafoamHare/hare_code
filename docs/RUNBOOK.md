@@ -6,8 +6,11 @@
 |---|---|---|
 | `HARE_HOST` | `127.0.0.1` | `hare-core` 監聽、`hare` 連線的位址 |
 | `HARE_PORT` | `7437` | 同上的 port，0–65535 |
-| `HARE_WS_HOST` | 空白（不聽） | `hare-core` 另外用 WebSocket 監聽的位址，`hare --url ws://...` 連它；目前只接受 loopback（還沒有驗證），其他位址拒絕啟動（結束碼 2） |
+| `HARE_WS_HOST` | 空白（不聽） | `hare-core` 另外用 WebSocket 監聽的位址，`hare --url ws://...`／`wss://...` 連它。loopback 以外的位址一定要有 `HARE_TOKENS_FILE`，而且檔案裡至少有一個雜湊，否則拒絕啟動（結束碼 2）。見 [ADR 0008](adr/0008-websocket-and-token-auth.md) |
 | `HARE_WS_PORT` | `7438` | 同上的 port，0–65535 |
+| `HARE_TOKENS_FILE` | 空白（不要 token） | `hare-core` 允許的 token 的 SHA-256 雜湊，一行一個（可以有多個，方便輪替），空行和 `#` 開頭的行略過；**放雜湊，不放 token 本身**。只在啟動時讀，換了要重啟。設了之後每個 WebSocket 握手都要帶對的 token，否則 HTTP 401；檔案讀不到或格式錯誤就拒絕啟動（結束碼 2）。產生方法見[從遠端連線](#從遠端連線) |
+| `HARE_WS_ORIGINS` | 空白 | WebSocket 握手允許的 `Origin`，逗號分隔，例如 `https://hare.example`。瀏覽器一定會送 `Origin`，`hare` 不送；空白代表帶 `Origin` 的握手一律 HTTP 403，用來擋網頁冒用瀏覽器連進來 |
+| `HARE_TOKEN` | 空白 | `hare --url` 連 WebSocket 時出示的 token（放在 `Authorization` header）；`--token-file` 優先。沒有 `--token` 參數，因為命令列參數會出現在 `ps` 和 shell 歷史裡 |
 | `HARE_LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR`，大小寫不拘 |
 | `HARE_LOG_FORMAT` | `text` | `text` 給人看，`json` 一行一個物件給機器讀；stderr 和檔案用同一種 |
 | `HARE_LOG_DIR` | `~/.hare/logs` | 滾動 log 檔放這裡（`hare-core.log`）；設成空字串就只寫 stderr |
@@ -361,7 +364,7 @@ $ hare trace -s s-1e568c55 -l ipc
 | kind | 什麼時候 | 用來串連的欄位 |
 |---|---|---|
 | `trace.started`、`trace.closed` | 一次 run 的開頭與結尾 | `pid`、`last_n` |
-| `conn.opened`、`conn.closed` | 連線開、關 | `conn`（`c1`、`c2`…，和 log 的 `conn` 欄位相同） |
+| `conn.opened`、`conn.closed` | 連線開、關 | `conn`（`c1`、`c2`…，和 log 的 `conn` 欄位相同）；`conn.opened` 另有 `transport`（`tcp` 或 `ws`）與 `principal`（帶 token 的 WebSocket 連線，token 雜湊的前 8 碼） |
 | `rpc.request`、`rpc.notification` | 收到一行請求 | `conn` + `id` |
 | `rpc.response` | 寫出一行回應 | `conn` + `id` |
 | `event` | session 的 EventBus 發出事件 | `session_id` + `seq`，另有 `turn`、`step` |
@@ -983,6 +986,32 @@ kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重
   uv run hare chat --port 7438 --workspace /workspace
   ```
 
+## 從遠端連線
+
+`hare-core` 對外只開 WebSocket，而且要 token（[ADR 0008](adr/0008-websocket-and-token-auth.md)）；沒有驗證的 TCP 仍然只聽 `127.0.0.1`。
+K8s 上的 Gateway、憑證和 `make k8s-token` 在第 3 階段 5.6 加入，這裡先寫本機就能做的部分。
+
+產生 token，`hare-core` 只拿到它的雜湊：
+
+```bash
+uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), file=open('tokens', 'a'))" > ~/.hare/token
+chmod 600 ~/.hare/token
+```
+
+啟動 `hare-core`，再從 client 連過去：
+
+```bash
+HARE_WS_HOST=127.0.0.1 HARE_TOKENS_FILE=tokens uv run hare-core
+```
+
+```bash
+uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
+```
+
+- 輪替：把新 token 的雜湊加到檔案、重啟、換掉 client 的 token，再刪掉舊的雜湊、重啟。
+- log 和 trace 只記 `principal`，也就是雜湊的前 8 碼：`connection opened: ws 127.0.0.1:52144 as 3b1f09ac`。用它對照是哪一把 token。
+- `ws://` 只准連 loopback；連其他機器一定要 `wss://`（`--ca-file` 指定自簽的 CA）。
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：
@@ -999,6 +1028,22 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 
 有回一行 `{"jsonrpc":"2.0","id":1,"result":...}`，代表 agent 正常，問題在 client 這一端。
 錯誤碼的意義見 [Wire Protocol](WIRE_PROTOCOL.md#錯誤碼)。
+
+### `... refused the connection (HTTP 401): it needs a token` 或 `it does not know this token`
+
+`hare-core` 設了 `HARE_TOKENS_FILE`，但這次沒帶 token，或帶的 token 的雜湊不在檔案裡。
+
+- 沒帶：`export HARE_TOKEN=...`，或 `--token-file <檔案>`（檔案裡只放 token 一行）。
+- 帶錯：用下面的方法確認雜湊是否在 `hare-core` 的 `HARE_TOKENS_FILE` 裡；改了檔案要重啟 `hare-core`。
+- `hare-core` 的 log 會有一行 `refused a WebSocket handshake from ...: unknown token`，不會記 token 本身。
+
+### `... refused the connection (HTTP 403): Origin not allowed`
+
+握手帶了 `Origin` 而不在 `HARE_WS_ORIGINS` 上。`hare` 本身不送 `Origin`，所以這通常是瀏覽器或經過會加 `Origin` 的代理；確實需要時把那個 origin 加進 `HARE_WS_ORIGINS`。
+
+### `hare: ping failed: cannot trust the agent at wss://...: certificate verify failed ...`
+
+`hare-core` 前面那層（Gateway）的憑證不是系統信任的 CA 簽的。kind 上是叢集自己的自簽 CA：用 `--ca-file <CA 憑證>` 指定。沒有跳過驗證的選項。
 
 ### `hare: ping failed: cannot reach the agent at 127.0.0.1:7437 (is hare-core running?)`
 

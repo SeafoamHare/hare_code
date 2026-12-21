@@ -20,6 +20,8 @@ Two transports implement them:
 import asyncio
 import ipaddress
 import urllib.parse
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 DEFAULT_HOST = "127.0.0.1"
@@ -146,18 +148,30 @@ def is_loopback_host(host: str) -> bool:
     return addr.is_loopback
 
 
+@dataclass(frozen=True)
+class WsEndpoint:
+    """Where a client finds hare-core's WebSocket, and what it shows there.
+
+    token: sent as `Authorization: Bearer <token>`; never in the URL, which goes into
+    logs (docs/adr/0008-websocket-and-token-auth.md). Left out of repr for the same reason.
+    ca_file: for wss://, the CA to trust instead of the system's (a self-signed one).
+    """
+
+    url: str
+    token: str | None = field(default=None, repr=False)
+    ca_file: Path | None = None
+
+
 def check_agent_url(url: str) -> str:
     """`url` if a client may connect to it; ValueError saying why not.
 
-    Only ws:// for now, and only to a loopback address: WebSocket has no authentication
-    and no TLS yet (docs/design/cloud-native-phase3.md 5.4), and a token must never cross
-    the network in the clear. Never contains credentials: the URL goes into logs.
+    wss:// to anywhere; ws:// only to a loopback address, since it sends everything, the
+    token included, in the clear (docs/adr/0008-websocket-and-token-auth.md). Never
+    contains credentials: the URL goes into logs.
     """
     parts = urllib.parse.urlsplit(url)
-    if parts.scheme == "wss":
-        raise ValueError("wss:// is not supported yet; use ws:// to a loopback address")
-    if parts.scheme != "ws":
-        raise ValueError("must start with ws://")
+    if parts.scheme not in ("ws", "wss"):
+        raise ValueError("must start with ws:// or wss://")
     if parts.username is not None or parts.password is not None:
         raise ValueError("must not contain a user name or password")
     if not parts.hostname:
@@ -166,8 +180,11 @@ def check_agent_url(url: str) -> str:
         parts.port  # noqa: B018 - parsing it is the check
     except ValueError as exc:
         raise ValueError(f"has a bad port: {exc}") from exc
-    if not is_loopback_host(parts.hostname):
+    if parts.query or parts.fragment:
+        raise ValueError("must not have a query or fragment (a token goes in --token-file)")
+    if parts.scheme == "ws" and not is_loopback_host(parts.hostname):
         raise ValueError(
-            "ws:// sends everything in the clear, so it may only reach a loopback address"
+            "ws:// sends everything in the clear, so it may only reach a loopback address; "
+            "use wss://"
         )
     return url

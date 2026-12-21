@@ -10,10 +10,15 @@ A module of its own, not in protocol.transport: only what speaks WebSocket impor
 `websockets` reports a closed connection with its own exceptions. They become what the
 interfaces promise: the other side closing cleanly is the end (None), a message past
 max_size is LineTooLong, anything else is a broken link (ConnectionError, an OSError).
+
+At DEBUG, `websockets` logs every header of the opening handshake, Authorization (the
+token) included. Both ends hand it SERVER_LOG or CLIENT_LOG, held at INFO whatever the
+root logger's level (docs/adr/0008-websocket-and-token-auth.md).
 """
 
 import asyncio
 import contextlib
+import logging
 
 from websockets.asyncio.connection import Connection
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError, ConnectionClosedOK
@@ -21,6 +26,16 @@ from websockets.frames import CloseCode
 from websockets.protocol import State
 
 from hare_code.protocol.transport import LineTooLong
+
+
+def _quiet(name: str) -> logging.Logger:
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)  # never DEBUG: it would log the Authorization header
+    return logger
+
+
+SERVER_LOG = _quiet("websockets.server")
+CLIENT_LOG = _quiet("websockets.client")
 
 
 class WsLineReader:

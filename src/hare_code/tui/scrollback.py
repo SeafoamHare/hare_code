@@ -56,6 +56,7 @@ from hare_code.cli.render import visible
 from hare_code.cli.signals import end_signals, exit_code
 from hare_code.protocol.commands import SessionCreateCommand
 from hare_code.protocol.common import SessionSummary
+from hare_code.protocol.transport import WsEndpoint
 from hare_code.tui.controller import COMMANDS, TuiController
 
 PROMPT_TEXT = "> "
@@ -149,17 +150,17 @@ class ScrollbackTui:
         out: IO[str] | None = None,
         input: Input | None = None,
         output: Output | None = None,
-        url: str | None = None,
+        ws: WsEndpoint | None = None,
     ) -> None:
         """out: where the scrollback goes (StdoutProxy on the terminal by default);
         input and output: prompt_toolkit's (the terminal by default). Tests give all three.
-        url: connect over WebSocket to it instead of TCP to host:port.
+        ws: connect over WebSocket to it instead of TCP to host:port.
         """
-        self._agent = url or f"{host}:{port}"
+        self._agent = ws.url if ws is not None else f"{host}:{port}"
         self._out: _Writer | None = out
         self._input = input
         self._output = output or Vt100_Output.from_pty(_Terminal(sys.stdout))  # type: ignore[arg-type]
-        self._controller = TuiController(self, host, port, new_session, timeout=timeout, url=url)
+        self._controller = TuiController(self, host, port, new_session, timeout=timeout, ws=ws)
         self._status = ""
         self._waiting: str | None = None
         self._waiting_label: str | None = None  # the subagent that asks, if one does

@@ -40,7 +40,7 @@ def run(args: argparse.Namespace, config: Config) -> int:
     )
 
     app = ScrollbackTui(
-        args.host, args.port, session_command(args), timeout=args.timeout, url=args.url
+        args.host, args.port, session_command(args), timeout=args.timeout, ws=args.ws
     )
     app.run()
     if app.failure is not None:

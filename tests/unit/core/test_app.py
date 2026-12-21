@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -10,8 +11,10 @@ from hare_code.core.app import (
     _serve,
     build_dispatch_table,
     format_uptime,
+    load_ws_gate,
     warn_if_non_loopback,
 )
+from hare_code.core.auth import TokenFileError, hash_token
 from hare_code.core.dispatch import DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
@@ -128,3 +131,52 @@ async def test_serve_warns_only_for_non_loopback_host(
         assert getattr(warnings[0], "port", None) == 7437
     else:
         assert warnings == []
+
+
+# ---- load_ws_gate: HARE_TOKENS_FILE at startup ----
+
+
+def test_no_websocket_no_gate() -> None:
+    assert load_ws_gate(Config()) is None
+
+
+def test_websocket_on_loopback_without_tokens_asks_for_none() -> None:
+    gate = load_ws_gate(Config(ws_host="127.0.0.1"))
+
+    assert gate is not None
+    assert not gate.needs_token
+
+
+def test_a_tokens_file_makes_the_gate_ask_for_a_token(tmp_path: Path) -> None:
+    tokens = tmp_path / "tokens"
+    tokens.write_text(hash_token("t") + "\n")
+
+    gate = load_ws_gate(Config(ws_host="0.0.0.0", tokens_file=tokens))
+
+    assert gate is not None
+    assert gate.needs_token
+    assert gate.check(None, "Bearer t").principal == hash_token("t")[:8]
+
+
+def test_a_tokens_file_that_cannot_be_read_stops_the_start(tmp_path: Path) -> None:
+    with pytest.raises(TokenFileError, match="cannot read"):
+        load_ws_gate(Config(ws_host="127.0.0.1", tokens_file=tmp_path / "missing"))
+
+
+def test_no_token_beyond_loopback_stops_the_start(tmp_path: Path) -> None:
+    tokens = tmp_path / "tokens"
+    tokens.write_text("")
+
+    with pytest.raises(TokenFileError, match="holds no token hash"):
+        load_ws_gate(Config(ws_host="0.0.0.0", tokens_file=tokens))
+
+
+def test_no_token_on_loopback_only_warns(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    tokens = tmp_path / "tokens"
+    tokens.write_text("")
+
+    gate = load_ws_gate(Config(ws_host="127.0.0.1", tokens_file=tokens))
+
+    assert gate is not None
+    assert gate.needs_token
+    assert "every WebSocket handshake is refused" in caplog.text

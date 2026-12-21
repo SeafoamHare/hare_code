@@ -1,6 +1,6 @@
 # 雲原生第 3 階段：能從遠端安全使用
 
-狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層與 5.3 WebSocket server 與 client）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，Pod 裡只聽 `127.0.0.1`，只能經 `kubectl port-forward` 連線（[ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md)）。
@@ -65,7 +65,8 @@
 
 1. **驗證（主要）**：WebSocket 握手時檢查 token，失敗回 HTTP 401，連線不會升級，也就到不了 Dispatcher（3.3）。
 2. **NetworkPolicy（第二道）**：hare-core 的 7438 只接受 Envoy proxy 所在 namespace 的連線（M11 實測 Envoy Gateway 預設把 proxy Pod 建在 `envoy-gateway-system`，除非另外啟用 `gatewayNamespaceMode`；實作時對齊實際 namespace）。它依賴 CNI，所以只當第二道防線，理由和 ADR 0007 相同（M10 已確認 kindnet 0.32 確實執行）。
-3. **沒有設定 token 就不聽 WebSocket**：設了 WebSocket 的位址卻沒有 token 時，hare-core 拒絕啟動（結束碼 2），而不是只印 WARNING。
+3. **沒有設定 token 就不對外聽 WebSocket**：WebSocket 的位址不是 loopback 卻沒有 token（沒設 `HARE_TOKENS_FILE`、讀不到，或檔案裡沒有雜湊）時，hare-core 拒絕啟動（結束碼 2），而不是只印 WARNING。
+   loopback 上可以不設 token：能連的只有這台機器上的行程，和 TCP 一樣；瀏覽器由 Origin 檢查擋下（3.3）。
    第 1 階段對 TCP 的 WARNING 保持不變：compose 仍然靠主機的 `127.0.0.1` 保護。
 
 TCP 不加驗證，理由是它只在 `127.0.0.1` 上，能連的只有 Pod 裡的行程、`kubectl exec` 和 `port-forward`；這些已經由 K8s API 驗證。
@@ -154,10 +155,11 @@ uv run hare ping --url wss://hare.local:8443 --ca-file hare-ca.crt
 
 | 環境變數 | 預設 | 意義 |
 |---|---|---|
-| `HARE_WS_HOST` | 空白（不聽 WebSocket） | WebSocket 的位址；設了就必須有 token（3.1） |
+| `HARE_WS_HOST` | 空白（不聽 WebSocket） | WebSocket 的位址；不是 loopback 時必須有 token（3.1） |
 | `HARE_WS_PORT` | `7438` | |
 | `HARE_TOKENS_FILE` | 空白 | token 雜湊檔的路徑，K8s 裡是 `/etc/hare-auth/tokens` |
 | `HARE_WS_ORIGINS` | 空白 | 允許的 `Origin`，逗號分隔；空白代表帶 `Origin` 的握手一律拒絕 |
+| `HARE_TOKEN` | 空白 | client 出示的 token；`--token-file` 優先 |
 | `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | WebSocket 連線最多能要求的模式 |
 | `HARE_CLONE_TIMEOUT` | `120`（秒，依 M14 決定） | |
 
@@ -168,7 +170,7 @@ src/hare_code/
   protocol/transport.py              加上 WebSocket 的預設 port 與共用的介面
   protocol/transport_ws.py           WebSocket 的 LineReader／LineWriter（server 與 client 共用）
   core/server.py                     WebSocket 監聽；5.4 加上握手驗證與 Origin
-  core/auth.py                       讀 token 雜湊、比對、principal
+  core/auth.py                       讀 token 雜湊、比對、principal、握手檢查（WsGate）
   core/workspaces.py                 clone 與路徑規則
   rpc_client.py                      支援 ws:// 與 wss://
 deploy/
@@ -217,11 +219,17 @@ docs/adr/0009-workspace-from-git.md
 
 ### 5.4 驗證與 Origin
 
-- [ ] token 雜湊檔、握手時檢查、`principal` 寫進 log 和 trace；設了非 loopback 的 `HARE_WS_HOST` 卻沒有 token 時拒絕啟動。
+- [x] token 雜湊檔、握手時檢查、`principal` 寫進 log 和 trace；設了非 loopback 的 `HARE_WS_HOST` 卻沒有 token 時拒絕啟動。
       - 驗收：沒有 token、token 錯誤、雜湊檔是空的，都在握手時得到 401，Dispatcher 沒有收到任何訊息。
       - 驗收：帶不在清單上的 `Origin` 得到 403。
       - 驗收：log、trace 和錯誤訊息裡都找不到 token 本身（測試裡搜尋整份輸出）。
       - 驗收：設了非 loopback 位址卻沒有 token，hare-core 以結束碼 2 停止。
+      - 先寫 [ADR 0008](../adr/0008-websocket-and-token-auth.md)（原排在 5.8，依第 0 節「每一項改動都要先有 ADR」提前）。
+      - 實作：`core/auth.py` 的 `TokenSet`（讀雜湊檔、`hmac.compare_digest` 逐一比對、`principal`）與 `WsGate`（先 Origin 後 token）；`SocketServer.start_websocket(..., gate)` 以 `process_request` 在握手時回 401／403（401 附 `WWW-Authenticate: Bearer`），通過的連線以 `Peer(address, transport, principal)` 交給 `_serve()`，log 與 trace 的 `conn.opened` 多了 `transport`、`principal`。
+      - 啟動規則：`HARE_TOKENS_FILE` 設了就一律要 token；非 loopback 沒設 → 設定錯誤（結束碼 2）；檔案讀不到或格式錯 → 結束碼 2；檔案沒有雜湊 → 非 loopback 結束碼 2、loopback 只警告（所有握手 401）。loopback 不設 token 時仍檢查 Origin。
+      - 發現：`websockets` 在 DEBUG 會把握手的每個 header（含 `Authorization`）寫進 log。兩端改用固定在 INFO 的 logger（`transport_ws.SERVER_LOG`、`CLIENT_LOG`）；拿掉這個固定，整合與 e2e 的洩漏測試都會失敗。
+      - client（原本 5.3 留到這一步）：`--url` 接受 `wss://`（任何位址）與 `ws://`（只限 loopback），不接受帳密、query 與 fragment；token 從 `HARE_TOKEN` 或 `--token-file`，放在 `Authorization`；`--ca-file` 只能配 `wss://`；401／403 成為 `AccessDenied`，說明缺 token 還是 token 不對；憑證驗證失敗時提示 `--ca-file`。
+      - 測試：`tests/unit/core/test_auth.py`；`tests/integration/core/test_websocket.py` 的握手測試（Dispatcher 與 tap 都沒收到東西、DEBUG log 裡沒有 token）；整合測試的 WebSocket 一律帶 token；`tests/e2e/test_websocket.py` 用真的行程在 DEBUG、開 trace 下跑 401 與成功的 ping，再搜尋 tmp 目錄下所有寫出的檔案與兩端輸出，找不到 token。
 
 ### 5.5 授權上限與 git workspace
 
@@ -252,7 +260,7 @@ docs/adr/0009-workspace-from-git.md
 
 ### 5.8 文件
 
-- [ ] **ADR 0008**：WebSocket 與 token 驗證。為什麼兩個入口、為什麼驗證放在握手、為什麼只存雜湊、擋得住什麼和擋不住什麼。
+- [x] **ADR 0008**：WebSocket 與 token 驗證（5.4 時寫）。為什麼兩個入口、為什麼驗證放在握手、為什麼只存雜湊、擋得住什麼和擋不住什麼。
 - [ ] **ADR 0009**：workspace 從 git clone。為什麼不上傳、clone 的安全限制、不受信任的 repo 帶來的風險。
 - [ ] ADR 0002 補一段修訂：對外的入口改成必須驗證的 WebSocket，TCP 仍然只在本機。
 - [ ] `WIRE_PROTOCOL` 加「傳輸」一節；RUNBOOK 加「從遠端連線」：產生 token、信任 CA、連線、輪替 token、讓區網連進來、清理 workspace。

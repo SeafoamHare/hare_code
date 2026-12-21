@@ -36,7 +36,15 @@ async def test_a_line_past_the_limit_is_line_too_long() -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["ws://127.0.0.1:7438", "ws://localhost:7438/", "ws://[::1]:7438", "ws://127.0.0.1"]
+    "url",
+    [
+        "ws://127.0.0.1:7438",
+        "ws://localhost:7438/",
+        "ws://[::1]:7438",
+        "ws://127.0.0.1",
+        "wss://hare.local:8443",  # TLS, so anywhere
+        "wss://10.0.0.5",
+    ],
 )
 def test_urls_a_client_may_use(url: str) -> None:
     assert check_agent_url(url) == url
@@ -45,14 +53,16 @@ def test_urls_a_client_may_use(url: str) -> None:
 @pytest.mark.parametrize(
     ("url", "why"),
     [
-        ("wss://hare.local:8443", "not supported yet"),
-        ("http://127.0.0.1:7438", "must start with ws://"),
-        ("127.0.0.1:7438", "must start with ws://"),
+        ("http://127.0.0.1:7438", "must start with ws:// or wss://"),
+        ("https://hare.local", "must start with ws:// or wss://"),
+        ("127.0.0.1:7438", "must start with ws:// or wss://"),
         ("ws://user:secret@127.0.0.1:7438", "user name or password"),
+        ("wss://user:secret@hare.local", "user name or password"),
+        ("wss://hare.local/?token=abc", "query"),
         ("ws://:7438", "has no host"),
         ("ws://127.0.0.1:99999", "bad port"),
         ("ws://10.0.0.5:7438", "loopback"),
-        ("ws://hare.local:7438", "loopback"),
+        ("ws://hare.local:7438", "use wss://"),
     ],
 )
 def test_urls_a_client_refuses(url: str, why: str) -> None:

@@ -31,18 +31,18 @@ from hare_code.protocol.events import (
     TurnStartedEvent,
     parse_server_line,
 )
-from hare_code.protocol.transport import MAX_LINE_BYTES
+from hare_code.protocol.transport import MAX_LINE_BYTES, WsEndpoint
 from hare_code.rpc_client import EventHandler, RpcCallError, RpcClient
 
 TRANSPORTS = pytest.mark.parametrize("transport", ["tcp", "ws"])
 
 
 async def connect(
-    server: SocketServer, transport: str, on_event: EventHandler | None = None
+    server: SocketServer, transport: str, ws: WsEndpoint, on_event: EventHandler | None = None
 ) -> RpcClient:
-    """A client of agent_server over "tcp" or "ws" (its WebSocket listener)."""
-    url = f"ws://127.0.0.1:{server.ws_port}" if transport == "ws" else None
-    return await RpcClient.connect("127.0.0.1", server.port, on_event=on_event, url=url)
+    """A client of agent_server over "tcp" or "ws" (its WebSocket listener, at ws)."""
+    endpoint = ws if transport == "ws" else None
+    return await RpcClient.connect("127.0.0.1", server.port, on_event=on_event, ws=endpoint)
 
 
 class Inbox:
@@ -82,10 +82,14 @@ async def create(client: RpcClient, workspace: Path) -> SessionCreatedResult:
 
 @TRANSPORTS
 async def test_a_turn(
-    agent_server: SocketServer, workspace: Path, session_dir: Path, transport: str
+    agent_server: SocketServer,
+    workspace: Path,
+    session_dir: Path,
+    transport: str,
+    ws_endpoint: WsEndpoint,
 ) -> None:
     inbox = Inbox()
-    async with await connect(agent_server, transport, inbox) as client:
+    async with await connect(agent_server, transport, ws_endpoint, inbox) as client:
         created = await create(client, workspace)
         session_id = created.session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)
@@ -123,13 +127,13 @@ async def test_a_turn(
 
 @TRANSPORTS
 async def test_another_connection_can_watch_and_replay(
-    agent_server: SocketServer, workspace: Path, transport: str
+    agent_server: SocketServer, workspace: Path, transport: str, ws_endpoint: WsEndpoint
 ) -> None:
     driver = Inbox()
     watcher = Inbox()
     async with (
-        await connect(agent_server, transport, driver) as client,
-        await connect(agent_server, transport, watcher) as other,
+        await connect(agent_server, transport, ws_endpoint, driver) as client,
+        await connect(agent_server, transport, ws_endpoint, watcher) as other,
     ):
         session_id = (await create(client, workspace)).session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)

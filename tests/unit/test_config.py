@@ -35,6 +35,32 @@ def test_websocket_is_off_unless_its_host_is_set() -> None:
     assert (config.ws_host, config.ws_port) == ("127.0.0.1", 7500)
 
 
+def test_websocket_beyond_loopback_needs_a_tokens_file(tmp_path: Path) -> None:
+    tokens = tmp_path / "tokens"
+
+    config = load_config({"HARE_WS_HOST": "0.0.0.0", "HARE_TOKENS_FILE": str(tokens)})
+
+    assert (config.ws_host, config.tokens_file) == ("0.0.0.0", tokens)
+    with pytest.raises(ConfigError, match=r"HARE_WS_HOST=.*needs HARE_TOKENS_FILE"):
+        load_config({"HARE_WS_HOST": "0.0.0.0", "HARE_TOKENS_FILE": " "})
+
+
+def test_websocket_origins_are_a_lowercase_list() -> None:
+    config = load_config({"HARE_WS_ORIGINS": " https://Hare.example , http://localhost:3000,"})
+
+    assert config.ws_origins == ("https://hare.example", "http://localhost:3000")
+    assert load_config({}).ws_origins == ()
+
+
+def test_the_client_token_is_a_secret() -> None:
+    config = load_config({"HARE_TOKEN": "s3cret"})
+
+    assert config.token is not None
+    assert config.token.get_secret_value() == "s3cret"
+    assert "s3cret" not in str(config.model_dump(mode="json"))
+    assert load_config({"HARE_TOKEN": " "}).token is None
+
+
 def test_unrelated_variables_are_ignored() -> None:
     assert load_config({"PATH": "/bin", "HARE_OTHER": "x"}) == Config()
 
@@ -68,6 +94,12 @@ def test_unrelated_variables_are_ignored() -> None:
         pytest.param({"HARE_WS_HOST": "0.0.0.0"}, "HARE_WS_HOST", id="ws-host-not-loopback"),
         pytest.param({"HARE_WS_HOST": "hare.local"}, "HARE_WS_HOST", id="ws-host-a-name"),
         pytest.param({"HARE_WS_PORT": "70000"}, "HARE_WS_PORT", id="ws-port-too-big"),
+        pytest.param(
+            {"HARE_WS_ORIGINS": "hare.example"}, "HARE_WS_ORIGINS", id="ws-origin-no-scheme"
+        ),
+        pytest.param(
+            {"HARE_WS_ORIGINS": "https://hare.example/app"}, "HARE_WS_ORIGINS", id="ws-origin-path"
+        ),
     ],
 )
 def test_bad_value_names_the_variable(environ: dict[str, str], variable: str) -> None:

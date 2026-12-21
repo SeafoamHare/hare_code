@@ -26,6 +26,7 @@ from hare_code.agent.events import (
 from hare_code.agent.llm import Usage
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock, assistant
 from hare_code.agent.openai_chat import HttpFailed, HttpReceived, HttpSent
+from hare_code.core.server import Peer
 from hare_code.core.trace import (
     HEAD_BYTES,
     OVERVIEW_TYPES,
@@ -279,7 +280,7 @@ def test_the_tap_records_a_connection_and_its_lines() -> None:
     writer = ListWriter()
     tap = TraceTap(Tracer(writer))
 
-    tap.opened("c1", ("127.0.0.1", 53122))
+    tap.opened("c1", Peer(("127.0.0.1", 53122), "tcp"))
     tap.line("c1", "in", b'{"jsonrpc": "2.0", "id": 1, "method": "core.ping"}')
     tap.line("c1", "out", b'{"jsonrpc": "2.0", "id": 1, "result": {}}')
     tap.closed("c1")
@@ -289,6 +290,17 @@ def test_the_tap_records_a_connection_and_its_lines() -> None:
         RpcRequest(conn="c1", id=1, method="core.ping", params={}),
         RpcResponse(conn="c1", id=1, result={}),
         ConnClosed(conn="c1"),
+    ]
+
+
+def test_the_tap_records_how_a_websocket_connection_got_in() -> None:
+    writer = ListWriter()
+    tap = TraceTap(Tracer(writer))
+
+    tap.opened("c2", Peer(("10.0.0.7", 40000), "ws", principal="ba7816bf"))
+
+    assert writer.records == [
+        ConnOpened(conn="c2", peer="10.0.0.7:40000", transport="ws", principal="ba7816bf")
     ]
 
 

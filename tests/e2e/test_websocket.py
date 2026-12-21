@@ -1,15 +1,19 @@
 """hare-core listening for WebSocket (HARE_WS_HOST), and `hare --url` talking to it.
 
 Real processes on both ends; only what a user sees is checked. A chat over WebSocket
-must look exactly like the same chat over TCP.
+must look exactly like the same chat over TCP. With HARE_TOKENS_FILE, only a client with
+the token gets in, and the token is nowhere in what either side writes.
 """
 
 import re
+import signal
 import socket
 import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+from hare_code.core.auth import hash_token, new_token
 
 type RunHare = Callable[..., subprocess.CompletedProcess[str]]
 type StartAgent = Callable[..., subprocess.Popen[str]]
@@ -67,14 +71,78 @@ def test_a_chat_over_websocket_looks_like_one_over_tcp(
     assert untimed(over_ws.stdout) == untimed(over_tcp.stdout)
 
 
-def test_hare_core_refuses_websocket_beyond_loopback(start_agent: StartAgent) -> None:
+def test_hare_core_refuses_websocket_beyond_loopback_without_tokens(
+    start_agent: StartAgent,
+) -> None:
     agent = start_agent(env={"HARE_WS_HOST": "0.0.0.0"})
 
     _, stderr = agent.communicate(timeout=10)
 
     assert agent.returncode == 2
     assert "HARE_WS_HOST" in stderr
-    assert "loopback" in stderr
+    assert "HARE_TOKENS_FILE" in stderr
+
+
+def test_hare_core_refuses_websocket_beyond_loopback_with_no_token_in_the_file(
+    start_agent: StartAgent, tmp_path: Path
+) -> None:
+    tokens = tmp_path / "tokens"
+    tokens.write_text("# nobody yet\n")
+    agent = start_agent(env={"HARE_WS_HOST": "0.0.0.0", "HARE_TOKENS_FILE": str(tokens)})
+
+    _, stderr = agent.communicate(timeout=10)
+
+    assert agent.returncode == 2
+    assert "holds no token hash" in stderr
+
+
+def test_only_the_token_gets_in_and_it_is_written_nowhere(
+    start_agent: StartAgent, free_port: Callable[[], int], run_hare: RunHare, tmp_path: Path
+) -> None:
+    token = new_token()
+    tokens = tmp_path / "tokens"
+    tokens.write_text(hash_token(token) + "\n")
+    (tmp_path / "token").write_text(token + "\n")
+    port, ws_port = free_port(), free_port()
+    agent = start_agent(
+        port=port,
+        env={
+            "HARE_WS_HOST": "127.0.0.1",
+            "HARE_WS_PORT": str(ws_port),
+            "HARE_TOKENS_FILE": str(tokens),
+            "HARE_TRACE_DIR": str(tmp_path / "trace"),
+            "HARE_LOG_LEVEL": "DEBUG",  # websockets would log the headers at DEBUG
+        },
+    )
+    wait_for_port(ws_port)
+    url = f"ws://127.0.0.1:{ws_port}"
+
+    without = run_hare("ping", "--url", url)
+    wrong = run_hare("ping", "--url", url, env={"HARE_TOKEN": new_token()})
+    from_env = run_hare("ping", "--url", url, env={"HARE_TOKEN": token, "HARE_LOG_LEVEL": "DEBUG"})
+    from_file = run_hare("ping", "--url", url, "--token-file", "token")
+    agent.send_signal(signal.SIGTERM)
+    agent.wait(timeout=10)
+
+    assert (without.returncode, wrong.returncode) == (1, 1)
+    assert "HTTP 401" in without.stderr
+    assert "set HARE_TOKEN or give --token-file" in without.stderr
+    assert "does not know this token" in wrong.stderr
+    assert (from_env.stdout.strip(), from_file.stdout.strip()) == ("pong", "pong"), from_env.stderr
+    # Everything either side wrote: logs, trace, stderr, session files.
+    written = [
+        path
+        for path in tmp_path.rglob("*")
+        if path.is_file() and path.name != "token" and "__pycache__" not in path.parts
+    ]
+    assert any(path.suffix == ".jsonl" for path in written)
+    for path in written:
+        assert token not in path.read_text(errors="replace"), path
+    outputs = [without, wrong, from_env, from_file]
+    assert all(token not in result.stdout + result.stderr for result in outputs)
+    principal = hash_token(token)[:8]
+    trace = next(tmp_path.joinpath("trace").rglob("trace.jsonl")).read_text()
+    assert f'"principal":"{principal}"' in trace
 
 
 def test_a_url_beyond_loopback_is_refused_before_connecting(run_hare: RunHare) -> None:

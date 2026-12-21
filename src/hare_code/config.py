@@ -9,6 +9,7 @@ Lives at the package top level, not in protocol: reading the environment is I/O.
 
 import functools
 import os
+import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, get_args
@@ -46,6 +47,9 @@ ENV_VARS = {
     "port": "HARE_PORT",
     "ws_host": "HARE_WS_HOST",
     "ws_port": "HARE_WS_PORT",
+    "tokens_file": "HARE_TOKENS_FILE",
+    "ws_origins": "HARE_WS_ORIGINS",
+    "token": "HARE_TOKEN",
     "log_level": "HARE_LOG_LEVEL",
     "log_format": "HARE_LOG_FORMAT",
     "log_dir": "HARE_LOG_DIR",
@@ -91,11 +95,21 @@ class Config(BaseModel):
 
     host: str = Field(default=DEFAULT_HOST, min_length=1)
     port: int = Field(default=DEFAULT_PORT, ge=0, le=65535)
+    # WebSocket (docs/adr/0008-websocket-and-token-auth.md). tokens_file: the hashes of the
+    # tokens that may connect, one per line (core.auth), read when hare-core starts. None
+    # (the default, or set to empty): no token is asked for, allowed on loopback only.
+    # Before ws_host, whose check reads it.
+    tokens_file: Path | None = None
+    # The Origin values a WebSocket handshake may carry, comma-separated: browsers send one,
+    # command-line clients do not. Empty (the default): a handshake with an Origin is refused.
+    ws_origins: tuple[str, ...] = ()
     # hare-core also listens for WebSocket here (protocol.transport_ws). None (the default,
-    # or set to empty): it does not. Loopback only until WebSocket has token authentication
-    # (docs/design/cloud-native-phase3.md 5.4).
+    # or set to empty): it does not. Beyond loopback it needs tokens_file.
     ws_host: str | None = None
     ws_port: int = Field(default=DEFAULT_WS_PORT, ge=0, le=65535)
+    # What `hare --url` shows hare-core's WebSocket (the Authorization header). Only in the
+    # environment or .env, never a flag: flags show in `ps` and the shell's history.
+    token: SecretStr | None = None
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "text"
@@ -180,13 +194,44 @@ class Config(BaseModel):
 
     @field_validator("ws_host")
     @classmethod
-    def _loopback_only(cls, value: str | None) -> str | None:
-        if value is not None and not is_loopback_host(value):
+    def _token_beyond_loopback(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if (
+            value is not None
+            and not is_loopback_host(value)
+            and info.data.get("tokens_file") is None
+        ):
             raise ValueError(
-                "must be a loopback address (127.0.0.1, ::1, localhost): "
-                "WebSocket has no authentication yet"
+                "beyond a loopback address (127.0.0.1, ::1, localhost) WebSocket needs "
+                "HARE_TOKENS_FILE: without it anyone who can reach the port could run commands"
             )
         return value
+
+    @field_validator("ws_origins", mode="before")
+    @classmethod
+    def _origin_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(origin.strip() for origin in value.split(",") if origin.strip())
+        return value
+
+    @field_validator("ws_origins")
+    @classmethod
+    def _origins(cls, origins: tuple[str, ...]) -> tuple[str, ...]:
+        checked = []
+        for origin in origins:
+            parts = urllib.parse.urlsplit(origin)
+            if (
+                parts.scheme not in ("http", "https")
+                or not parts.hostname
+                or parts.path
+                or parts.query
+                or parts.fragment
+                or parts.username is not None
+            ):
+                raise ValueError(
+                    f"{origin!r} is not an origin: scheme://host[:port], e.g. https://hare.example"
+                )
+            checked.append(origin.lower())
+        return tuple(checked)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -218,12 +263,13 @@ class Config(BaseModel):
     def _lower(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value
 
-    @field_validator("nim_api_key", mode="before")
+    @field_validator("nim_api_key", "token", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator(
+        "tokens_file",
         "log_dir",
         "session_dir",
         "trace_dir",
@@ -243,7 +289,7 @@ class Config(BaseModel):
         return value
 
 
-SECRET_FIELDS = frozenset({"nim_api_key"})
+SECRET_FIELDS = frozenset({"nim_api_key", "token"})
 
 
 def _shown(field: str, value: object) -> str:
