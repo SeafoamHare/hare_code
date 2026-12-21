@@ -7,12 +7,31 @@ client（`hare`）與 agent（`hare-core`）之間的契約。每個段落的 JS
 
 ## 傳輸
 
-- TCP，預設 `127.0.0.1:7437`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。
+訊息可以走 TCP 或 WebSocket，兩者的內容、事件與 `seq` 完全相同，只差在怎麼分隔訊息和誰能連進來。
+
+### TCP
+
+- 預設 `127.0.0.1:7437`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。沒有驗證，所以只該聽 loopback。
 - 一則訊息 = 一行單行 JSON，以 `\n` 結尾；空白行忽略；單行上限 1 MiB（含換行，`MAX_LINE_BYTES`），超過就斷線。
-- 連線的第一行必須是 JSON 物件（以 `{` 開頭），否則 agent 回一個錯誤就斷線，後面的內容都不執行。這是為了擋下網頁透過瀏覽器送來的 HTTP 請求。
+
+### WebSocket
+
+- agent 設了 `HARE_WS_HOST` 才聽，port 預設 `7438`（`HARE_WS_PORT`）；client 用 `--url ws://…` 或 `--url wss://…`，和 `--host` / `--port` 擇一。
+- 一則 WebSocket 訊息 = TCP 的一行，不含換行；agent 送出的都是 text message。上限同樣是 1 MiB，超過時對方以 close code 1009 關閉連線。
+- **握手時驗證**，沒通過的連線不會升級，一則訊息都到不了 agent：
+  - 帶 `Origin` 標頭而不在 `HARE_WS_ORIGINS` 裡：HTTP 403。先檢查這一項，網頁因此連 token 對不對都問不出來。命令列 client 不送 `Origin`。
+  - agent 設了 `HARE_TOKENS_FILE` 時，沒有 `Authorization: Bearer <token>` 或 token 不對：HTTP 401，附 `WWW-Authenticate: Bearer`。token 只放在這個標頭，不放在 URL；client 從 `HARE_TOKEN` 或 `--token-file` 讀取。
+  - `HARE_WS_HOST` 不是 loopback 卻沒有 token 雜湊時，agent 拒絕啟動。
+- client 的 `ws://`（明文）只能連 loopback；`wss://` 一律驗證憑證，用系統的 CA 或 `--ca-file` 指定的 CA，沒有跳過驗證的選項。
+- 雙方每 20 秒送一次 WebSocket ping，讓連線撐過代理的閒置逾時（例如 Envoy 的 300 秒）。
+- 經 WebSocket 的連線是**遠端連線**，能要求的比 TCP 少：`session.create` 不接受 `workspace`，只能用 `repo`；`bash`、`write` 不超過 agent 的 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`；`session.resume` 一樣受限（見各方法的說明）。
+
+### 兩者共通
+
+- 連線的第一則訊息必須是 JSON 物件（以 `{` 開頭），否則 agent 回一個錯誤就斷線，後面的內容都不執行。這是為了擋下網頁透過瀏覽器送來的 HTTP 請求。
 - 同一條連線上的請求依序處理，回應順序與請求相同。
-- agent 隨時可能在回應之間送出事件（見「事件」），client 要依每一行的形狀分辨兩者。
-- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)。
+- agent 隨時可能在回應之間送出事件（見「事件」），client 要依每一則訊息的形狀分辨兩者。
+- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)、[ADR 0008](adr/0008-websocket-and-token-auth.md)、[ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md)。
 
 ## 信封（JSON-RPC 2.0）
 

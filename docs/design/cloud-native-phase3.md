@@ -1,6 +1,6 @@
 # 雲原生第 3 階段：能從遠端安全使用
 
-狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin、5.5 授權上限與 git workspace、5.6 Chart 與叢集、5.7 驗收腳本與 CI）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin、5.5 授權上限與 git workspace、5.6 Chart 與叢集、5.7 驗收腳本與 CI、5.8 文件；待 PR 上的 `k8s` 檢查通過後合併）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，Pod 裡只聽 `127.0.0.1`，只能經 `kubectl port-forward` 連線（[ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md)）。
@@ -302,8 +302,10 @@ docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
 - [x] **ADR 0009**：workspace 從 git clone（5.5 動手前寫）。為什麼不上傳、clone 的原則、不受信任的 repo 帶來的風險；具體參數留在 3.6。
 - [x] **ADR 0010**：遠端連線的權限上限（5.5 動手前寫）。為什麼依連線來源、為什麼套在最後生效的模式、為什麼 `resume` 也受限。
 - [x] ADR 0002 補一段修訂：對外的入口改成必須驗證的 WebSocket，TCP 仍然只在本機。ADR 0004 補一段修訂：模式多了依連線來源的上限。
-- [ ] `WIRE_PROTOCOL` 加「傳輸」一節；RUNBOOK 加「從遠端連線」：產生 token、信任 CA、連線、輪替 token、讓區網連進來、清理 workspace。
-- [ ] README 與[總計畫](cloud-native.md)的狀態。
+- [x] `WIRE_PROTOCOL` 加「傳輸」一節；RUNBOOK 加「從遠端連線」：產生 token、信任 CA、連線、輪替 token、讓區網連進來、清理 workspace。
+      - `WIRE_PROTOCOL` 由 `scripts/gen_protocol_doc.py` 產生，所以「傳輸」改在產生器裡：分成 TCP、WebSocket（握手時的 403／401、`ws://` 只限 loopback、ping、遠端連線的限制）與兩者共通。
+      - RUNBOOK 的「從遠端連線」分成本機試用、遠端連線能做的事、從 K8s 連線（含輪替 token、讓區網連進來、清理 workspace）；「在 K8s 裡執行」的指令表補上 `k8s-token`、`k8s-ca`。`k8s-token.sh` 會建立 `TOKEN_OUT` 的目錄。
+- [x] README 與[總計畫](cloud-native.md)的狀態。
 
 ## 6. 完成的定義
 

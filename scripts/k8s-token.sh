@@ -18,6 +18,7 @@ chmod 700 "$tmp"
 
 # One process makes the token and its hash, so the token is never passed to another.
 token_file="${TOKEN_OUT:-$tmp/token}"
+[[ -z "${TOKEN_OUT:-}" ]] || mkdir -p "$(dirname "$TOKEN_OUT")"
 (umask 077 && uv run --frozen python -c '
 import sys
 from pathlib import Path

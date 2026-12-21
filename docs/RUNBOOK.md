@@ -907,14 +907,16 @@ uv run hare chat --workspace /workspace     # --workspace 是 Pod 裡的路徑
 
 | 指令 | 做什麼 |
 |---|---|
-| `make k8s-up` | 建立 `hare` kind 叢集（若不存在）、建映像並以映像 ID 標 tag 載入、建立 `restricted` namespace 並 `helm upgrade --install --wait`。改了程式碼或 chart 再跑一次即可更新 |
+| `make k8s-up` | 建立 `hare` kind 叢集（若不存在）；裝 cert-manager、Envoy Gateway 與 `deploy/gateway/`；建立 `restricted` namespace；token 的 Secret 不存在時先執行 `make k8s-token`；建映像並以映像 ID 標 tag 載入；`helm upgrade --install --wait`。改了程式碼或 chart 再跑一次即可更新 |
+| `make k8s-token` | 產生新的 token（只印這一次，或設 `TOKEN_OUT=<檔案>` 寫進檔案），把它的雜湊寫進 Secret `hare-auth`、重啟 Pod；舊的 token 隨即失效。見[從 K8s 連線](#從-k8s-連線) |
+| `make k8s-ca` | 把 Gateway 憑證的 CA 寫成 `hare-ca.crt`，給 `--ca-file` 用（公開資訊，不是密鑰） |
 | `make k8s-forward` | 對 `pod/hare-core-0` 建立本機 `port-forward`（預設 `K8S_PORT=7437`） |
 | `make k8s-down` | **刪掉整個 `hare` kind 叢集**（含所有 PVC，執行前會詢問確認） |
-| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 7 項端到端驗收，不碰開發用的 `hare` 叢集與 `~/.kube/config` |
+| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 11 項端到端驗收（含從叢集外經 `wss` 連線），不碰開發用的 `hare` 叢集與 `~/.kube/config` |
 
 所有 `Makefile` 裡的 `kubectl` 和 `helm` 指令都固定指定 `--context kind-hare`（或 `K8S_CLUSTER` 對應的 context），不會誤用你目前的 `kubectl` context。
 
-`hare-core` 在 Pod 裡只聽 `127.0.0.1:7437`，同叢集其他 Pod 連不到，必須透過 `kubectl port-forward` 連線。理由與安全邊界見 [ADR 0007](adr/0007-run-hare-core-on-kubernetes.md)。
+沒有驗證的 TCP 在 Pod 裡只聽 `127.0.0.1:7437`，同叢集其他 Pod 連不到，必須透過 `kubectl port-forward` 連線（[ADR 0007](adr/0007-run-hare-core-on-kubernetes.md)）。要從叢集外、不經 `kubectl` 連線，走 Gateway 和必須驗證的 WebSocket，見[從 K8s 連線](#從-k8s-連線)。
 
 ### 金鑰
 
@@ -1014,7 +1016,9 @@ kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重
 ## 從遠端連線
 
 `hare-core` 對外只開 WebSocket，而且要 token（[ADR 0008](adr/0008-websocket-and-token-auth.md)）；沒有驗證的 TCP 仍然只聽 `127.0.0.1`。
-K8s 上的 Gateway、憑證和 `make k8s-token` 在第 3 階段 5.6 加入，這裡先寫本機就能做的部分。
+先在本機試，再看 K8s 上怎麼經 Gateway 連。
+
+### 本機試用
 
 產生 token，`hare-core` 只拿到它的雜湊：
 
@@ -1037,6 +1041,8 @@ uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
 - log 和 trace 只記 `principal`，也就是雜湊的前 8 碼：`connection opened: ws 127.0.0.1:52144 as 3b1f09ac`。用它對照是哪一把 token。
 - `ws://` 只准連 loopback；連其他機器一定要 `wss://`（`--ca-file` 指定自簽的 CA）。
 
+### 遠端連線能做的事
+
 經 WebSocket 能做的事比 TCP 少（[ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md)），和連線的位址、token 無關，只看是哪一個監聽器接的：
 
 - 不能指定 workspace 路徑，要用 `--repo`（`hare-core` 要設 `HARE_CLONE_DIR`，見[從 git repo 開始](#從-git-repo-開始)）：
@@ -1049,6 +1055,87 @@ uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
 - `bash`、`write_file` 最多是 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`（預設 `ask`）：`--bash allow` 得到 `hare: --bash allow: over WebSocket bash may be ask at most (hare-core's HARE_REMOTE_BASH_MAX)`。
   `hare-core` 的 `HARE_BASH=allow` 對遠端的 session 也只算 `ask`。要讓遠端不經核准執行指令，只能由伺服器調高上限，這是刻意的。
 - `--resume` 只接得回 workspace 是 `hare-core` clone 的 session；在本機用路徑建立的 session 要經 TCP 接（`cannot resume ...: resume this one over TCP`）。接回時記下的 `allow` 一樣降為上限。
+
+### 從 K8s 連線
+
+`make k8s-up` 會在叢集裡架好入口：Envoy Gateway 在節點的 443 終止 TLS（憑證由 cert-manager 用叢集自己的 CA 簽給 `hare.local`），
+再把連線轉給 Pod 的 WebSocket（7438）。kind 把節點的 443 對應到主機的 `127.0.0.1:8443`。設計見[第 3 階段計畫](design/cloud-native-phase3.md) 3.5。
+
+第 3 階段之前建立的 `hare` 叢集沒有這個 port 對應，port 對應只在建立叢集時設定，所以要重建一次。
+`make k8s-down` 會連 PVC（session、記憶、workspace）一起刪掉，要留的先用 `kubectl cp` 複製出來。
+
+```bash
+TOKEN_OUT=~/.hare/token make k8s-up        # 第一次會產生 token，寫進這個檔案（mode 600），不印出來
+make k8s-ca                                 # 寫出 hare-ca.crt
+echo '127.0.0.1 hare.local' | sudo tee -a /etc/hosts
+```
+
+不設 `TOKEN_OUT` 時 token 直接印在輸出裡，只印這一次，自己存起來（例如 `~/.hare/token`，`chmod 600`）。
+`hare-core` 只拿到 token 的雜湊，存在 Secret `hare-auth`；這個 Secret 不歸 Helm 管，`helm get values`、`helm get manifest` 裡都沒有它。
+
+連線（`--token-file` 也可以換成 `export HARE_TOKEN=...`）：
+
+```bash
+uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token \
+    --repo https://github.com/octocat/Hello-World.git
+uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token --resume <session id>
+uv run hare tui --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token \
+    --repo https://github.com/octocat/Hello-World.git
+```
+
+- 經 WebSocket 一定要 `--repo`：每個新 session 由 `hare-core` clone 到 `/workspace/<session id>/repo`。
+- Pod 重啟後連線會斷，`hare` 不會自動重連；Pod Ready 之後用 `--resume` 接回，clone 和沒提交的修改都還在。
+- 連不上時先分清楚卡在哪一層：`hare.local` 解析不到是 `/etc/hosts`；`certificate verify failed` 是沒給 `--ca-file`，
+  或 `hare-ca.crt` 不是這個叢集的（重建叢集後 CA 會換，要再執行一次 `make k8s-ca`）；HTTP 401 是 token（見[故障排查](#-refused-the-connection-http-401-it-needs-a-token-或-it-does-not-know-this-token)）。
+  Gateway 本身的狀態：`kubectl --context kind-hare -n gateway get gateway,certificate`，兩者都要是 `Programmed`／`Ready`。
+
+#### 輪替 token
+
+`make k8s-token` 產生新的 token、取代 Secret 裡的雜湊、重啟 Pod。舊的 token 立刻失效，連著的 client 會斷線，換上新 token 後用 `--resume` 接回。
+
+需要新舊並存一陣子（例如有好幾台機器要換）時，把新的雜湊加在舊的後面（一行一個），重啟，等每個 client 都換好，再執行一次 `make k8s-token` 或刪掉舊的那一行：
+
+```bash
+uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), file=open('new.hash', 'w'))" > ~/.hare/token.new
+chmod 600 ~/.hare/token.new
+kubectl --context kind-hare -n hare get secret hare-auth -o jsonpath='{.data.tokens}' | base64 -d > tokens
+cat new.hash >> tokens
+kubectl --context kind-hare -n hare create secret generic hare-auth --from-file=tokens=tokens --dry-run=client -o yaml \
+    | kubectl --context kind-hare -n hare apply -f -
+kubectl --context kind-hare -n hare rollout restart statefulset/hare-core
+rm tokens new.hash
+```
+
+`hare-core` 的 log 只記 `principal`（雜湊的前 8 碼），用它看還有誰在用舊的 token。
+
+#### 讓區網的其他機器連進來
+
+預設只開在主機的 `127.0.0.1:8443`。要讓區網連進來，把 `deploy/kind/cluster.yaml` 的 `listenAddress` 改成 `0.0.0.0`（或這台機器的區網 IP），
+然後重建叢集（`make k8s-down`、`make k8s-up`，PVC 會刪掉）。另一台機器：
+
+- `/etc/hosts` 加上 `<這台機器的區網 IP> hare.local`；
+- 拿到 `hare-ca.crt` 和 token（用安全的方式傳，token 不要貼在聊天室）；
+- `hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt ...`，和本機相同。
+
+這代表區網上任何人都能試著連進來，擋住他們的只有 token：NetworkPolicy 管不到，因為連線都經過 Envoy。
+持有 token 的人可以在 Pod 裡要求執行指令（每次仍要核准，除非伺服器調高 `remote.bashMax`）。只在信任的網路這樣做，不要在公共 Wi-Fi 上開。
+
+#### 清理 workspace
+
+`hare-core` 不會自動清理：session 關閉後 clone 還留著，`--resume` 才接得回來。看用了多少：
+
+```bash
+kubectl --context kind-hare -n hare exec hare-core-0 -- df -h /workspace
+kubectl --context kind-hare -n hare exec hare-core-0 -- du -sh /workspace/*
+```
+
+刪掉不要的 session 的 clone（目錄名稱就是 session id）。刪了之後那個 session 不能再 `--resume`，記錄檔還在，可以用 `hare replay` 看：
+
+```bash
+kubectl --context kind-hare -n hare exec hare-core-0 -- rm -rf /workspace/s-1a2b3c4d
+```
+
+PVC 滿了時，新的 clone 會失敗，`hare` 印出 `hare: --repo: hare-core's disk is full: ...`，不會留下一半的 repo。
 
 ## 故障排查
 
