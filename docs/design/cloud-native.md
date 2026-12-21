@@ -1,6 +1,6 @@
 # 雲原生改造計畫：把 hare-core 變成可以部署的服務
 
-狀態：第 1 階段已合併（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)），只剩 GitHub branch protection 還沒設定；第 2 階段規劃中（[計畫](cloud-native-phase2.md)）。目的：求職作品集。重點不在用了多少工具，而在每一步都能說清楚「為什麼需要」。
+狀態：第 1 階段已合併（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)）；第 2 階段（[計畫](cloud-native-phase2.md)）已完成實作、CI 與文件（分支 `feat/C2-k8s`），待合併並於 GitHub 設定 `main` 的九個 branch protection 必要檢查。目的：求職作品集。重點不在用了多少工具，而在每一步都能說清楚「為什麼需要」。
 
 ## 0. 定位：作品集要講的故事
 

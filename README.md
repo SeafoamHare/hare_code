@@ -37,7 +37,16 @@ uv run hare chat --workspace /workspace
 ```
 
 `hare-core` 能執行指令但還沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0006](docs/adr/0006-run-hare-core-in-a-container.md)。
-怎麼帶金鑰、換 workspace、資料放在哪裡，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行)。接下來要部署到 Kubernetes，見[雲原生改造計畫](docs/design/cloud-native.md)。
+怎麼帶金鑰、換 workspace、資料放在哪裡，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行)。
+
+在本機 Kubernetes（kind）上執行需要 kind、kubectl 和 Helm：
+
+```bash
+make k8s-up
+make k8s-forward                            # 另開終端機執行 uv run hare ping / hare chat --workspace /workspace
+```
+
+安全邊界與 StatefulSet 的取捨見 [ADR 0007](docs/adr/0007-run-hare-core-on-kubernetes.md)，操作與排查見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行)；整體路線見[雲原生改造計畫](docs/design/cloud-native.md)。
 
 目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
@@ -274,6 +283,8 @@ Enter 在看著的 session 開始一輪（還沒有 session 時會先建立一�
 | `make verify` | 完整驗收：`uv sync --locked` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查。CI 把每一項拆成獨立的檢查 |
 | `make up`、`make down` | 在容器裡啟動、停止 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行) |
 | `make smoke` | 建映像，對容器跑端到端測試；需要 Docker，所以不在 `verify` 裡 |
+| `make k8s-up`、`make k8s-forward`、`make k8s-down` | 在本機 kind 叢集安裝、連線、移除 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行) |
+| `make k8s-smoke` | 在獨立的 kind 叢集跑 K8s 端到端測試；需要 Docker、kind、kubectl、Helm，所以不在 `verify` 裡 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
 否則 `make verify` 的文件檢查會失敗。
@@ -308,9 +319,13 @@ src/hare_code/
   agent_setup.py 建 LLM、任務清單、工具和 system prompt（--local 和 hare-core 共用）
   config.py     環境變數與 .env
   logs.py       log 格式（text／json）與輸出（stderr＋滾動檔案）
+deploy/
+  kind/cluster.yaml    本機 kind 叢集設定（節點映像固定 digest）
+  charts/hare-core/    Helm chart（StatefulSet、雙 PVC、ConfigMap、exec 探針）
 scripts/
   gen_protocol_doc.py  產生 docs/WIRE_PROTOCOL.md
   smoke.sh             容器的端到端測試（make smoke）
+  smoke-k8s.sh         本機 K8s 的端到端測試（make k8s-smoke）
 ```
 
 ## 文件
@@ -332,5 +347,5 @@ scripts/
 - [Subagents](docs/design/subagents.md)：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
 - [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)、[0007 在 Kubernetes 上執行 hare-core](docs/adr/0007-run-hare-core-on-kubernetes.md)
 - 封存：[`hare ping` 一次往返](docs/archive/ping-round-trip.md)，S0 的教學圖解

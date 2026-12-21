@@ -1,6 +1,6 @@
 # 雲原生第 2 階段：在本機 K8s 上跑 hare-core
 
-狀態：計畫，尚未實作（分支 `feat/C2-k8s`）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：已完成實作、CI 與文件（分支 `feat/C2-k8s`），只剩在 GitHub 網頁設定 `main` 的 branch protection 後開 PR 合併。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：第 1 階段的映像已經能以非 root、唯讀根檔案系統執行，`tini` 當 PID 1（[ADR 0006](../adr/0006-run-hare-core-in-a-container.md)）。
 hare-core 沒有驗證，卻能執行 bash（[ADR 0002](../adr/0002-tcp-ndjson-transport.md)）。
@@ -222,10 +222,10 @@ docs/adr/0007-run-hare-core-on-kubernetes.md
 
 ### 5.6 文件
 
-- [ ] **ADR 0007**：為什麼在 Pod 裡只聽 `127.0.0.1`、為什麼是 StatefulSet、擋得住什麼和擋不住什麼。
-- [ ] ADR 0002 補一段修訂：在 K8s 裡回到只聽 `127.0.0.1`。
-- [ ] RUNBOOK 加「在 K8s 裡執行」：安裝、連線、金鑰、workspace、重啟後接著聊、刪除資料，以及 Pod 不會 Ready 時怎麼查。
-- [ ] README 加 `make k8s-up`，並更新[總計畫](cloud-native.md)的狀態。
+- [x] **ADR 0007**：為什麼在 Pod 裡只聽 `127.0.0.1`、為什麼是 StatefulSet、擋得住什麼和擋不住什麼。
+- [x] ADR 0002 補一段修訂：在 K8s 裡回到只聽 `127.0.0.1`。
+- [x] RUNBOOK 加「在 K8s 裡執行」：安裝、連線、金鑰、workspace、重啟後接著聊、刪除資料，以及 Pod 不會 Ready 時怎麼查。
+- [x] README 加 `make k8s-up`，並更新[總計畫](cloud-native.md)的狀態。
 
 建立 Secret 時，從 `.env` 只取需要的那一行，金鑰不會出現在 shell 的歷史裡：
 
