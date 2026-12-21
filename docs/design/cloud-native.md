@@ -1,6 +1,6 @@
 # 雲原生改造計畫：把 hare-core 變成可以部署的服務
 
-狀態：第 1 階段已合併（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)）；第 2 階段（[計畫](cloud-native-phase2.md)）已完成實作、CI 與文件（分支 `feat/C2-k8s`），待合併並於 GitHub 設定 `main` 的九個 branch protection 必要檢查。目的：求職作品集。重點不在用了多少工具，而在每一步都能說清楚「為什麼需要」。
+狀態：第 1 階段（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)）與第 2 階段（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）皆已合併至 `main`，並已設定 `main` 的九個 branch protection 必要檢查；目前進行第 3 階段（[計畫](cloud-native-phase3.md)，分支 `feat/C3-remote`）。目的：求職作品集。重點不在用了多少工具，而在每一步都能說清楚「為什麼需要」。
 
 ## 0. 定位：作品集要講的故事
 
@@ -72,7 +72,7 @@
 |---|---|---|---|---|
 | **1. 容器化與 CI** | 一個指令就能在容器裡跑起 hare-core，每個 PR 自動驗證 | CI workflow、Dockerfile、compose、smoke 測試、ADR 0006 | PR 上 CI 綠燈；`make up` 後 `hare ping` 回 pong | 服務能執行 bash 卻沒有驗證，安全邊界畫在哪裡；多階段建置、非 root、為什麼金鑰不能進映像 |
 | **2. 本機 K8s**（[計畫](cloud-native-phase2.md)） | 在 kind 上跑單副本 hare-core | Helm chart、StatefulSet + PVC、Secret、exec probe、resources | `kubectl rollout restart` 後舊 session 能 `--resume` | 為什麼是 StatefulSet 不是 Deployment、liveness 和 readiness 的差別、terminationGracePeriod 對齊 |
-| **3. 能從遠端安全使用** | 不同機器的 client 能連上 | WebSocket 傳輸（同一套 JSON-RPC 行）、token 驗證、TLS、workspace 由 hare-core 從 git clone | 從另一台機器 `hare chat` 連 `wss://...` 完成一輪 | 修訂 ADR 0002 的理由、驗證放在哪一層 |
+| **3. 能從遠端安全使用**（[計畫](cloud-native-phase3.md)） | 不同機器的 client 能連上 | WebSocket 傳輸（同一套 JSON-RPC 行）、token 驗證、TLS、workspace 由 hare-core 從 git clone | 從另一台機器 `hare chat` 連 `wss://...` 完成一輪 | 修訂 ADR 0002 的理由、驗證放在哪一層 |
 | **4. GitOps 與上雲** | 合併到 main 就自動部署 | 映像推 GHCR、Trivy 掃描、Argo CD、Terraform 建託管 K8s、一鍵 destroy | 改一行設定，從 PR 到上線不用手動 `kubectl` | 回滾怎麼做、Terraform state 怎麼管、成本控制 |
 | **5. bash 沙箱（作品集的亮點）** | 每個 session 的指令跑在自己的 Pod | sandbox Pod 範本、NetworkPolicy、非 root、資源上限、逾時回收、一份 ADR | 兩個 session 互相看不到檔案；fork bomb 不影響別人 | 怎麼隔離不可信的指令、為什麼一個 session 一個 Pod、啟動延遲和隔離強度怎麼取捨；多租戶隔離延續既有的「兩個 run 互不干擾」e2e 測試 |
 | **6. 可觀測與擴展** | 看得見、撐得住 | OTel trace（對應既有 `core/trace.py` 的時間線）、指標、SLO、session 外部化、HPA/KEDA、k6 壓測、故障演練與事後檢討 | 一輪對話從 client 到 LLM 的完整 trace；殺掉 Pod 後的行為符合預期 | SLO 怎麼訂、擴展依據什麼指標 |
@@ -111,7 +111,7 @@
       - 風險：測試只在 macOS 跑過。Linux 上的 process group、訊號時序可能讓 bash 或 e2e 測試失敗；
         失敗時修測試或程式，不要跳過測試。這本身就是值得寫進 ADR 的發現。
 - [x] uv 的快取與 Python 版本固定（`.python-version` 是 3.12），讓 CI 和本機一致。
-- [ ] 在 GitHub 的 branch protection 把六個檢查都設為 main 的必要條件（在 GitHub 網頁上自己設定）。
+- [x] 在 GitHub 的 branch protection 把六個檢查都設為 main 的必要條件（已連同第 1、2 階段共九個檢查一併設定）。
       檢查是用名稱對應的，之後 target 改名或新增，這裡也要跟著改。
 - [x] README 頂端加 CI badge。
 
