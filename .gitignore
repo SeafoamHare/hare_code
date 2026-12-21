@@ -231,3 +231,6 @@ __marimo__/
 
 # Personal Docker Compose overrides (docs/RUNBOOK.md)
 compose.override.yaml
+
+# The local Gateway CA (make k8s-ca)
+hare-ca.crt

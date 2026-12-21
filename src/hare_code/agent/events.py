@@ -1,11 +1,11 @@
 """Agent events: what happened during a turn, for whoever is watching.
 
 The loop calls `events.emit(event)` and knows nothing else. Observers (the terminal, the
-session file, in S2 one forwarder per TUI connection) subscribe to an EventBus, so adding
+session file, one forwarder per hare-core connection) subscribe to an EventBus, so adding
 one never touches the loop.
 
     bus = EventBus()
-    bus.subscribe(TerminalRenderer(sys.stdout))
+    bus.subscribe(lambda record: renderer(wire_event(record.event)))
     bus.subscribe(recorder)
     await run_turn(history, text, turn=turn, llm=llm, tools=tools, system=SYSTEM, events=bus)
 
@@ -81,6 +81,14 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
 
+class ClonedRepo(_Model):
+    """Where a session's workspace was cloned from; commit is what was checked out."""
+
+    url: str = Field(min_length=1)
+    ref: str | None
+    commit: str = Field(min_length=1)
+
+
 class SessionSettings(_Model):
     """What a session is built from, enough to build it again (agent_setup).
 
@@ -89,6 +97,8 @@ class SessionSettings(_Model):
     task_list: the name of the session's task directory; None when it has no task list.
     subagents: it has the agent and agent_result tools. A file from before they existed
     has no such field: its session had none, and goes on without them.
+    repo: the repo hare-core cloned into the workspace; None when the client named the
+    workspace (and in every file from before repos).
     The system prompt is not kept: it is made again from these, by the code of the day.
     """
 
@@ -101,6 +111,7 @@ class SessionSettings(_Model):
     max_steps: PositiveInt
     task_list: str | None
     subagents: bool = False
+    repo: ClonedRepo | None = None
 
     def settings(self) -> "SessionSettings":
         """Only the settings, without the event's type."""

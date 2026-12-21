@@ -1,6 +1,6 @@
 # 雲原生第 2 階段：在本機 K8s 上跑 hare-core
 
-狀態：已完成實作、CI 與文件（分支 `feat/C2-k8s`），只剩在 GitHub 網頁設定 `main` 的 branch protection 後開 PR 合併。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：已合併至 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)），並已於 GitHub 設定 `main` 的九個 branch protection 必要檢查。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：第 1 階段的映像已經能以非 root、唯讀根檔案系統執行，`tini` 當 PID 1（[ADR 0006](../adr/0006-run-hare-core-in-a-container.md)）。
 hare-core 沒有驗證，卻能執行 bash（[ADR 0002](../adr/0002-tcp-ndjson-transport.md)）。
@@ -218,7 +218,7 @@ docs/adr/0007-run-hare-core-on-kubernetes.md
 
 - [x] 加 `k8s` job（`needs: [check, hadolint]`）：`helm lint`，用 buildx 的快取建映像，再跑 `make k8s-smoke`。
       第三方 action 照既有規則固定到 commit。
-- [ ] 把 `k8s` 加進 main 的 branch protection。第 1 階段的八個檢查也還沒設定，一起完成（在 GitHub 網頁上）。
+- [x] 把 `k8s` 加進 main 的 branch protection。第 1 階段的八個檢查也還沒設定，一起完成（已於 GitHub 設定九個必要檢查）。
 
 ### 5.6 文件
 

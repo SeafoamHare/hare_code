@@ -7,12 +7,31 @@ client（`hare`）與 agent（`hare-core`）之間的契約。每個段落的 JS
 
 ## 傳輸
 
-- TCP，預設 `127.0.0.1:7437`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。
+訊息可以走 TCP 或 WebSocket，兩者的內容、事件與 `seq` 完全相同，只差在怎麼分隔訊息和誰能連進來。
+
+### TCP
+
+- 預設 `127.0.0.1:7437`（`HARE_HOST` / `HARE_PORT` 或 `--host` / `--port`）。沒有驗證，所以只該聽 loopback。
 - 一則訊息 = 一行單行 JSON，以 `\n` 結尾；空白行忽略；單行上限 1 MiB（含換行，`MAX_LINE_BYTES`），超過就斷線。
-- 連線的第一行必須是 JSON 物件（以 `{` 開頭），否則 agent 回一個錯誤就斷線，後面的內容都不執行。這是為了擋下網頁透過瀏覽器送來的 HTTP 請求。
+
+### WebSocket
+
+- agent 設了 `HARE_WS_HOST` 才聽，port 預設 `7438`（`HARE_WS_PORT`）；client 用 `--url ws://…` 或 `--url wss://…`，和 `--host` / `--port` 擇一。
+- 一則 WebSocket 訊息 = TCP 的一行，不含換行；agent 送出的都是 text message。上限同樣是 1 MiB，超過時對方以 close code 1009 關閉連線。
+- **握手時驗證**，沒通過的連線不會升級，一則訊息都到不了 agent：
+  - 帶 `Origin` 標頭而不在 `HARE_WS_ORIGINS` 裡：HTTP 403。先檢查這一項，網頁因此連 token 對不對都問不出來。命令列 client 不送 `Origin`。
+  - agent 設了 `HARE_TOKENS_FILE` 時，沒有 `Authorization: Bearer <token>` 或 token 不對：HTTP 401，附 `WWW-Authenticate: Bearer`。token 只放在這個標頭，不放在 URL；client 從 `HARE_TOKEN` 或 `--token-file` 讀取。
+  - `HARE_WS_HOST` 不是 loopback 卻沒有 token 雜湊時，agent 拒絕啟動。
+- client 的 `ws://`（明文）只能連 loopback；`wss://` 一律驗證憑證，用系統的 CA 或 `--ca-file` 指定的 CA，沒有跳過驗證的選項。
+- 雙方每 20 秒送一次 WebSocket ping，讓連線撐過代理的閒置逾時（例如 Envoy 的 300 秒）。
+- 經 WebSocket 的連線是**遠端連線**，能要求的比 TCP 少：`session.create` 不接受 `workspace`，只能用 `repo`；`bash`、`write` 不超過 agent 的 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`；`session.resume` 一樣受限（見各方法的說明）。
+
+### 兩者共通
+
+- 連線的第一則訊息必須是 JSON 物件（以 `{` 開頭），否則 agent 回一個錯誤就斷線，後面的內容都不執行。這是為了擋下網頁透過瀏覽器送來的 HTTP 請求。
 - 同一條連線上的請求依序處理，回應順序與請求相同。
-- agent 隨時可能在回應之間送出事件（見「事件」），client 要依每一行的形狀分辨兩者。
-- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)。
+- agent 隨時可能在回應之間送出事件（見「事件」），client 要依每一則訊息的形狀分辨兩者。
+- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)、[ADR 0008](adr/0008-websocket-and-token-auth.md)、[ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md)。
 
 ## 信封（JSON-RPC 2.0）
 
@@ -341,6 +360,7 @@ invalid (say, `method` is not a string) is still answered with INVALID_REQUEST.
 | `1003` | `LLM_UNAVAILABLE` | 選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY` |
 | `1004` | `SESSION_OPEN` | `session.resume` 的 session 還開著，或另一個 hare 行程正在寫它的 session 檔；`data.session_id` |
 | `1005` | `CANNOT_COMPACT` | `session.compact`：還沒有可以摘要的 turn（最後一個 turn 一定保留），或壓縮關掉了（`HARE_CONTEXT_TOKENS=0`） |
+| `1006` | `CLONE_FAILED` | `session.create` 的 `repo` clone 不下來；`data.reason` 是 `not_found`、`ref_not_found`、`unreachable`、`timeout`、`no_space` 或 `failed`，`data.repo` 是網址。什麼都不留下，沒有 clone 也沒有 session 檔。`repo` 本身不合規則（不是 `https://`、帶帳密）是 `INVALID_PARAMS` |
 
 ## 方法
 
@@ -799,11 +819,20 @@ turn.cancel stops it.
 
 Start a conversation: its history, LLM, tools and session file.
 
+The workspace is either a path on hare-core's machine (`workspace`), or a repo
+hare-core clones for this session alone (`repo`): exactly one of the two. With repo,
+the answer comes once the clone is done (up to HARE_CLONE_TIMEOUT).
+
+Over WebSocket, workspace is refused, and bash and write get at most
+HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX: asking for more is INVALID_PARAMS, a
+default above the cap is lowered to it.
+
 There is no API key field on purpose: keys live only in hare-core's environment.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
-| `workspace` | `string` | 是 |  | 長度 ≥ 1 |
+| `workspace` | `string` \| `null` | 否 | `null` | 長度 ≥ 1 |
+| `repo` | `RepoSource` \| `null` | 否 | `null` |  |
 | `llm` | `"echo"` \| `"nim"` | 否 | `"echo"` |  |
 | `model` | `string` \| `null` | 否 | `null` | 長度 ≥ 1 |
 | `max_steps` | `integer` \| `null` | 否 | `null` | > 0 |
@@ -816,6 +845,37 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 ```json
 {
   "$defs": {
+    "RepoSource": {
+      "additionalProperties": false,
+      "description": "A public git repository for hare-core to clone (docs/adr/0009-workspace-from-git.md).",
+      "properties": {
+        "url": {
+          "description": "https:// only, with no user name, password, query or fragment",
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A branch, tag or commit to check out; null: the remote's default branch",
+          "title": "Ref"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "RepoSource",
+      "type": "object"
+    },
     "ToolMode": {
       "enum": [
         "ask",
@@ -826,13 +886,33 @@ There is no API key field on purpose: keys live only in hare-core's environment.
     }
   },
   "additionalProperties": false,
-  "description": "Start a conversation: its history, LLM, tools and session file.\n\nThere is no API key field on purpose: keys live only in hare-core's environment.",
+  "description": "Start a conversation: its history, LLM, tools and session file.\n\nThe workspace is either a path on hare-core's machine (`workspace`), or a repo\nhare-core clones for this session alone (`repo`): exactly one of the two. With repo,\nthe answer comes once the clone is done (up to HARE_CLONE_TIMEOUT).\n\nOver WebSocket, workspace is refused, and bash and write get at most\nHARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX: asking for more is INVALID_PARAMS, a\ndefault above the cap is lowered to it.\n\nThere is no API key field on purpose: keys live only in hare-core's environment.",
   "properties": {
     "workspace": {
-      "description": "Absolute path; the client's cwd",
-      "minLength": 1,
-      "title": "Workspace",
-      "type": "string"
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Absolute path on hare-core's machine; the client's cwd",
+      "title": "Workspace"
+    },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RepoSource"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Clone this into hare-core's HARE_CLONE_DIR and work there; null: use workspace"
     },
     "llm": {
       "default": "echo",
@@ -902,9 +982,6 @@ There is no API key field on purpose: keys live only in hare-core's environment.
       "description": "The same for write_file: ask, allow, or off (no write_file tool). null: hare-core's HARE_WRITE"
     }
   },
-  "required": [
-    "workspace"
-  ],
   "title": "SessionCreateCommand",
   "type": "object"
 }
@@ -987,9 +1064,13 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 Go on with a closed session from its session file, in hare-core's session_dir.
 
 The session keeps its id, its workspace, its task list and its file, and the history
-the model saw (docs/design/session-resume.md). Its other settings are the recorded
-ones: a null field keeps the recorded value, unlike in session.create, where null
-means hare-core's default. Approvals given with allow_session are asked again.
+the model saw (docs/design/session-resume.md). A cloned workspace is not cloned again.
+Over WebSocket, only a cloned workspace is resumed, and bash and write are capped as in
+session.create.
+
+Its other settings are the recorded ones: a null field keeps the recorded value,
+unlike in session.create, where null means hare-core's default. Approvals given with
+allow_session are asked again.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
@@ -1019,7 +1100,7 @@ means hare-core's default. Approvals given with allow_session are asked again.
     }
   },
   "additionalProperties": false,
-  "description": "Go on with a closed session from its session file, in hare-core's session_dir.\n\nThe session keeps its id, its workspace, its task list and its file, and the history\nthe model saw (docs/design/session-resume.md). Its other settings are the recorded\nones: a null field keeps the recorded value, unlike in session.create, where null\nmeans hare-core's default. Approvals given with allow_session are asked again.",
+  "description": "Go on with a closed session from its session file, in hare-core's session_dir.\n\nThe session keeps its id, its workspace, its task list and its file, and the history\nthe model saw (docs/design/session-resume.md). A cloned workspace is not cloned again.\nOver WebSocket, only a cloned workspace is resumed, and bash and write are capped as in\nsession.create.\n\nIts other settings are the recorded ones: a null field keeps the recorded value,\nunlike in session.create, where null means hare-core's default. Approvals given with\nallow_session are asked again.",
   "properties": {
     "session_id": {
       "anyOf": [
@@ -1661,6 +1742,7 @@ The first event of every session: what it was built with.
 | `max_steps` | `integer` | 是 |  | > 0 |
 | `task_list` | `string` \| `null` | 是 |  |  |
 | `subagents` | `boolean` | 是 |  |  |
+| `repo` | `ClonedRepo` \| `null` | 是 |  |  |
 | `type` | `"session.started"` | 是 | `"session.started"` |  |
 
 <details><summary>JSON Schema</summary>
@@ -1668,6 +1750,42 @@ The first event of every session: what it was built with.
 ```json
 {
   "$defs": {
+    "ClonedRepo": {
+      "additionalProperties": false,
+      "description": "Where hare-core cloned a session's workspace from (session.create's repo).\n\nA copy of hare_code.agent.events.ClonedRepo; a unit test fails when they drift apart.",
+      "properties": {
+        "url": {
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As asked for; null: the remote's default branch",
+          "title": "Ref"
+        },
+        "commit": {
+          "description": "The commit checked out; `git diff <commit>` in the workspace shows what changed since",
+          "minLength": 1,
+          "title": "Commit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "ref",
+        "commit"
+      ],
+      "title": "ClonedRepo",
+      "type": "object"
+    },
     "ToolMode": {
       "enum": [
         "ask",
@@ -1733,6 +1851,17 @@ The first event of every session: what it was built with.
       "title": "Subagents",
       "type": "boolean"
     },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClonedRepo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Where hare-core cloned the workspace from; null when the client named the workspace"
+    },
     "type": {
       "const": "session.started",
       "default": "session.started",
@@ -1748,7 +1877,8 @@ The first event of every session: what it was built with.
     "write",
     "max_steps",
     "task_list",
-    "subagents"
+    "subagents",
+    "repo"
   ],
   "title": "SessionStartedEvent",
   "type": "object"
@@ -1775,6 +1905,7 @@ Every event before it happened before the session was last closed.
 | `max_steps` | `integer` | 是 |  | > 0 |
 | `task_list` | `string` \| `null` | 是 |  |  |
 | `subagents` | `boolean` | 是 |  |  |
+| `repo` | `ClonedRepo` \| `null` | 是 |  |  |
 | `type` | `"session.resumed"` | 是 | `"session.resumed"` |  |
 
 <details><summary>JSON Schema</summary>
@@ -1782,6 +1913,42 @@ Every event before it happened before the session was last closed.
 ```json
 {
   "$defs": {
+    "ClonedRepo": {
+      "additionalProperties": false,
+      "description": "Where hare-core cloned a session's workspace from (session.create's repo).\n\nA copy of hare_code.agent.events.ClonedRepo; a unit test fails when they drift apart.",
+      "properties": {
+        "url": {
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As asked for; null: the remote's default branch",
+          "title": "Ref"
+        },
+        "commit": {
+          "description": "The commit checked out; `git diff <commit>` in the workspace shows what changed since",
+          "minLength": 1,
+          "title": "Commit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "ref",
+        "commit"
+      ],
+      "title": "ClonedRepo",
+      "type": "object"
+    },
     "ToolMode": {
       "enum": [
         "ask",
@@ -1847,6 +2014,17 @@ Every event before it happened before the session was last closed.
       "title": "Subagents",
       "type": "boolean"
     },
+    "repo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClonedRepo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Where hare-core cloned the workspace from; null when the client named the workspace"
+    },
     "type": {
       "const": "session.resumed",
       "default": "session.resumed",
@@ -1862,7 +2040,8 @@ Every event before it happened before the session was last closed.
     "write",
     "max_steps",
     "task_list",
-    "subagents"
+    "subagents",
+    "repo"
   ],
   "title": "SessionResumedEvent",
   "type": "object"
@@ -4606,6 +4785,42 @@ session.close, or hare-core shutting down, ended the session.
       "title": "ApprovalResolvedEvent",
       "type": "object"
     },
+    "ClonedRepo": {
+      "additionalProperties": false,
+      "description": "Where hare-core cloned a session's workspace from (session.create's repo).\n\nA copy of hare_code.agent.events.ClonedRepo; a unit test fails when they drift apart.",
+      "properties": {
+        "url": {
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As asked for; null: the remote's default branch",
+          "title": "Ref"
+        },
+        "commit": {
+          "description": "The commit checked out; `git diff <commit>` in the workspace shows what changed since",
+          "minLength": 1,
+          "title": "Commit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "ref",
+        "commit"
+      ],
+      "title": "ClonedRepo",
+      "type": "object"
+    },
     "Decision": {
       "enum": [
         "allow",
@@ -5231,6 +5446,17 @@ session.close, or hare-core shutting down, ended the session.
           "title": "Subagents",
           "type": "boolean"
         },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClonedRepo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where hare-core cloned the workspace from; null when the client named the workspace"
+        },
         "type": {
           "const": "session.resumed",
           "default": "session.resumed",
@@ -5246,7 +5472,8 @@ session.close, or hare-core shutting down, ended the session.
         "write",
         "max_steps",
         "task_list",
-        "subagents"
+        "subagents",
+        "repo"
       ],
       "title": "SessionResumedEvent",
       "type": "object"
@@ -5308,6 +5535,17 @@ session.close, or hare-core shutting down, ended the session.
           "title": "Subagents",
           "type": "boolean"
         },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClonedRepo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where hare-core cloned the workspace from; null when the client named the workspace"
+        },
         "type": {
           "const": "session.started",
           "default": "session.started",
@@ -5323,7 +5561,8 @@ session.close, or hare-core shutting down, ended the session.
         "write",
         "max_steps",
         "task_list",
-        "subagents"
+        "subagents",
+        "repo"
       ],
       "title": "SessionStartedEvent",
       "type": "object"

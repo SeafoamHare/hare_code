@@ -120,8 +120,16 @@ SETTINGS = dict[str, typing.Any](
     max_steps=20,
     task_list="20261216-101530-s-1a2b3c4d",
     subagents=True,
+    repo={
+        "url": "https://github.com/octocat/Hello-World.git",
+        "ref": None,
+        "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+    },
 )
-SESSION_EVENTS: list[AgentEvent] = [SessionStarted(**SETTINGS), SessionResumed(**SETTINGS)]
+SESSION_EVENTS: list[AgentEvent] = [
+    SessionStarted.model_validate(SETTINGS),
+    SessionResumed.model_validate(SETTINGS),
+]
 
 LOADED = MemoryLoaded(
     sources=(

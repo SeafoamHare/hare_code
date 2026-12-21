@@ -242,6 +242,22 @@ def test_a_line_that_is_not_a_record(capsys: pytest.CaptureFixture[str], run: Pa
     assert "hare trace: line 3: not JSON: '{oops'" in err
 
 
+def test_a_websocket_connection_shows_its_principal(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, clean_env: Path
+) -> None:
+    opened = ConnOpened(conn="c1", peer="10.0.0.7:40000", transport="ws", principal="3b1f09ac")
+    run = write_run(tmp_path, [opened])
+
+    _, out, _ = hare_trace(capsys, run)
+
+    assert out.splitlines()[1].split()[-4:] == [
+        "conn.opened",
+        "10.0.0.7:40000",
+        "ws",
+        "principal=3b1f09ac",
+    ]
+
+
 def test_a_kind_from_a_newer_hare_core_is_shown(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, clean_env: Path
 ) -> None:

@@ -1,4 +1,4 @@
-# Local single-node deployment of hare-core (Phase 1 of docs/design/cloud-native.md).
+# Local single-node deployment of hare-core (docs/design/cloud-native.md).
 #
 # Usage:
 #   make up      # build if needed, start in background, wait until healthy
@@ -12,9 +12,9 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      # Security boundary (B4): hare-core has no authentication yet and can run bash
-      # commands (ADR 0002). Bind strictly to the host loopback interface so only local
-      # clients can reach it until Phase 3 adds token authentication.
+      # Security boundary: hare-core's TCP listener has no authentication and can run
+      # bash commands (ADR 0002). Bind strictly to the host loopback interface so only
+      # local clients can reach it (remote access goes over authenticated WebSocket).
       - "127.0.0.1:${HARE_PORT:-7437}:7437"
     env_file:
       # Inject runtime secrets (e.g. NVIDIA_API_KEY) and user knobs from .env without

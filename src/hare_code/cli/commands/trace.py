@@ -290,7 +290,12 @@ def _summary(record: dict[str, Any], kind: str, seen: Seen) -> str:
         case "trace.closed":
             return f"trace.closed last_n={record.get('last_n')}"
         case "conn.opened":
-            return f"conn.opened {record.get('peer')}"
+            text = f"conn.opened {record.get('peer')}"
+            if record.get("transport") == "ws":
+                text += " ws"
+            if record.get("principal") is not None:
+                text += f" principal={record.get('principal')}"
+            return text
         case "conn.closed":
             return "conn.closed"
         case "rpc.request":

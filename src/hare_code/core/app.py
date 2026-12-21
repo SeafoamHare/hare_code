@@ -1,8 +1,11 @@
-"""`hare-core`: build the dispatch table and serve it over TCP until told to stop.
+"""`hare-core`: build the dispatch table and serve it over TCP (and, with HARE_WS_HOST,
+over WebSocket too) until told to stop.
 
 Lifecycle:
 
-    start     read config, set up logging, log the banner and the full effective config
+    start     read config, set up logging, log the banner and the full effective config;
+              with HARE_WS_HOST, read HARE_TOKENS_FILE. A file that cannot be read, or one
+              with no token when WebSocket listens beyond loopback: exit 2
     bind      address taken -> ping whoever holds it, say who that is, exit 1
     serve     until SIGINT (Ctrl+C) or SIGTERM (kill); meanwhile, close sessions that
               nobody has used for HARE_SESSION_IDLE_HOURS
@@ -19,7 +22,6 @@ last, after the connections, so the lines they send while closing are in it too.
 import argparse
 import asyncio
 import errno
-import ipaddress
 import logging
 import os
 import signal
@@ -40,6 +42,7 @@ from hare_code.config import (
     get_config,
     with_overrides,
 )
+from hare_code.core.auth import TokenFileError, TokenSet, WsGate
 from hare_code.core.dispatch import Dispatcher, DispatchTable
 from hare_code.core.handlers import make_ping_handler
 from hare_code.core.server import NULL_TAP, SocketServer
@@ -47,6 +50,7 @@ from hare_code.core.sessions import SessionRegistry
 from hare_code.core.trace import JsonlTraceWriter, Tracer, TraceTap
 from hare_code.logs import configure_logging
 from hare_code.protocol.commands import PingCommand, PongResult
+from hare_code.protocol.transport import is_loopback_host
 from hare_code.rpc_client import ClientError, RpcClient
 
 log = logging.getLogger(__name__)
@@ -58,6 +62,10 @@ PROBE_TIMEOUT_S = 1.0
 
 class AlreadyRunning(Exception):
     """The address is taken. The message says by what and what to do about it."""
+
+
+class CannotListen(Exception):
+    """The WebSocket listener (HARE_WS_HOST) could not bind; the message says where."""
 
 
 def build_dispatch_table(sessions: SessionRegistry) -> DispatchTable:
@@ -82,23 +90,6 @@ def format_uptime(ms: int) -> str:
     return f"{seconds}s"
 
 
-def is_loopback_host(host: str) -> bool:
-    """Whether `host` clearly names a loopback address, without doing DNS lookups.
-
-    Accepts any IPv4/IPv6 loopback literal (including IPv4-mapped IPv6 like
-    `::ffff:127.0.0.1`) and `localhost`. Any other hostname is treated as non-loopback
-    so unrecognised bind targets still trigger the exposure warning.
-    """
-    candidate = host.strip()
-    try:
-        addr = ipaddress.ip_address(candidate)
-    except ValueError:
-        return candidate.rstrip(".").lower() == "localhost"
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        return addr.ipv4_mapped.is_loopback
-    return addr.is_loopback
-
-
 def warn_if_non_loopback(host: str, port: int) -> None:
     """Warn when hare-core listens beyond loopback without authentication (ADR 0002)."""
     if is_loopback_host(host):
@@ -108,6 +99,30 @@ def warn_if_non_loopback(host: str, port: int) -> None:
         "anyone who can reach this port can run commands",
         extra={"host": host, "port": port},
     )
+
+
+def load_ws_gate(config: Config) -> WsGate | None:
+    """What checks each WebSocket handshake (core.auth); None when there is no WebSocket.
+
+    Raises TokenFileError when HARE_TOKENS_FILE cannot be read, or holds no token while
+    WebSocket listens beyond loopback (config already insists the file is set there).
+    """
+    if config.ws_host is None:
+        return None
+    tokens: TokenSet | None = None
+    if config.tokens_file is not None:
+        tokens = TokenSet.load(config.tokens_file)
+        if not tokens:
+            if not is_loopback_host(config.ws_host):
+                raise TokenFileError(
+                    f"{config.tokens_file} (HARE_TOKENS_FILE) holds no token hash, so no one "
+                    f"could connect to WebSocket on {config.ws_host}"
+                )
+            log.warning(
+                "HARE_TOKENS_FILE holds no token hash: every WebSocket handshake is refused",
+                extra={"tokens_file": str(config.tokens_file)},
+            )
+    return WsGate(tokens, config.ws_origins)
 
 
 async def describe_occupant(host: str, port: int) -> str:
@@ -135,6 +150,7 @@ async def serve(
     tracer: Tracer | None = None,
     rules: Sequence[Rule] = DEFAULT_RULES,
     mcp: McpHub | None = None,
+    gate: WsGate | None = None,
 ) -> None:
     """Listen on config.host:config.port until `stop` is set, then shut down gracefully.
 
@@ -145,7 +161,12 @@ async def serve(
     mcp: the MCP servers (docs/design/mcp.md 6), not started yet. They start before
     hare-core listens, so every session has them, and are closed when this returns.
 
-    Raises AlreadyRunning when the address is taken, OSError for any other bind failure.
+    With config.ws_host set, it also listens for WebSocket on config.ws_host:ws_port, and
+    gate checks each handshake (load_ws_gate(config) when not given; it may raise
+    TokenFileError).
+
+    Raises AlreadyRunning when the address is taken, OSError for any other bind failure,
+    CannotListen when the WebSocket listener cannot bind.
     """
     sessions = SessionRegistry(
         config,
@@ -156,14 +177,16 @@ async def serve(
         skills_dir=config.skills_dir,
         mcp=mcp,
     )
+    if gate is None:
+        gate = load_ws_gate(config)
     tap = TraceTap(tracer) if tracer is not None else NULL_TAP
     server = SocketServer(build_dispatcher(sessions), config.host, config.port, tap=tap)
     if mcp is None:
-        await _serve(config, stop, grace, sessions, server)
+        await _serve(config, stop, grace, sessions, server, gate)
         return
     try:
         await asyncio.to_thread(mcp.start)
-        await _serve(config, stop, grace, sessions, server)
+        await _serve(config, stop, grace, sessions, server, gate)
     finally:
         # Last: no session is left to call a server.
         await asyncio.to_thread(mcp.close)
@@ -175,6 +198,7 @@ async def _serve(
     grace: float,
     sessions: SessionRegistry,
     server: SocketServer,
+    gate: WsGate | None = None,
 ) -> None:
     try:
         await server.start()
@@ -182,8 +206,27 @@ async def _serve(
         if exc.errno == errno.EADDRINUSE:
             raise AlreadyRunning(await describe_occupant(config.host, config.port)) from exc
         raise
+    if config.ws_host is not None:
+        try:
+            await server.start_websocket(config.ws_host, config.ws_port, gate)
+        except OSError as exc:
+            await server.close()
+            raise CannotListen(
+                f"cannot listen for WebSocket on {config.ws_host}:{config.ws_port} "
+                f"(HARE_WS_HOST, HARE_WS_PORT): {exc.strerror or exc}"
+            ) from exc
 
     log.info("listening", extra={"host": config.host, "port": server.port, "pid": os.getpid()})
+    if server.ws_port is not None:
+        log.info(
+            "listening for WebSocket",
+            extra={
+                "host": config.ws_host,
+                "port": server.ws_port,
+                "token": "required" if gate is not None and gate.needs_token else "none",
+                "origins": list(config.ws_origins),
+            },
+        )
     warn_if_non_loopback(config.host, server.port)
     closing_unused = asyncio.create_task(sessions.close_unused_forever())
     try:
@@ -221,12 +264,16 @@ def install_signal_handlers(stop: asyncio.Event) -> None:
 
 
 async def _main(
-    config: Config, tracer: Tracer | None, rules: Sequence[Rule], servers: Sequence[ServerConfig]
+    config: Config,
+    tracer: Tracer | None,
+    rules: Sequence[Rule],
+    servers: Sequence[ServerConfig],
+    gate: WsGate | None,
 ) -> None:
     stop = asyncio.Event()
     install_signal_handlers(stop)
     mcp = agent_setup.mcp_hub(config, servers) if servers else None
-    await serve(config, stop, tracer=tracer, rules=rules, mcp=mcp)
+    await serve(config, stop, tracer=tracer, rules=rules, mcp=mcp, gate=gate)
 
 
 def _parser(base: Config) -> argparse.ArgumentParser:
@@ -277,6 +324,12 @@ def run(argv: list[str] | None = None) -> int:
         print(f"hare-core: cannot open the log file in {config.log_dir}: {exc}", file=sys.stderr)
         return 2
 
+    try:
+        gate = load_ws_gate(config)
+    except TokenFileError as exc:
+        log.error("cannot start: %s", exc)
+        return 2
+
     trace_writer: JsonlTraceWriter | None = None
     if config.trace_dir is not None:
         try:
@@ -300,8 +353,8 @@ def run(argv: list[str] | None = None) -> int:
 
     tracer = Tracer(trace_writer) if trace_writer is not None else None
     try:
-        asyncio.run(_main(config, tracer, rules, servers))
-    except AlreadyRunning as exc:
+        asyncio.run(_main(config, tracer, rules, servers, gate))
+    except (AlreadyRunning, CannotListen) as exc:
         log.error("cannot start: %s", exc)
         return 1
     except OSError as exc:

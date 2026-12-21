@@ -154,6 +154,7 @@ def test_session_create_defaults() -> None:
     command = SessionCreateCommand.model_validate({"workspace": "/work"})
     assert command.model_dump(mode="json") == {
         "workspace": "/work",
+        "repo": None,
         "llm": "echo",
         "model": None,
         "max_steps": None,
@@ -172,11 +173,31 @@ def test_session_create_defaults() -> None:
         pytest.param({"workspace": "/w", "model": ""}, id="empty-model"),
         pytest.param({"workspace": "/w", "max_steps": 0}, id="zero-max-steps"),
         pytest.param({"workspace": "/w", "api_key": "k"}, id="api-key-is-never-sent"),
+        pytest.param(
+            {"workspace": "/w", "repo": {"url": "https://h/r.git"}}, id="workspace-and-repo"
+        ),
+        pytest.param({"repo": {"url": ""}}, id="empty-repo-url"),
+        pytest.param({"repo": {"url": "https://h/r.git", "ref": ""}}, id="empty-ref"),
+        pytest.param({"repo": {"url": "https://h/r.git", "depth": 1}}, id="unknown-repo-field"),
     ],
 )
 def test_session_create_rejects_invalid(params: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         SessionCreateCommand.model_validate(params)
+
+
+def test_session_create_with_a_repo_instead_of_a_workspace() -> None:
+    command = SessionCreateCommand.model_validate(
+        {"repo": {"url": "https://github.com/octocat/Hello-World.git", "ref": "v1"}}
+    )
+    assert command.workspace is None
+    assert command.repo is not None
+    assert (command.repo.url, command.repo.ref) == (
+        "https://github.com/octocat/Hello-World.git",
+        "v1",
+    )
+    # The rules of what may be cloned are hare-core's (core.workspaces), not the schema's.
+    assert SessionCreateCommand.model_validate({"repo": {"url": "file:///etc"}}).repo
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,12 @@
-"""A whole turn over TCP: session.create, session.subscribe, turn.start, events, session.close."""
+"""A whole turn: session.create, session.subscribe, turn.start, events, session.close.
+
+The turn and the replay run over both transports, TCP and WebSocket: the same requests
+must bring the same results (docs/design/cloud-native-phase3.md 5.3).
+"""
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import JsonValue
@@ -12,6 +17,7 @@ from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
 from hare_code.core.server import SocketServer
 from hare_code.protocol.commands import (
     EmptyResult,
+    RepoSource,
     SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
@@ -27,8 +33,18 @@ from hare_code.protocol.events import (
     TurnStartedEvent,
     parse_server_line,
 )
-from hare_code.protocol.transport import MAX_LINE_BYTES
-from hare_code.rpc_client import RpcCallError, RpcClient
+from hare_code.protocol.transport import MAX_LINE_BYTES, WsEndpoint
+from hare_code.rpc_client import EventHandler, RpcCallError, RpcClient
+
+TRANSPORTS = pytest.mark.parametrize("transport", ["tcp", "ws"])
+
+
+async def connect(
+    server: SocketServer, transport: str, ws: WsEndpoint, on_event: EventHandler | None = None
+) -> RpcClient:
+    """A client of agent_server over "tcp" or "ws" (its WebSocket listener, at ws)."""
+    endpoint = ws if transport == "ws" else None
+    return await RpcClient.connect("127.0.0.1", server.port, on_event=on_event, ws=endpoint)
 
 
 class Inbox:
@@ -61,17 +77,33 @@ def workspace(tmp_path: Path) -> Path:
     return path
 
 
-async def create(client: RpcClient, workspace: Path) -> SessionCreatedResult:
-    command = SessionCreateCommand(workspace=str(workspace))
+@pytest.fixture
+def where(transport: str, workspace: Path, git_host: Any) -> Path | str:
+    """Over WebSocket, a repo with the same README: a path is refused there."""
+    if transport == "tcp":
+        return workspace
+    return str(git_host.publish({"README.md": (workspace / "README.md").read_text()}))
+
+
+async def create(client: RpcClient, workspace: Path | str) -> SessionCreatedResult:
+    if isinstance(workspace, Path):
+        command = SessionCreateCommand(workspace=str(workspace))
+    else:
+        command = SessionCreateCommand(repo=RepoSource(url=workspace))
     return await client.call(SessionCreateCommand.METHOD, command, SessionCreatedResult)
 
 
-async def test_a_turn_over_tcp(
-    agent_server: SocketServer, workspace: Path, session_dir: Path
+@TRANSPORTS
+async def test_a_turn(
+    agent_server: SocketServer,
+    where: Path | str,
+    session_dir: Path,
+    transport: str,
+    ws_endpoint: WsEndpoint,
 ) -> None:
     inbox = Inbox()
-    async with await RpcClient.connect("127.0.0.1", agent_server.port, on_event=inbox) as client:
-        created = await create(client, workspace)
+    async with await connect(agent_server, transport, ws_endpoint, inbox) as client:
+        created = await create(client, where)
         session_id = created.session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)
         await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
@@ -106,17 +138,17 @@ async def test_a_turn_over_tcp(
     assert recorded == ["session.started", *inbox.kinds]
 
 
+@TRANSPORTS
 async def test_another_connection_can_watch_and_replay(
-    agent_server: SocketServer, workspace: Path
+    agent_server: SocketServer, where: Path | str, transport: str, ws_endpoint: WsEndpoint
 ) -> None:
     driver = Inbox()
     watcher = Inbox()
-    port = agent_server.port
     async with (
-        await RpcClient.connect("127.0.0.1", port, on_event=driver) as client,
-        await RpcClient.connect("127.0.0.1", port, on_event=watcher) as other,
+        await connect(agent_server, transport, ws_endpoint, driver) as client,
+        await connect(agent_server, transport, ws_endpoint, watcher) as other,
     ):
-        session_id = (await create(client, workspace)).session_id
+        session_id = (await create(client, where)).session_id
         subscribe = SessionSubscribeCommand(session_id=session_id)
         await client.call(SessionSubscribeCommand.METHOD, subscribe, SubscribedResult)
         start = TurnStartCommand(session_id=session_id, text="hello")

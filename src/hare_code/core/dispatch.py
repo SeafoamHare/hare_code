@@ -58,6 +58,11 @@ class Connection(Protocol):
         """The connection's name in logs and traces ("c3"); approval.resolved's `by`."""
         ...
 
+    @property
+    def remote(self) -> bool:
+        """It came in over WebSocket, so its requests are capped (ADR 0010)."""
+        ...
+
     def follow(self, session_id: str) -> Callable[[Record], None]:
         """An EventBus handler that sends that session's records to this connection."""
         ...

@@ -148,8 +148,8 @@ class OpenAIChatLLM:
 
     async def _post(self, request: dict[str, Any]) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"}
-        # One client per call: `hare chat` runs each turn in its own event loop, and a
-        # client must not outlive the loop it was used in.
+        # One client per call: `hare chat --local` runs each turn in its own event loop,
+        # and a client must not outlive the loop it was used in.
         async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
             # Built once, so every attempt sends the same bytes, and observe sees exactly them.
             http_request = client.build_request("POST", self._url, json=request, headers=headers)

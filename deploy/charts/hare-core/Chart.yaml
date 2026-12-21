@@ -1,6 +1,6 @@
 apiVersion: v2
 name: hare-core
-description: Single-replica hare-core deployment for Kubernetes (Phase 2).
+description: Single-replica hare-core deployment for Kubernetes, reachable over an authenticated WebSocket.
 type: application
 version: 0.1.0
 appVersion: "0.0.1"

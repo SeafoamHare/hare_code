@@ -59,6 +59,7 @@ from hare_code.protocol.events import (
     TurnStartedEvent,
     call_key,
 )
+from hare_code.protocol.transport import WsEndpoint
 from hare_code.rpc_client import AgentUnavailable, ClientError, EventHandler, RpcClient
 
 TURN_ENDS = (TurnFinishedEvent, TurnFailedEvent, TurnCancelledEvent)
@@ -97,18 +98,24 @@ class RemoteSession:
         on_event: EventHandler,
         timeout: float = 5.0,
         ask: Ask | None = None,
+        ws: WsEndpoint | None = None,
+        open_timeout: float | None = None,
     ) -> Self:
         """Connect, create (or resume) the session, subscribe to its events.
+
+        open_timeout: for session.create, which waits for a clone.
 
         Raises what RpcClient raises: AgentUnavailable when hare-core is not there,
         RpcCallError when it refuses the session (LLM_UNAVAILABLE, INVALID_PARAMS, and
         for a resume SESSION_NOT_FOUND, SESSION_OPEN).
         """
         session = cls(on_event, timeout, ask)
-        client = await RpcClient.connect(host, port, timeout, on_event=session._receive)
+        client = await RpcClient.connect(host, port, timeout, on_event=session._receive, ws=ws)
         session._client = client
         try:
-            session._created = await session._call(command.METHOD, command, SessionCreatedResult)
+            session._created = await client.call(
+                command.METHOD, command, SessionCreatedResult, open_timeout or timeout
+            )
             # From the opening on: what the session read (memory.loaded) is shown first.
             subscribe = SessionSubscribeCommand(
                 session_id=session.session_id, since_seq=session.created.opened_seq

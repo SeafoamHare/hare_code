@@ -50,6 +50,10 @@ class ConnOpened(_Record):
     kind: Literal["conn.opened"] = "conn.opened"
     conn: str
     peer: str  # the client's address: its port is the client's own end of the connection
+    transport: Literal["tcp", "ws"] = "tcp"
+    # Which token a WebSocket connection showed: the start of its hash, never the token
+    # (docs/adr/0008-websocket-and-token-auth.md). None: TCP, or WebSocket without tokens.
+    principal: str | None = None
 
 
 class ConnClosed(_Record):

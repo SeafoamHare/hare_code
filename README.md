@@ -36,19 +36,28 @@ make up
 uv run hare chat --workspace /workspace
 ```
 
-`hare-core` 能執行指令但還沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0006](docs/adr/0006-run-hare-core-in-a-container.md)。
+`hare-core` 能執行指令，而 TCP 沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0006](docs/adr/0006-run-hare-core-in-a-container.md)。
 怎麼帶金鑰、換 workspace、資料放在哪裡，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行)。
 
 在本機 Kubernetes（kind）上執行需要 kind、kubectl 和 Helm：
 
 ```bash
-make k8s-up
+TOKEN_OUT=~/.hare/token make k8s-up        # 也裝好 Gateway 與憑證；第一次產生 token 寫進這個檔案
 make k8s-forward                            # 另開終端機執行 uv run hare ping / hare chat --workspace /workspace
 ```
 
-安全邊界與 StatefulSet 的取捨見 [ADR 0007](docs/adr/0007-run-hare-core-on-kubernetes.md)，操作與排查見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行)；整體路線見[雲原生改造計畫](docs/design/cloud-native.md)。
+不經 `kubectl`、從叢集外連線時，走 Gateway 和必須驗證的 WebSocket（`/etc/hosts` 要有 `127.0.0.1 hare.local`）：
 
-目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 上的 JSON-RPC 2.0 連上它，
+```bash
+make k8s-ca                                 # 寫出 hare-ca.crt
+uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token \
+    --repo https://github.com/octocat/Hello-World.git
+```
+
+安全邊界與 StatefulSet 的取捨見 [ADR 0007](docs/adr/0007-run-hare-core-on-kubernetes.md)，遠端連線的驗證、workspace 與權限上限見 [ADR 0008](docs/adr/0008-websocket-and-token-auth.md)～[0010](docs/adr/0010-remote-connections-have-a-permission-cap.md)；
+操作與排查見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行)（[從 K8s 連線](docs/RUNBOOK.md#從-k8s-連線)）；整體路線見[雲原生改造計畫](docs/design/cloud-native.md)。
+
+目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 或 WebSocket 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
 工具有讀檔的 `read_file`、看目錄的 `list_dir`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
 AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
@@ -283,7 +292,8 @@ Enter 在看著的 session 開始一輪（還沒有 session 時會先建立一�
 | `make verify` | 完整驗收：`uv sync --locked` → ruff → mypy strict → 單元測試 → 整合測試 → e2e 測試 → 文件檢查。CI 把每一項拆成獨立的檢查 |
 | `make up`、`make down` | 在容器裡啟動、停止 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行) |
 | `make smoke` | 建映像，對容器跑端到端測試；需要 Docker，所以不在 `verify` 裡 |
-| `make k8s-up`、`make k8s-forward`、`make k8s-down` | 在本機 kind 叢集安裝、連線、移除 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行) |
+| `make k8s-up`、`make k8s-forward`、`make k8s-down` | 在本機 kind 叢集安裝（含 Gateway 與憑證）、連線、移除 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行) |
+| `make k8s-token`、`make k8s-ca` | 換一把新的 token（只把雜湊交給叢集）、寫出給 `--ca-file` 用的 CA，見 [RUNBOOK](docs/RUNBOOK.md#從-k8s-連線) |
 | `make k8s-smoke` | 在獨立的 kind 叢集跑 K8s 端到端測試；需要 Docker、kind、kubectl、Helm，所以不在 `verify` 裡 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
@@ -312,7 +322,7 @@ src/hare_code/
     mcp/          MCP server：client.py 用 stdio 跟一個 server 說話，adapter.py 把它的工具變成 Tool，
                   hub.py 在自己的 thread 上管理這個 process 的所有 server
     tasks/        任務清單：模型、依賴規則、一個任務一個 JSON 檔的 TaskStore
-  core/         agent（hare-core）：TCP server、分派、每條連線的寫出者、session 與全域概覽
+  core/         agent（hare-core）：TCP 與 WebSocket server、token 驗證、分派、每條連線的寫出者、session、git clone 與全域概覽
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
   tui/          hare tui：controller.py 管做什麼，scrollback.py 用 prompt_toolkit 顯示
   rpc_client.py 所有 client 共用的連線與呼叫
@@ -320,12 +330,16 @@ src/hare_code/
   config.py     環境變數與 .env
   logs.py       log 格式（text／json）與輸出（stderr＋滾動檔案）
 deploy/
-  kind/cluster.yaml    本機 kind 叢集設定（節點映像固定 digest）
-  charts/hare-core/    Helm chart（StatefulSet、雙 PVC、ConfigMap、exec 探針）
+  kind/cluster.yaml    本機 kind 叢集設定（節點映像固定 digest，節點 443 對應主機 127.0.0.1:8443）
+  kind/cluster-smoke.yaml  make k8s-smoke 用的叢集設定（沒有 port 對應）
+  gateway/             Envoy Gateway 的 Gateway 與 cert-manager 的自簽 CA、憑證
+  charts/hare-core/    Helm chart（StatefulSet、雙 PVC、ConfigMap、exec 探針、HTTPRoute、NetworkPolicy）
 scripts/
   gen_protocol_doc.py  產生 docs/WIRE_PROTOCOL.md
   smoke.sh             容器的端到端測試（make smoke）
   smoke-k8s.sh         本機 K8s 的端到端測試（make k8s-smoke）
+  k8s-gateway.sh       安裝 cert-manager、Envoy Gateway 與 deploy/gateway/（make k8s-up）
+  k8s-token.sh         產生 token、把雜湊寫進 Secret（make k8s-token）
 ```
 
 ## 文件
@@ -347,5 +361,5 @@ scripts/
 - [Subagents](docs/design/subagents.md)：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
 - [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)、[0007 在 Kubernetes 上執行 hare-core](docs/adr/0007-run-hare-core-on-kubernetes.md)
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)、[0007 在 Kubernetes 上執行 hare-core](docs/adr/0007-run-hare-core-on-kubernetes.md)、[0008 必須驗證的 WebSocket](docs/adr/0008-websocket-and-token-auth.md)、[0009 workspace 從 git clone](docs/adr/0009-workspace-from-git.md)、[0010 遠端連線的權限上限](docs/adr/0010-remote-connections-have-a-permission-cap.md)
 - 封存：[`hare ping` 一次往返](docs/archive/ping-round-trip.md)，S0 的教學圖解

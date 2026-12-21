@@ -1,4 +1,8 @@
-"""TCP server speaking newline-delimited JSON-RPC (docs/adr/0002-tcp-ndjson-transport.md).
+"""TCP server speaking newline-delimited JSON-RPC (docs/adr/0002-tcp-ndjson-transport.md),
+and, after start_websocket, the same JSON-RPC over WebSocket (protocol.transport_ws).
+
+Both listeners feed one loop (_serve) through LineReader / LineWriter, so a connection
+behaves the same whatever carries it, and shutdown treats every connection alike.
 
 Owns connections and framing only. It never looks inside a message: every complete
 line goes to the Dispatcher, and whatever comes back is sent as one line (nothing, for a
@@ -12,7 +16,14 @@ make the browser POST a text body to a local port, without asking and without be
 to read the answer. The HTTP headers would only be bad lines, each answered with an error,
 and then the body's lines would run as requests. An HTTP request never starts with `{`, so
 such a connection is closed after its first line. This is not authentication: any program
-on this machine can still connect.
+on this machine can still connect. A WebSocket connection gets the same check; what guards
+it against web pages is the handshake.
+
+A WebSocket handshake is checked before the connection is upgraded (core.auth.WsGate,
+docs/adr/0008-websocket-and-token-auth.md): an Origin that is not allowed gets HTTP 403,
+a missing or unknown token HTTP 401. Such a connection never reaches _serve, so the
+Dispatcher, the forwarder and the tap never see it; it gets one line in the log. One that
+gets in is known by its principal from then on (Peer).
 
 Shutdown (`close`) is graceful: stop accepting, drop idle connections at once, let a
 request already being handled finish and send its reply (up to `grace` seconds), then
@@ -28,20 +39,60 @@ import asyncio
 import functools
 import itertools
 import logging
+import weakref
+from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Literal, Protocol
 
+from websockets.asyncio.server import Server as WsServer
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.http11 import Request, Response
+
+from hare_code.core.auth import WsGate
 from hare_code.core.dispatch import Dispatcher
 from hare_code.core.forwarder import EventForwarder
-from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT, MAX_LINE_BYTES
+from hare_code.protocol.transport import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    MAX_LINE_BYTES,
+    LineReader,
+    LineTooLong,
+    LineWriter,
+    TcpLineReader,
+    TcpLineWriter,
+)
+from hare_code.protocol.transport_ws import SERVER_LOG, WsLineReader, WsLineWriter
 
 log = logging.getLogger(__name__)
+
+type Transport = Literal["tcp", "ws"]
+
+
+@dataclass(frozen=True)
+class Peer:
+    """Who is on the other end of a connection.
+
+    address: the client's (host, port), as the socket gives it.
+    principal: for WebSocket with tokens, the token it showed (core.auth); else None.
+    """
+
+    address: object
+    transport: Transport
+    principal: str | None = None
+
+    def __str__(self) -> str:
+        address = self.address
+        if isinstance(address, tuple) and len(address) >= 2:
+            address = f"{address[0]}:{address[1]}"
+        text = f"{address}" if self.transport == "tcp" else f"ws {address}"
+        return text if self.principal is None else f"{text} as {self.principal}"
 
 
 class LineTap(Protocol):
     """Hears the connections' traffic. Called inline, so each call must be quick and must
     not raise."""
 
-    def opened(self, conn: str, peer: object) -> None: ...
+    def opened(self, conn: str, peer: Peer) -> None: ...
 
     def line(self, conn: str, direction: Literal["in", "out"], line: bytes) -> None:
         """One line without its newline: "in" as read, "out" once written to the socket."""
@@ -51,7 +102,7 @@ class LineTap(Protocol):
 
 
 class _NullTap:
-    def opened(self, conn: str, peer: object) -> None:
+    def opened(self, conn: str, peer: Peer) -> None:
         pass
 
     def line(self, conn: str, direction: Literal["in", "out"], line: bytes) -> None:
@@ -79,6 +130,12 @@ class SocketServer:
         self._tap = tap
         self._conn_ids = itertools.count(1)
         self._server: asyncio.Server | None = None
+        self._ws_server: WsServer | None = None
+        self._gate = WsGate()
+        # What the handshake found, for the handler that runs once it succeeded.
+        self._principals: weakref.WeakKeyDictionary[ServerConnection, str] = (
+            weakref.WeakKeyDictionary()
+        )
         self._closing = False
         # One task per connection; the busy ones are between reading a line and queuing its reply.
         self._connections: set[asyncio.Task[object]] = set()
@@ -97,6 +154,36 @@ class SocketServer:
             raise RuntimeError("server not started")
         return int(self._server.sockets[0].getsockname()[1])
 
+    async def start_websocket(self, host: str, port: int, gate: WsGate | None = None) -> None:
+        """Also accept WebSocket connections on host:port; call after start().
+
+        gate decides each handshake (core.auth). The default asks for no token and only
+        refuses browsers (an Origin header): hare-core allows that on loopback only.
+
+        Raises OSError (e.g. EADDRINUSE) if the address is taken. `websockets` pings every
+        20 seconds, its default: a proxy in front (a Gateway) cuts a connection idle for
+        longer than its own timeout (300 s for Envoy).
+        """
+        if self._server is None:
+            raise RuntimeError("start() the TCP listener first")
+        if gate is not None:
+            self._gate = gate
+        self._ws_server = await serve(
+            self._handle_websocket,
+            host,
+            port,
+            max_size=MAX_LINE_BYTES,
+            process_request=self._check_handshake,
+            logger=SERVER_LOG,
+        )
+
+    @property
+    def ws_port(self) -> int | None:
+        """The bound WebSocket port, or None when there is no WebSocket listener."""
+        if self._ws_server is None:
+            return None
+        return int(self._ws_server.sockets[0].getsockname()[1])
+
     async def close(self, grace: float = 0.0) -> None:
         """Stop accepting, finish in-flight requests within `grace` seconds, close everything."""
         if self._server is None or self._closing:
@@ -104,6 +191,10 @@ class SocketServer:
         self._closing = True
         await self._stop_accepting()
         self._server.close()
+        if self._ws_server is not None:
+            # Not close_connections: like TCP, an in-flight request gets its grace period.
+            # The connections are closed below, through the same path as TCP's.
+            self._ws_server.close(close_connections=False)
 
         for task in self._connections - self._busy:
             task.cancel()
@@ -120,6 +211,8 @@ class SocketServer:
         if self._connections:
             await asyncio.gather(*self._connections, return_exceptions=True)
         await self._server.wait_closed()
+        if self._ws_server is not None:
+            await self._ws_server.wait_closed()
 
     async def _stop_accepting(self) -> None:
         """Stop taking connections off the listener, keeping the ones already taken.
@@ -135,14 +228,56 @@ class SocketServer:
         """
         assert self._server is not None
         loop = asyncio.get_running_loop()
-        for sock in self._server.sockets:
+        # websockets' Server sits on an asyncio.Server too: the same race, the same fix.
+        listening = [*self._server.sockets]
+        if self._ws_server is not None:
+            listening += self._ws_server.sockets
+        for sock in listening:
             loop.remove_reader(sock.fileno())
         await asyncio.sleep(0)
 
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        peer = writer.get_extra_info("peername")
+        """asyncio's callback for each accepted TCP connection."""
+        await self._serve(
+            TcpLineReader(reader),
+            TcpLineWriter(writer),
+            Peer(writer.get_extra_info("peername"), "tcp"),
+        )
+
+    def _check_handshake(self, connection: ServerConnection, request: Request) -> Response | None:
+        """websockets' process_request: None lets the handshake go on, a Response refuses it.
+
+        Never logs or answers with the request's headers: Authorization holds the token.
+        """
+        verdict = self._gate.check(
+            request.headers.get("Origin"), request.headers.get("Authorization")
+        )
+        if verdict.status is None:
+            if verdict.principal is not None:
+                self._principals[connection] = verdict.principal
+            return None
+        log.warning(
+            "refused a WebSocket handshake from %s: %s",
+            Peer(connection.remote_address, "ws"),
+            verdict.reason,
+            extra={"status": int(verdict.status)},
+        )
+        response = connection.respond(
+            verdict.status, f"{verdict.status.phrase}: {verdict.reason}\n"
+        )
+        if verdict.status == HTTPStatus.UNAUTHORIZED:
+            response.headers["WWW-Authenticate"] = 'Bearer realm="hare-core"'
+        return response
+
+    async def _handle_websocket(self, connection: ServerConnection) -> None:
+        """websockets' handler for each connection whose handshake succeeded."""
+        peer = Peer(connection.remote_address, "ws", self._principals.pop(connection, None))
+        await self._serve(WsLineReader(connection), WsLineWriter(connection), peer)
+
+    async def _serve(self, reader: LineReader, writer: LineWriter, peer: Peer) -> None:
+        """Run one connection until it ends, whatever carries its lines."""
         task = asyncio.current_task()
         assert task is not None
         if self._closing:
@@ -152,21 +287,29 @@ class SocketServer:
         self._connections.add(task)
         conn = f"c{next(self._conn_ids)}"
         forwarder = EventForwarder(
-            writer, peer=peer, name=conn, on_written=functools.partial(self._tap.line, conn, "out")
+            writer,
+            peer=peer,
+            name=conn,
+            remote=peer.transport == "ws",
+            on_written=functools.partial(self._tap.line, conn, "out"),
         )
-        log.info("connection opened: %s", peer, extra={"conn": conn})
+        log.info(
+            "connection opened: %s",
+            peer,
+            extra={"conn": conn, "transport": peer.transport, "principal": peer.principal},
+        )
         self._tap.opened(conn, peer)
         opened = False  # has a first line that is a JSON object arrived?
         try:
             while not self._closing:
                 await forwarder.wait_for_room()
                 try:
-                    line = await reader.readline()
-                except ValueError:
-                    # No newline within the StreamReader limit: framing is lost, so drop the link.
+                    line = await reader.read_line()
+                except LineTooLong:
+                    # Where the message ends is lost, so drop the link.
                     log.warning("line from %s exceeds the read limit; closing", peer)
                     break
-                if not line:
+                if line is None:
                     break  # EOF
                 if not line.strip():
                     continue

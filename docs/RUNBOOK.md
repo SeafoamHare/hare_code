@@ -6,6 +6,11 @@
 |---|---|---|
 | `HARE_HOST` | `127.0.0.1` | `hare-core` 監聽、`hare` 連線的位址 |
 | `HARE_PORT` | `7437` | 同上的 port，0–65535 |
+| `HARE_WS_HOST` | 空白（不聽） | `hare-core` 另外用 WebSocket 監聽的位址，`hare --url ws://...`／`wss://...` 連它。loopback 以外的位址一定要有 `HARE_TOKENS_FILE`，而且檔案裡至少有一個雜湊，否則拒絕啟動（結束碼 2）。見 [ADR 0008](adr/0008-websocket-and-token-auth.md) |
+| `HARE_WS_PORT` | `7438` | 同上的 port，0–65535 |
+| `HARE_TOKENS_FILE` | 空白（不要 token） | `hare-core` 允許的 token 的 SHA-256 雜湊，一行一個（可以有多個，方便輪替），空行和 `#` 開頭的行略過；**放雜湊，不放 token 本身**。只在啟動時讀，換了要重啟。設了之後每個 WebSocket 握手都要帶對的 token，否則 HTTP 401；檔案讀不到或格式錯誤就拒絕啟動（結束碼 2）。產生方法見[從遠端連線](#從遠端連線) |
+| `HARE_WS_ORIGINS` | 空白 | WebSocket 握手允許的 `Origin`，逗號分隔，例如 `https://hare.example`。瀏覽器一定會送 `Origin`，`hare` 不送；空白代表帶 `Origin` 的握手一律 HTTP 403，用來擋網頁冒用瀏覽器連進來 |
+| `HARE_TOKEN` | 空白 | `hare --url` 連 WebSocket 時出示的 token（放在 `Authorization` header）；`--token-file` 優先。沒有 `--token` 參數，因為命令列參數會出現在 `ps` 和 shell 歷史裡 |
 | `HARE_LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR`，大小寫不拘 |
 | `HARE_LOG_FORMAT` | `text` | `text` 給人看，`json` 一行一個物件給機器讀；stderr 和檔案用同一種 |
 | `HARE_LOG_DIR` | `~/.hare/logs` | 滾動 log 檔放這裡（`hare-core.log`）；設成空字串就只寫 stderr |
@@ -23,6 +28,9 @@
 | `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
 | `HARE_MCP_CONFIG` | `~/.hare/mcp.toml` | 要啟動哪些 MCP server，模型就能用它們的工具。設成空字串就關閉；檔案不存在也一樣。和 `HARE_RULES` 一樣，`hare-core` 啟動時、`hare chat --local` 開始時讀一次，改了要重啟。透過 `hare-core` 時，server 在 `hare-core` 那邊執行。見下面的 [MCP](#mcp) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）不會傳給指令。這只防止不小心洩漏：指令和 `hare-core` 是同一個使用者，刻意去讀仍然拿得到（例如 Linux 的 `/proc/<pid>/environ`，或 `.env` 檔） |
+| `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | 經 WebSocket 建立或恢復的 session，`bash`、`write_file` 最多能拿到什麼（`off` < `ask` < `allow`）。`--bash allow` 超過就拒絕（`hare: --bash allow: ...`）；`HARE_BASH` 或 session 檔記下的值超過時降為這個值。TCP 不受限。見[從遠端連線](#從遠端連線)與 [ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md) |
+| `HARE_CLONE_DIR` | （空） | `hare chat --repo` 的 repo clone 到哪裡：每個 session 一個 `<這裡>/<session id>/repo`。設成空字串（預設）就不接受 `--repo`。K8s 裡是 `/workspace`。見下面的 [從 git repo 開始](#從-git-repo-開始) |
+| `HARE_CLONE_TIMEOUT` | `120` | 一次 clone 最多幾秒，超過就停下來、刪掉。`hare chat --repo` 等 session 的時間是這個值加上 `--timeout`，所以 client 那邊的值也要跟著調 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_SUBAGENTS` | `true` | 新的 session 能不能把工作交給子 agent（`agent` 和 `agent_result` 工具，角色有 planner、executor、reviewer）。`false` 就關閉。恢復的 session 照它開始時的設定，所以這之前的 session 檔恢復後也沒有子 agent。`hare chat --local` 的子 agent 不能在背景跑。透過 `hare-core` 時看 `hare-core` 的設定。見 [子 agent](#子-agent) |
@@ -140,7 +148,8 @@ cp .env.example .env
 `hare tui` 連到 `hare-core`（`core.subscribe`），把看著的那個 session 的過程印進終端機的捲動紀錄，
 最下面三行是輸入列、狀態列（看著的 session、LLM、workspace，以及各狀態的 session 數）、按鍵提示（[設計](design/tui-scrollback.md)）。
 它接受和 `hare chat` 一樣的 `--host`、`--port`、`--timeout`，
-以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`、`--bash`、`--write`，後面這幾個用在它自己建立的 session。
+以及 `--llm`、`--model`、`--workspace`、`--repo`、`--ref`、`--max-steps`、`--no-record`、`--bash`、`--write`，後面這幾個用在它自己建立的 session。
+有 `--repo` 時，Enter 或 `/new` 建立的每個 session 都各自 clone 一份（見[從 git repo 開始](#從-git-repo-開始)）；經 `--url` 連線時，要建立 session 一定要給 `--repo`。
 
 | 按鍵或指令 | 作用 |
 |---|---|
@@ -257,6 +266,28 @@ uv run hare chat --local --resume ~/.hare/sessions/20261216-101530-4242.jsonl
 chmod 700 ~/.hare/sessions && chmod 600 ~/.hare/sessions/*.jsonl
 ```
 
+#### 從 git repo 開始
+
+`hare-core` 不在你的機器上時，它看不到你的目錄。這時改用 `--repo`，讓 `hare-core` 為這個 session 自己 clone 一份公開的 repo，模型在那份 clone 裡工作（[ADR 0009](adr/0009-workspace-from-git.md)）：
+
+```bash
+uv run hare chat --repo https://github.com/octocat/Hello-World.git
+uv run hare chat --repo https://github.com/octocat/Hello-World.git --ref v1.0   # 分支、tag 或 commit
+```
+
+- `hare-core` 要設 `HARE_CLONE_DIR`，否則回 `hare: --repo: hare-core clones no repos`。每個 session clone 到 `<HARE_CLONE_DIR>/<session id>/repo`，第一行的 `workspace` 就是這個路徑。
+- 只接受 `https://` 的公開 repo，網址不能帶帳號密碼、`?` 或 `#`；`--ref` 不能以 `-` 開頭。私人 repo 還不支援。
+- clone 完才開始對話，最多等 `HARE_CLONE_TIMEOUT` 秒。失敗時（`hare: --repo: ...` 說明是 repo 不存在、`--ref` 不存在、連不上、逾時還是磁碟滿了）什麼都不留下，結束碼 2。
+- `--resume` 接回同一份 clone，不重新 clone，模型沒提交的修改都還在；clone 被刪掉的 session 接不回來。session 檔記下 clone 的網址、ref 和 commit，`git diff <commit>` 看得出模型改了什麼。
+- git 的環境變數和 bash 一樣只有白名單（加上 `HARE_BASH_ENV`），拿不到 `NVIDIA_API_KEY`；不讀任何 git 設定檔，不 clone submodule。自己架的 git server 用自簽憑證時，把 CA 交給 git：`HARE_BASH_ENV=GIT_SSL_CAINFO` 加上 `GIT_SSL_CAINFO=/path/ca.pem`。
+- repo 裡的 `HARE.md`、`.hare/skills` 會讀，但規則只來自 `HARE_RULES`，repo 改不了。`hare tui --repo` 也一樣，每個新 session 各自 clone 一份。
+- 不會自動清理：session 結束後 clone 還在，`--resume` 才接得回來。磁碟快滿時，刪掉不再需要的 session 目錄：
+
+```bash
+du -sh "$HARE_CLONE_DIR"/*                     # 每個 session 佔多少
+rm -rf "$HARE_CLONE_DIR"/s-1a2b3c4d            # 這個 session 就不能再 --resume
+```
+
 ### 生命週期
 
 | 階段 | 做什麼 |
@@ -359,7 +390,7 @@ $ hare trace -s s-1e568c55 -l ipc
 | kind | 什麼時候 | 用來串連的欄位 |
 |---|---|---|
 | `trace.started`、`trace.closed` | 一次 run 的開頭與結尾 | `pid`、`last_n` |
-| `conn.opened`、`conn.closed` | 連線開、關 | `conn`（`c1`、`c2`…，和 log 的 `conn` 欄位相同） |
+| `conn.opened`、`conn.closed` | 連線開、關 | `conn`（`c1`、`c2`…，和 log 的 `conn` 欄位相同）；`conn.opened` 另有 `transport`（`tcp` 或 `ws`）與 `principal`（帶 token 的 WebSocket 連線，token 雜湊的前 8 碼） |
 | `rpc.request`、`rpc.notification` | 收到一行請求 | `conn` + `id` |
 | `rpc.response` | 寫出一行回應 | `conn` + `id` |
 | `event` | session 的 EventBus 發出事件 | `session_id` + `seq`，另有 `turn`、`step` |
@@ -876,14 +907,16 @@ uv run hare chat --workspace /workspace     # --workspace 是 Pod 裡的路徑
 
 | 指令 | 做什麼 |
 |---|---|
-| `make k8s-up` | 建立 `hare` kind 叢集（若不存在）、建映像並以映像 ID 標 tag 載入、建立 `restricted` namespace 並 `helm upgrade --install --wait`。改了程式碼或 chart 再跑一次即可更新 |
+| `make k8s-up` | 建立 `hare` kind 叢集（若不存在）；裝 cert-manager、Envoy Gateway 與 `deploy/gateway/`；建立 `restricted` namespace；token 的 Secret 不存在時先執行 `make k8s-token`；建映像並以映像 ID 標 tag 載入；`helm upgrade --install --wait`。改了程式碼或 chart 再跑一次即可更新 |
+| `make k8s-token` | 產生新的 token（只印這一次，或設 `TOKEN_OUT=<檔案>` 寫進檔案），把它的雜湊寫進 Secret `hare-auth`、重啟 Pod；舊的 token 隨即失效。見[從 K8s 連線](#從-k8s-連線) |
+| `make k8s-ca` | 把 Gateway 憑證的 CA 寫成 `hare-ca.crt`，給 `--ca-file` 用（公開資訊，不是密鑰） |
 | `make k8s-forward` | 對 `pod/hare-core-0` 建立本機 `port-forward`（預設 `K8S_PORT=7437`） |
 | `make k8s-down` | **刪掉整個 `hare` kind 叢集**（含所有 PVC，執行前會詢問確認） |
-| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 7 項端到端驗收，不碰開發用的 `hare` 叢集與 `~/.kube/config` |
+| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 11 項端到端驗收（含從叢集外經 `wss` 連線），不碰開發用的 `hare` 叢集與 `~/.kube/config` |
 
 所有 `Makefile` 裡的 `kubectl` 和 `helm` 指令都固定指定 `--context kind-hare`（或 `K8S_CLUSTER` 對應的 context），不會誤用你目前的 `kubectl` context。
 
-`hare-core` 在 Pod 裡只聽 `127.0.0.1:7437`，同叢集其他 Pod 連不到，必須透過 `kubectl port-forward` 連線。理由與安全邊界見 [ADR 0007](adr/0007-run-hare-core-on-kubernetes.md)。
+沒有驗證的 TCP 在 Pod 裡只聽 `127.0.0.1:7437`，同叢集其他 Pod 連不到，必須透過 `kubectl port-forward` 連線（[ADR 0007](adr/0007-run-hare-core-on-kubernetes.md)）。要從叢集外、不經 `kubectl` 連線，走 Gateway 和必須驗證的 WebSocket，見[從 K8s 連線](#從-k8s-連線)。
 
 ### 金鑰
 
@@ -907,14 +940,13 @@ uv run hare chat --workspace /workspace --llm nim
 
 `/workspace` 是一個獨立的 PVC，有兩種方式放進專案檔案：
 
-- **啟動時自動 clone 公開 repo**（由 `clone-workspace` initContainer clone 到 `/workspace/repo`）：
+- **每個 session 各自 clone 公開 repo**（[ADR 0009](adr/0009-workspace-from-git.md)，clone 到 `/workspace/<session_id>/repo`）：
 
   ```bash
-  HELM_ARGS="--set workspace.git.url=https://github.com/<org>/<repo>.git --set workspace.git.ref=main" make k8s-up
-  uv run hare chat --workspace /workspace/repo
+  uv run hare chat --repo https://github.com/<org>/<repo>.git --ref main
   ```
 
-  `/workspace/repo` 已經存在時 initContainer 會跳過，不會蓋掉模型還沒提交的修改。私人 repo 留到第 3 階段支援。
+  `--resume` 沿用原本的 clone，不重新 clone，模型還沒提交的修改都還在。私人 repo 還不支援。
 - **手動複製進去**：
 
   ```bash
@@ -971,7 +1003,7 @@ kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重
 常見原因：
 
 - **探針印出 `/data is not writable` 或 `/workspace is not writable`**：PVC 權限或 `fsGroup` 異常；就算 `hare ping` 成功，startup/readiness 探針也會擋住 Ready。確認 PVC 已 `Bound`，且沒有把 chart 的 `fsGroup: 10001` 改掉。
-- **`Init:CrashLoopBackOff` 或 `Init:Error`**：`clone-workspace` initContainer 失敗。用 `kubectl --context kind-hare -n hare logs hare-core-0 -c clone-workspace` 看原因（多半是 URL／branch 寫錯、需要憑證的私人 repo、或無法連網）。
+- **一直停在 `ContainerCreating`，events 說 `secret "hare-auth" not found`**：token 的 Secret 還沒建立。執行 `make k8s-token`（`make k8s-up` 在 Secret 不存在時會自動執行）。
 - **StatefulSet 建不出 Pod（`get pods` 是空的）**：用 `kubectl --context kind-hare -n hare describe statefulset hare-core` 查 events，常見是改動了安全設定而被 namespace 的 `PodSecurity` `restricted` 拒絕。
 - **`ImagePullBackOff` / `ErrImagePull`**：映像沒有載入到 kind 節點；改用 `make k8s-up`（會自動執行 `kind load docker-image`）。
 - **`make k8s-forward` 說 port 已被占用**：7437 正被本機 `hare-core` 或 Compose 使用；改用別的本機 port：
@@ -980,6 +1012,130 @@ kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重
   K8S_PORT=7438 make k8s-forward
   uv run hare chat --port 7438 --workspace /workspace
   ```
+
+## 從遠端連線
+
+`hare-core` 對外只開 WebSocket，而且要 token（[ADR 0008](adr/0008-websocket-and-token-auth.md)）；沒有驗證的 TCP 仍然只聽 `127.0.0.1`。
+先在本機試，再看 K8s 上怎麼經 Gateway 連。
+
+### 本機試用
+
+產生 token，`hare-core` 只拿到它的雜湊：
+
+```bash
+uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), file=open('tokens', 'a'))" > ~/.hare/token
+chmod 600 ~/.hare/token
+```
+
+啟動 `hare-core`，再從 client 連過去：
+
+```bash
+HARE_WS_HOST=127.0.0.1 HARE_TOKENS_FILE=tokens uv run hare-core
+```
+
+```bash
+uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
+```
+
+- 輪替：把新 token 的雜湊加到檔案、重啟、換掉 client 的 token，再刪掉舊的雜湊、重啟。
+- log 和 trace 只記 `principal`，也就是雜湊的前 8 碼：`connection opened: ws 127.0.0.1:52144 as 3b1f09ac`。用它對照是哪一把 token。
+- `ws://` 只准連 loopback；連其他機器一定要 `wss://`（`--ca-file` 指定自簽的 CA）。
+
+### 遠端連線能做的事
+
+經 WebSocket 能做的事比 TCP 少（[ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md)），和連線的位址、token 無關，只看是哪一個監聽器接的：
+
+- 不能指定 workspace 路徑，要用 `--repo`（`hare-core` 要設 `HARE_CLONE_DIR`，見[從 git repo 開始](#從-git-repo-開始)）：
+
+  ```bash
+  uv run hare chat --url ws://127.0.0.1:7438 --token-file ~/.hare/token --repo https://github.com/octocat/Hello-World.git
+  ```
+
+  沒給 `--repo` 時 `hare chat` 會送出目前的目錄，得到 `hare: --workspace: over WebSocket hare-core picks the workspace: give repo, not a path`。
+- `bash`、`write_file` 最多是 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`（預設 `ask`）：`--bash allow` 得到 `hare: --bash allow: over WebSocket bash may be ask at most (hare-core's HARE_REMOTE_BASH_MAX)`。
+  `hare-core` 的 `HARE_BASH=allow` 對遠端的 session 也只算 `ask`。要讓遠端不經核准執行指令，只能由伺服器調高上限，這是刻意的。
+- `--resume` 只接得回 workspace 是 `hare-core` clone 的 session；在本機用路徑建立的 session 要經 TCP 接（`cannot resume ...: resume this one over TCP`）。接回時記下的 `allow` 一樣降為上限。
+
+### 從 K8s 連線
+
+`make k8s-up` 會在叢集裡架好入口：Envoy Gateway 在節點的 443 終止 TLS（憑證由 cert-manager 用叢集自己的 CA 簽給 `hare.local`），
+再把連線轉給 Pod 的 WebSocket（7438）。kind 把節點的 443 對應到主機的 `127.0.0.1:8443`。設計見[第 3 階段計畫](design/cloud-native-phase3.md) 3.5。
+
+第 3 階段之前建立的 `hare` 叢集沒有這個 port 對應，port 對應只在建立叢集時設定，所以要重建一次。
+`make k8s-down` 會連 PVC（session、記憶、workspace）一起刪掉，要留的先用 `kubectl cp` 複製出來。
+
+```bash
+TOKEN_OUT=~/.hare/token make k8s-up        # 第一次會產生 token，寫進這個檔案（mode 600），不印出來
+make k8s-ca                                 # 寫出 hare-ca.crt
+echo '127.0.0.1 hare.local' | sudo tee -a /etc/hosts
+```
+
+不設 `TOKEN_OUT` 時 token 直接印在輸出裡，只印這一次，自己存起來（例如 `~/.hare/token`，`chmod 600`）。
+`hare-core` 只拿到 token 的雜湊，存在 Secret `hare-auth`；這個 Secret 不歸 Helm 管，`helm get values`、`helm get manifest` 裡都沒有它。
+
+連線（`--token-file` 也可以換成 `export HARE_TOKEN=...`）：
+
+```bash
+uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token \
+    --repo https://github.com/octocat/Hello-World.git
+uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token --resume <session id>
+uv run hare tui --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token \
+    --repo https://github.com/octocat/Hello-World.git
+```
+
+- 經 WebSocket 一定要 `--repo`：每個新 session 由 `hare-core` clone 到 `/workspace/<session id>/repo`。
+- Pod 重啟後連線會斷，`hare` 不會自動重連；Pod Ready 之後用 `--resume` 接回，clone 和沒提交的修改都還在。
+- 連不上時先分清楚卡在哪一層：`hare.local` 解析不到是 `/etc/hosts`；`certificate verify failed` 是沒給 `--ca-file`，
+  或 `hare-ca.crt` 不是這個叢集的（重建叢集後 CA 會換，要再執行一次 `make k8s-ca`）；HTTP 401 是 token（見[故障排查](#-refused-the-connection-http-401-it-needs-a-token-或-it-does-not-know-this-token)）。
+  Gateway 本身的狀態：`kubectl --context kind-hare -n gateway get gateway,certificate`，兩者都要是 `Programmed`／`Ready`。
+
+#### 輪替 token
+
+`make k8s-token` 產生新的 token、取代 Secret 裡的雜湊、重啟 Pod。舊的 token 立刻失效，連著的 client 會斷線，換上新 token 後用 `--resume` 接回。
+
+需要新舊並存一陣子（例如有好幾台機器要換）時，把新的雜湊加在舊的後面（一行一個），重啟，等每個 client 都換好，再執行一次 `make k8s-token` 或刪掉舊的那一行：
+
+```bash
+uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), file=open('new.hash', 'w'))" > ~/.hare/token.new
+chmod 600 ~/.hare/token.new
+kubectl --context kind-hare -n hare get secret hare-auth -o jsonpath='{.data.tokens}' | base64 -d > tokens
+cat new.hash >> tokens
+kubectl --context kind-hare -n hare create secret generic hare-auth --from-file=tokens=tokens --dry-run=client -o yaml \
+    | kubectl --context kind-hare -n hare apply -f -
+kubectl --context kind-hare -n hare rollout restart statefulset/hare-core
+rm tokens new.hash
+```
+
+`hare-core` 的 log 只記 `principal`（雜湊的前 8 碼），用它看還有誰在用舊的 token。
+
+#### 讓區網的其他機器連進來
+
+預設只開在主機的 `127.0.0.1:8443`。要讓區網連進來，把 `deploy/kind/cluster.yaml` 的 `listenAddress` 改成 `0.0.0.0`（或這台機器的區網 IP），
+然後重建叢集（`make k8s-down`、`make k8s-up`，PVC 會刪掉）。另一台機器：
+
+- `/etc/hosts` 加上 `<這台機器的區網 IP> hare.local`；
+- 拿到 `hare-ca.crt` 和 token（用安全的方式傳，token 不要貼在聊天室）；
+- `hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt ...`，和本機相同。
+
+這代表區網上任何人都能試著連進來，擋住他們的只有 token：NetworkPolicy 管不到，因為連線都經過 Envoy。
+持有 token 的人可以在 Pod 裡要求執行指令（每次仍要核准，除非伺服器調高 `remote.bashMax`）。只在信任的網路這樣做，不要在公共 Wi-Fi 上開。
+
+#### 清理 workspace
+
+`hare-core` 不會自動清理：session 關閉後 clone 還留著，`--resume` 才接得回來。看用了多少：
+
+```bash
+kubectl --context kind-hare -n hare exec hare-core-0 -- df -h /workspace
+kubectl --context kind-hare -n hare exec hare-core-0 -- du -sh /workspace/*
+```
+
+刪掉不要的 session 的 clone（目錄名稱就是 session id）。刪了之後那個 session 不能再 `--resume`，記錄檔還在，可以用 `hare replay` 看：
+
+```bash
+kubectl --context kind-hare -n hare exec hare-core-0 -- rm -rf /workspace/s-1a2b3c4d
+```
+
+PVC 滿了時，新的 clone 會失敗，`hare` 印出 `hare: --repo: hare-core's disk is full: ...`，不會留下一半的 repo。
 
 ## 故障排查
 
@@ -997,6 +1153,22 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 
 有回一行 `{"jsonrpc":"2.0","id":1,"result":...}`，代表 agent 正常，問題在 client 這一端。
 錯誤碼的意義見 [Wire Protocol](WIRE_PROTOCOL.md#錯誤碼)。
+
+### `... refused the connection (HTTP 401): it needs a token` 或 `it does not know this token`
+
+`hare-core` 設了 `HARE_TOKENS_FILE`，但這次沒帶 token，或帶的 token 的雜湊不在檔案裡。
+
+- 沒帶：`export HARE_TOKEN=...`，或 `--token-file <檔案>`（檔案裡只放 token 一行）。
+- 帶錯：用下面的方法確認雜湊是否在 `hare-core` 的 `HARE_TOKENS_FILE` 裡；改了檔案要重啟 `hare-core`。
+- `hare-core` 的 log 會有一行 `refused a WebSocket handshake from ...: unknown token`，不會記 token 本身。
+
+### `... refused the connection (HTTP 403): Origin not allowed`
+
+握手帶了 `Origin` 而不在 `HARE_WS_ORIGINS` 上。`hare` 本身不送 `Origin`，所以這通常是瀏覽器或經過會加 `Origin` 的代理；確實需要時把那個 origin 加進 `HARE_WS_ORIGINS`。
+
+### `hare: ping failed: cannot trust the agent at wss://...: certificate verify failed ...`
+
+`hare-core` 前面那層（Gateway）的憑證不是系統信任的 CA 簽的。kind 上是叢集自己的自簽 CA：用 `--ca-file <CA 憑證>` 指定。沒有跳過驗證的選項。
 
 ### `hare: ping failed: cannot reach the agent at 127.0.0.1:7437 (is hare-core running?)`
 

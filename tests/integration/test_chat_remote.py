@@ -7,6 +7,7 @@ CLI does.
 
 import asyncio
 import io
+import os
 import re
 import signal
 import threading
@@ -30,6 +31,7 @@ from hare_code.config import Config
 from hare_code.core.app import build_dispatcher
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import LLMFactory, SessionRegistry
+from hare_code.core.workspaces import GitCloner
 from hare_code.protocol.commands import (
     EmptyResult,
     SessionCloseCommand,
@@ -68,10 +70,11 @@ type StartDaemon = Callable[..., Daemon]
 
 @pytest.fixture
 def start_daemon(tmp_path: Path) -> Iterator[StartDaemon]:
-    """Returns `start(make_llm=None)`: hare-core in a thread, its session files in tmp_path."""
+    """Returns `start(make_llm=None, cloner=None)`: hare-core in a thread, its session files
+    in tmp_path; with a cloner, it clones session.create's repos."""
     stops: list[Callable[[], None]] = []
 
-    def start(make_llm: LLMFactory | None = None) -> Daemon:
+    def start(make_llm: LLMFactory | None = None, cloner: GitCloner | None = None) -> Daemon:
         loop = asyncio.new_event_loop()
         thread = threading.Thread(target=loop.run_forever, daemon=True)
         thread.start()
@@ -80,7 +83,9 @@ def start_daemon(tmp_path: Path) -> Iterator[StartDaemon]:
             return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=5)
 
         session_dir = tmp_path / "daemon-sessions"
-        sessions = SessionRegistry(Config(session_dir=session_dir, log_dir=None), make_llm=make_llm)
+        sessions = SessionRegistry(
+            Config(session_dir=session_dir, log_dir=None), make_llm=make_llm, cloner=cloner
+        )
 
         async def listen() -> SocketServer:
             server = SocketServer(build_dispatcher(sessions), port=0)
@@ -261,6 +266,65 @@ def test_hare_core_refuses_the_session(
     daemon = start_daemon()
 
     assert main(["chat", "--port", str(daemon.port), *flags]) == 2
+
+    assert message in capsys.readouterr().err
+
+
+def test_a_chat_in_a_repo_hare_core_clones(
+    home: Path,
+    start_daemon: StartDaemon,
+    git_host: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    url = git_host.publish({"README.md": "one\ntwo\n"}, tag="v1")
+    environ = {**os.environ, "GIT_SSL_CAINFO": str(git_host.ca_file)}
+    clones = home / "clones"
+    daemon = start_daemon(cloner=GitCloner(clones, 20.0, ("GIT_SSL_CAINFO",), environ))
+    pipe(monkeypatch, "How long is README.md?\n")
+
+    assert main(["chat", "--port", str(daemon.port), "--repo", url, "--ref", "v1"]) == 0
+
+    assert "README.md: 2 lines" in capsys.readouterr().out  # the clone's, not home's (3)
+    (session_dir,) = clones.iterdir()
+    assert (session_dir / "repo" / "README.md").read_text() == "one\ntwo\n"
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--ref", "v1"], "--ref picks what --repo checks out: give --repo too"),
+        (["--repo", "https://example.com/r.git", "--local"], "drop --local"),
+        (["--repo", "https://example.com/r.git", "--workspace", "."], "drop --workspace"),
+        (["--repo", "https://example.com/r.git", "--resume"], "drop --repo"),
+    ],
+)
+def test_repo_flags_that_do_not_go_together(
+    home: Path, capsys: pytest.CaptureFixture[str], flags: list[str], message: str
+) -> None:
+    assert main(["chat", *flags]) == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("cloner", "url", "message"),
+    [
+        (False, "https://example.com/r.git", "--repo: hare-core clones no repos"),
+        (True, "file:///etc", "--repo: only https:// URLs can be cloned"),
+        (True, "https://127.0.0.1:1/r.git", "--repo: cannot reach 127.0.0.1"),
+    ],
+)
+def test_hare_core_refuses_the_repo(
+    home: Path,
+    start_daemon: StartDaemon,
+    capsys: pytest.CaptureFixture[str],
+    cloner: bool,
+    url: str,
+    message: str,
+) -> None:
+    daemon = start_daemon(cloner=GitCloner(home / "clones", 20.0) if cloner else None)
+
+    assert main(["chat", "--port", str(daemon.port), "--repo", url]) == 2
 
     assert message in capsys.readouterr().err
 

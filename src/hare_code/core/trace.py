@@ -67,6 +67,7 @@ from hare_code.agent.events import (
 from hare_code.agent.llm import Usage
 from hare_code.agent.openai_chat import HttpEvent, HttpFailed, HttpReceived, HttpSent
 from hare_code.core.overview import OverviewEvent
+from hare_code.core.server import Peer
 from hare_code.protocol.events import EVENT_METHOD
 from hare_code.protocol.trace import (
     LLM_DIR_NAME,
@@ -292,9 +293,16 @@ class TraceTap:
     def __init__(self, tracer: Tracer) -> None:
         self._tracer = tracer
 
-    def opened(self, conn: str, peer: object) -> None:
+    def opened(self, conn: str, peer: Peer) -> None:
         with _never_raises("tracing a new connection"):
-            self._tracer.emit(ConnOpened(conn=conn, peer=_address(peer)))
+            self._tracer.emit(
+                ConnOpened(
+                    conn=conn,
+                    peer=_address(peer.address),
+                    transport=peer.transport,
+                    principal=peer.principal,
+                )
+            )
 
     def line(self, conn: str, direction: Direction, line: bytes) -> None:
         with _never_raises("tracing a line"):

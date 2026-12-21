@@ -9,6 +9,7 @@ Lives at the package top level, not in protocol: reading the environment is I/O.
 
 import functools
 import os
+import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, get_args
@@ -24,7 +25,12 @@ from pydantic import (
     field_validator,
 )
 
-from hare_code.protocol.transport import DEFAULT_HOST, DEFAULT_PORT
+from hare_code.protocol.transport import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DEFAULT_WS_PORT,
+    is_loopback_host,
+)
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["text", "json"]
@@ -39,6 +45,11 @@ LOG_FORMATS: tuple[str, ...] = get_args(LogFormat)
 ENV_VARS = {
     "host": "HARE_HOST",
     "port": "HARE_PORT",
+    "ws_host": "HARE_WS_HOST",
+    "ws_port": "HARE_WS_PORT",
+    "tokens_file": "HARE_TOKENS_FILE",
+    "ws_origins": "HARE_WS_ORIGINS",
+    "token": "HARE_TOKEN",
     "log_level": "HARE_LOG_LEVEL",
     "log_format": "HARE_LOG_FORMAT",
     "log_dir": "HARE_LOG_DIR",
@@ -51,6 +62,10 @@ ENV_VARS = {
     "bash": "HARE_BASH",
     "bash_env": "HARE_BASH_ENV",
     "write": "HARE_WRITE",
+    "remote_bash_max": "HARE_REMOTE_BASH_MAX",
+    "remote_write_max": "HARE_REMOTE_WRITE_MAX",
+    "clone_dir": "HARE_CLONE_DIR",
+    "clone_timeout_s": "HARE_CLONE_TIMEOUT",
     "rules": "HARE_RULES",
     "instructions": "HARE_INSTRUCTIONS",
     "memory_dir": "HARE_MEMORY_DIR",
@@ -84,6 +99,21 @@ class Config(BaseModel):
 
     host: str = Field(default=DEFAULT_HOST, min_length=1)
     port: int = Field(default=DEFAULT_PORT, ge=0, le=65535)
+    # WebSocket (docs/adr/0008-websocket-and-token-auth.md). tokens_file: the hashes of the
+    # tokens that may connect, one per line (core.auth), read when hare-core starts. None
+    # (the default, or set to empty): no token is asked for, allowed on loopback only.
+    # Before ws_host, whose check reads it.
+    tokens_file: Path | None = None
+    # The Origin values a WebSocket handshake may carry, comma-separated: browsers send one,
+    # command-line clients do not. Empty (the default): a handshake with an Origin is refused.
+    ws_origins: tuple[str, ...] = ()
+    # hare-core also listens for WebSocket here (protocol.transport_ws). None (the default,
+    # or set to empty): it does not. Beyond loopback it needs tokens_file.
+    ws_host: str | None = None
+    ws_port: int = Field(default=DEFAULT_WS_PORT, ge=0, le=65535)
+    # What `hare --url` shows hare-core's WebSocket (the Authorization header). Only in the
+    # environment or .env, never a flag: flags show in `ps` and the shell's history.
+    token: SecretStr | None = None
 
     log_level: LogLevel = "INFO"
     log_format: LogFormat = "text"
@@ -91,7 +121,7 @@ class Config(BaseModel):
     log_dir: Path | None = Path("~/.hare/logs").expanduser()
     log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
     log_backup_count: int = Field(default=5, ge=0)
-    # Where `hare chat` records sessions for `hare replay`. None (set to empty): no recording.
+    # Where sessions are recorded for replay and resume. None (set to empty): no recording.
     session_dir: Path | None = Path("~/.hare/sessions").expanduser()
     # hare-core closes a session nobody has used for this long (core/sessions.py). 0: never.
     session_idle_hours: float = Field(default=24, ge=0, allow_inf_nan=False)
@@ -107,6 +137,12 @@ class Config(BaseModel):
     # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
     bash_env: tuple[str, ...] = ()
     write: ToolMode = "ask"
+    # The most a WebSocket session gets for bash and write_file (ADR 0010).
+    remote_bash_max: ToolMode = "ask"
+    remote_write_max: ToolMode = "ask"
+    # Where session repos are cloned (ADR 0009); None refuses `repo`.
+    clone_dir: Path | None = None
+    clone_timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     # The user's allow and deny rules for tool calls (docs/design/tool-policy.md 3.4), a
     # TOML file read when hare-core or `hare chat --local` starts. None (set to empty): only
     # the built-in rules; a file that does not exist is the same.
@@ -136,7 +172,7 @@ class Config(BaseModel):
     # (docs/design/subagents.md). A resumed session keeps what it was started with.
     subagents: bool = True
 
-    # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
+    # Real model on NVIDIA NIM (agent/openai_chat.py), for hare-core and `hare chat --local`.
     nim_api_key: SecretStr | None = None
     nim_model: str = Field(default="z-ai/glm-5.3-flash", min_length=1)
     nim_base_url: str = Field(default="https://integrate.api.nvidia.com/v1", min_length=1)
@@ -159,12 +195,60 @@ class Config(BaseModel):
             )
         return value
 
+    @field_validator("ws_host", mode="before")
+    @classmethod
+    def _blank_is_off(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @field_validator("ws_host")
+    @classmethod
+    def _token_beyond_loopback(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if (
+            value is not None
+            and not is_loopback_host(value)
+            and info.data.get("tokens_file") is None
+        ):
+            raise ValueError(
+                "beyond a loopback address (127.0.0.1, ::1, localhost) WebSocket needs "
+                "HARE_TOKENS_FILE: without it anyone who can reach the port could run commands"
+            )
+        return value
+
+    @field_validator("ws_origins", mode="before")
+    @classmethod
+    def _origin_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(origin.strip() for origin in value.split(",") if origin.strip())
+        return value
+
+    @field_validator("ws_origins")
+    @classmethod
+    def _origins(cls, origins: tuple[str, ...]) -> tuple[str, ...]:
+        checked = []
+        for origin in origins:
+            parts = urllib.parse.urlsplit(origin)
+            if (
+                parts.scheme not in ("http", "https")
+                or not parts.hostname
+                or parts.path
+                or parts.query
+                or parts.fragment
+                or parts.username is not None
+            ):
+                raise ValueError(
+                    f"{origin!r} is not an origin: scheme://host[:port], e.g. https://hare.example"
+                )
+            checked.append(origin.lower())
+        return tuple(checked)
+
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
 
-    @field_validator("bash", "write", mode="before")
+    @field_validator("bash", "write", "remote_bash_max", "remote_write_max", mode="before")
     @classmethod
     def _lower_mode(cls, value: object) -> object:
         return value.strip().lower() if isinstance(value, str) else value
@@ -189,12 +273,14 @@ class Config(BaseModel):
     def _lower(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value
 
-    @field_validator("nim_api_key", mode="before")
+    @field_validator("nim_api_key", "token", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator(
+        "tokens_file",
+        "clone_dir",
         "log_dir",
         "session_dir",
         "trace_dir",
@@ -214,7 +300,7 @@ class Config(BaseModel):
         return value
 
 
-SECRET_FIELDS = frozenset({"nim_api_key"})
+SECRET_FIELDS = frozenset({"nim_api_key", "token"})
 
 
 def _shown(field: str, value: object) -> str:

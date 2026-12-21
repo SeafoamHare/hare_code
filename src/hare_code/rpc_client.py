@@ -19,6 +19,7 @@ queued behind it wait too. A slow consumer puts the event on its own queue.
 Each way a call can fail raises its own ClientError subclass:
 
     connect fails / connection drops   AgentUnavailable
+    handshake refused (401, 403)       AccessDenied    (WebSocket: the token or Origin)
     connect or reply times out         AgentTimeout
     reply breaks the protocol          ProtocolError   (bad line, unknown id, result shape)
     agent answered with an error       RpcCallError    (carries the JSON-RPC ErrorObject)
@@ -34,7 +35,10 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import ssl
+import urllib.parse
 from collections.abc import Callable
+from http import HTTPStatus
 from types import TracebackType
 from typing import Self
 
@@ -48,7 +52,16 @@ from hare_code.protocol.envelope import (
     JsonRpcResponse,
 )
 from hare_code.protocol.events import EventNotification, EventParams, parse_server_line
-from hare_code.protocol.transport import MAX_LINE_BYTES
+from hare_code.protocol.transport import (
+    MAX_LINE_BYTES,
+    LineReader,
+    LineTooLong,
+    LineWriter,
+    WsEndpoint,
+    as_line_reader,
+    as_line_writer,
+    check_agent_url,
+)
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +81,10 @@ class AgentTimeout(ClientError):
     pass
 
 
+class AccessDenied(ClientError):
+    """hare-core refused the WebSocket handshake: HTTP 401 (the token) or 403 (Origin)."""
+
+
 class ProtocolError(ClientError):
     pass
 
@@ -82,21 +99,40 @@ class RpcCallError(ClientError):
         self.error = error
 
 
+def _refused(url: str, status: int, sent_token: bool) -> ClientError:
+    """What to say when the agent answers the handshake with `status` instead of 101."""
+    if status == HTTPStatus.UNAUTHORIZED:
+        hint = (
+            "it does not know this token"
+            if sent_token
+            else "it needs a token: set HARE_TOKEN or give --token-file"
+        )
+        return AccessDenied(f"the agent at {url} refused the connection (HTTP 401): {hint}")
+    if status == HTTPStatus.FORBIDDEN:
+        return AccessDenied(
+            f"the agent at {url} refused the connection (HTTP 403): Origin not allowed"
+        )
+    return AgentUnavailable(
+        f"cannot reach the agent at {url}: it answered HTTP {status}, not a WebSocket"
+    )
+
+
 class RpcClient:
     """One connection to the agent. Calls may overlap; each reply finds its call by id.
 
     Construct it inside a running event loop (connect() does): it starts its reader.
+    reader and writer are the connection's two halves; asyncio streams are taken as TCP.
     """
 
     def __init__(
         self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
+        reader: LineReader | asyncio.StreamReader,
+        writer: LineWriter | asyncio.StreamWriter,
         *,
         on_event: EventHandler | None = None,
     ) -> None:
-        self._reader = reader
-        self._writer = writer
+        self._reader = as_line_reader(reader)
+        self._writer = as_line_writer(writer)
         self._on_event = on_event
         self._ids = itertools.count(1)
         self._last_id = 0  # the highest id sent: a reply above it answers nothing we asked
@@ -114,7 +150,14 @@ class RpcClient:
         timeout: float = 5.0,
         *,
         on_event: EventHandler | None = None,
+        ws: WsEndpoint | None = None,
     ) -> Self:
+        """Connect over TCP to host:port, or, given ws (ws:// or wss://), over WebSocket.
+
+        A url a client may not use (protocol.transport.check_agent_url) raises ValueError.
+        """
+        if ws is not None:
+            return await cls._connect_websocket(ws, timeout, on_event)
         try:
             async with asyncio.timeout(timeout):
                 reader, writer = await asyncio.open_connection(host, port, limit=MAX_LINE_BYTES)
@@ -125,6 +168,51 @@ class RpcClient:
                 f"cannot reach the agent at {host}:{port} (is hare-core running?)"
             ) from exc
         return cls(reader, writer, on_event=on_event)
+
+    @classmethod
+    async def _connect_websocket(
+        cls, ws: WsEndpoint, timeout: float, on_event: EventHandler | None
+    ) -> Self:
+        url = check_agent_url(ws.url)
+        # Imported here: only a WebSocket connection pays for importing websockets.
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import InvalidHandshake, InvalidStatus
+
+        from hare_code.protocol.transport_ws import CLIENT_LOG, WsLineReader, WsLineWriter
+
+        headers = {"Authorization": f"Bearer {ws.token}"} if ws.token else None
+        # wss:// always gets a context (websockets refuses ssl=None for it): the system's CAs,
+        # or only ca_file's. ws:// must get none.
+        secure = urllib.parse.urlsplit(url).scheme == "wss"
+        tls = ssl.create_default_context(cafile=ws.ca_file) if secure else None
+        try:
+            async with asyncio.timeout(timeout):
+                # open_timeout=None: ours covers the TCP connect and the handshake together.
+                # proxy=None: always straight to the agent, whatever HTTPS_PROXY says.
+                connection = await connect(
+                    url,
+                    max_size=MAX_LINE_BYTES,
+                    open_timeout=None,
+                    proxy=None,
+                    additional_headers=headers,
+                    ssl=tls,
+                    logger=CLIENT_LOG,
+                )
+        except TimeoutError as exc:
+            raise AgentTimeout(f"connecting to {url} timed out") from exc
+        except InvalidStatus as exc:
+            raise _refused(url, exc.response.status_code, ws.token is not None) from exc
+        except ssl.SSLCertVerificationError as exc:
+            raise AgentUnavailable(
+                f"cannot trust the agent at {url}: {exc.verify_message} "
+                "(for a self-signed CA, give it with --ca-file)"
+            ) from exc
+        except (OSError, InvalidHandshake) as exc:
+            raise AgentUnavailable(
+                f"cannot reach the agent at {url} (is hare-core listening for WebSocket? "
+                f"see HARE_WS_HOST): {exc}"
+            ) from exc
+        return cls(WsLineReader(connection), WsLineWriter(connection), on_event=on_event)
 
     async def call[R: BaseModel](
         self, method: str, params: BaseModel, result_model: type[R], timeout: float = 5.0
@@ -140,12 +228,13 @@ class RpcClient:
             method=method,
             params=params.model_dump(mode="json", exclude_unset=True),
         )
-        line = request.model_dump_json().encode() + b"\n"
-        if len(line) > MAX_LINE_BYTES:
+        line = request.model_dump_json().encode()
+        size = len(line) + 1  # with the newline that ends it on the wire
+        if size > MAX_LINE_BYTES:
             # The agent cannot read such a line and would drop the connection.
             raise RequestTooLarge(
                 f"{method}: the message is too long to send "
-                f"({len(line)} bytes; the limit is {MAX_LINE_BYTES})"
+                f"({size} bytes; the limit is {MAX_LINE_BYTES})"
             )
         self._last_id = request_id
         # Registered before the request goes out: the reply may arrive before we await it.
@@ -170,11 +259,10 @@ class RpcClient:
             raise ProtocolError(f"{method}: result does not match {result_model.__name__}") from exc
 
     async def _send(self, method: str, request_id: int, line: bytes) -> None:
-        # write() is synchronous and takes the whole line, so overlapping calls never
+        # write_line queues the whole line before it waits, so overlapping calls never
         # interleave half lines.
-        self._writer.write(line)
         try:
-            await self._writer.drain()
+            await self._writer.write_line(line)
         except OSError as exc:
             # Turned into AgentUnavailable here: a socket-level ETIMEDOUT is a TimeoutError,
             # and call() must not mistake it for its own timeout.
@@ -187,13 +275,13 @@ class RpcClient:
         try:
             while True:
                 try:
-                    line = await self._reader.readline()
-                except (OSError, ValueError):
+                    line = await self._reader.read_line()
+                except (OSError, LineTooLong):
                     # OSError, not just ConnectionError: EHOSTUNREACH or a socket-level
-                    # ETIMEDOUT is a broken connection too. ValueError: a line past the limit.
+                    # ETIMEDOUT is a broken connection too.
                     self._fail(AgentUnavailable, "lost the connection", "connection lost")
                     return
-                if not line:
+                if line is None:
                     self._fail(
                         AgentUnavailable, "was closed by the agent", "agent closed the connection"
                     )

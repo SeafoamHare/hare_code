@@ -31,7 +31,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -165,12 +165,18 @@ class Shell:
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ)
 
     def environment(self, call_id: str) -> dict[str, str]:
-        picked = {
-            name: value
-            for name, value in self.environ.items()
-            if name in PASSED_ENV or name.startswith("LC_") or name in self.extra_env
-        }
+        picked = passed_environment(self.environ, self.extra_env)
         return {**FIXED_ENV, **picked, RUN_VAR: f"{self.label}/{call_id}"}
+
+
+def passed_environment(environ: Mapping[str, str], extra: Iterable[str] = ()) -> dict[str, str]:
+    """The environment bash and git get: PASSED_ENV, LC_*, and the names in extra."""
+    names = frozenset(extra)
+    return {
+        name: value
+        for name, value in environ.items()
+        if name in PASSED_ENV or name.startswith("LC_") or name in names
+    }
 
 
 @dataclass(frozen=True, slots=True)

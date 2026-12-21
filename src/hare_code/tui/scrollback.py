@@ -56,6 +56,7 @@ from hare_code.cli.render import visible
 from hare_code.cli.signals import end_signals, exit_code
 from hare_code.protocol.commands import SessionCreateCommand
 from hare_code.protocol.common import SessionSummary
+from hare_code.protocol.transport import WsEndpoint
 from hare_code.tui.controller import COMMANDS, TuiController
 
 PROMPT_TEXT = "> "
@@ -149,16 +150,26 @@ class ScrollbackTui:
         out: IO[str] | None = None,
         input: Input | None = None,
         output: Output | None = None,
+        ws: WsEndpoint | None = None,
+        create_timeout: float | None = None,
     ) -> None:
         """out: where the scrollback goes (StdoutProxy on the terminal by default);
         input and output: prompt_toolkit's (the terminal by default). Tests give all three.
+        ws: connect over WebSocket to it instead of TCP to host:port.
         """
-        self._host = host
-        self._port = port
+        self._agent = ws.url if ws is not None else f"{host}:{port}"
         self._out: _Writer | None = out
         self._input = input
         self._output = output or Vt100_Output.from_pty(_Terminal(sys.stdout))  # type: ignore[arg-type]
-        self._controller = TuiController(self, host, port, new_session, timeout=timeout)
+        self._controller = TuiController(
+            self,
+            host,
+            port,
+            new_session,
+            timeout=timeout,
+            ws=ws,
+            create_timeout=create_timeout,
+        )
         self._status = ""
         self._waiting: str | None = None
         self._waiting_label: str | None = None  # the subagent that asks, if one does
@@ -186,8 +197,7 @@ class ScrollbackTui:
                 self._out = proxy
             try:
                 self.show_line(
-                    f"hare tui: hare-core {self._host}:{self._port}. "
-                    "/help lists the commands, Ctrl+D quits."
+                    f"hare tui: hare-core {self._agent}. /help lists the commands, Ctrl+D quits."
                 )
                 try:
                     self.return_code = await self._app.run_async(pre_run=self._pre_run)
