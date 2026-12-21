@@ -49,3 +49,7 @@ ADR 0001 決定了訊息格式用 JSON-RPC 2.0，但 JSON-RPC 只規範訊息本
 - **容器裡是唯一的例外：`HARE_HOST` 是 `0.0.0.0`。** 不這樣就收不到從主機轉進來的連線。「只限本機」改由 compose 把 port 開在主機的 `127.0.0.1` 來保證，
   缺口的範圍不變，見 [ADR 0006](0006-run-hare-core-in-a-container.md)。
 - hare-core 聽非本機位址時會印出 WARNING，提醒沒有驗證。
+
+## 修訂：Kubernetes（2026-12-19）
+
+- **在 Kubernetes 裡回到只聽 `127.0.0.1`。** K8s 裡 Pod 預設互通，且 `NetworkPolicy` 在不支援的 CNI 上會靜默失效；因此 Helm chart 覆寫映像的 `HARE_HOST=0.0.0.0`，只透過 `kubectl port-forward` 經 K8s API 驗證連入，見 [ADR 0007](0007-run-hare-core-on-kubernetes.md)。

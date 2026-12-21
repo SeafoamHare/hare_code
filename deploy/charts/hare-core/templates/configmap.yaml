@@ -1,0 +1,20 @@
+# Read-only configuration files mounted at /etc/hare (docs/design/cloud-native-phase2.md 3.2, 3.7).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hare-core.fullname" . }}-config
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+data:
+  rules.toml: |-
+    {{- if .Values.config.rules }}
+    {{- .Values.config.rules | nindent 4 }}
+    {{- end }}
+  HARE.md: |-
+    {{- if .Values.config.instructions }}
+    {{- .Values.config.instructions | nindent 4 }}
+    {{- end }}
+  mcp.toml: |-
+    {{- if .Values.config.mcp }}
+    {{- .Values.config.mcp | nindent 4 }}
+    {{- end }}

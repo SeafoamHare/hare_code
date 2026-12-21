@@ -1,0 +1,48 @@
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: hare-core
+  tag: local
+  pullPolicy: IfNotPresent
+
+port: 7437
+terminationGracePeriodSeconds: 30
+
+log:
+  level: INFO
+  format: json
+
+# Secret name only (optional); never put API keys here.
+llm:
+  existingSecret: hare-llm
+  secretKey: NVIDIA_API_KEY
+
+config:
+  rules: ""
+  instructions: ""
+  mcp: ""
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+storage:
+  data:
+    size: 1Gi
+    storageClassName: ""
+  workspace:
+    size: 2Gi
+    storageClassName: ""
+  tmp:
+    sizeLimit: 64Mi
+
+# Public repo URL cloned to /workspace/repo; empty skips initContainer.
+workspace:
+  git:
+    url: ""
+    ref: ""

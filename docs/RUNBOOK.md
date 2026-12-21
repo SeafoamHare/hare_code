@@ -857,6 +857,130 @@ uv run hare chat --port 7438 --workspace /workspace
 檔案屬於你的 UID，容器裡的使用者是 10001，所以寫檔會得到 `Permission denied`，git 也會拒絕在別人的 repo 裡執行。
 這是目前的限制，macOS 的 Docker Desktop 不會遇到。要讓模型改檔案，先直接在主機上跑 `uv run hare-core`。
 
+## 在 K8s 裡執行
+
+在本機的 [kind](https://kind.sigs.k8s.io/) 叢集上以單副本 StatefulSet 跑 `hare-core`，`hare` 照常在主機上跑。
+需要 Docker、uv、kind、kubectl 和 Helm（實測版本：`kind 0.32`、`kubectl 1.36`、`helm 4.3`）。
+
+```bash
+make k8s-up                                 # 建 kind 叢集、建映像並載入、裝 Helm chart 等到 Ready
+make k8s-forward                            # 在這個終端機保持 port-forward（127.0.0.1:7437 -> Pod:7437）
+```
+
+另開一個終端機驗證與對話：
+
+```bash
+uv run hare ping                            # pong
+uv run hare chat --workspace /workspace     # --workspace 是 Pod 裡的路徑
+```
+
+| 指令 | 做什麼 |
+|---|---|
+| `make k8s-up` | 建立 `hare` kind 叢集（若不存在）、建映像並以映像 ID 標 tag 載入、建立 `restricted` namespace 並 `helm upgrade --install --wait`。改了程式碼或 chart 再跑一次即可更新 |
+| `make k8s-forward` | 對 `pod/hare-core-0` 建立本機 `port-forward`（預設 `K8S_PORT=7437`） |
+| `make k8s-down` | **刪掉整個 `hare` kind 叢集**（含所有 PVC，執行前會詢問確認） |
+| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 7 項端到端驗收，不碰開發用的 `hare` 叢集與 `~/.kube/config` |
+
+所有 `Makefile` 裡的 `kubectl` 和 `helm` 指令都固定指定 `--context kind-hare`（或 `K8S_CLUSTER` 對應的 context），不會誤用你目前的 `kubectl` context。
+
+`hare-core` 在 Pod 裡只聽 `127.0.0.1:7437`，同叢集其他 Pod 連不到，必須透過 `kubectl port-forward` 連線。理由與安全邊界見 [ADR 0007](adr/0007-run-hare-core-on-kubernetes.md)。
+
+### 金鑰
+
+chart 只收 Secret 名稱（預設 `hare-llm`，標成可選），**不要把金鑰寫進 `values.yaml` 或 `--set`**，否則會留在 Helm release 紀錄和 shell 歷史裡。
+從 `.env` 只取出需要的這一行建立 Secret：
+
+```bash
+grep '^NVIDIA_API_KEY=' .env | kubectl --context kind-hare -n hare create secret generic hare-llm --from-env-file=/dev/stdin
+kubectl --context kind-hare -n hare rollout restart statefulset/hare-core
+```
+
+等新 Pod Ready、重開 `make k8s-forward` 後，就能用真模型：
+
+```bash
+uv run hare chat --workspace /workspace --llm nim
+```
+
+和容器版一樣，模型的 `bash` 指令與 `hare-core` 同屬 UID `10001`，讀得到 `/proc/*/environ` 裡的金鑰，所以帶金鑰時不要用 `--bash allow`。
+
+### workspace 與規則設定
+
+`/workspace` 是一個獨立的 PVC，有兩種方式放進專案檔案：
+
+- **啟動時自動 clone 公開 repo**（由 `clone-workspace` initContainer clone 到 `/workspace/repo`）：
+
+  ```bash
+  HELM_ARGS="--set workspace.git.url=https://github.com/<org>/<repo>.git --set workspace.git.ref=main" make k8s-up
+  uv run hare chat --workspace /workspace/repo
+  ```
+
+  `/workspace/repo` 已經存在時 initContainer 會跳過，不會蓋掉模型還沒提交的修改。私人 repo 留到第 3 階段支援。
+- **手動複製進去**：
+
+  ```bash
+  kubectl --context kind-hare -n hare cp ./my-project hare-core-0:/workspace/my-project
+  uv run hare chat --workspace /workspace/my-project
+  ```
+
+全域的 `rules.toml`、`HARE.md`、`mcp.toml` 由 ConfigMap 唯讀掛載在 `/etc/hare/`（防止模型自行修改規則），可透過 `HELM_ARGS` 設定；改完執行 `make k8s-up` 會因為 `checksum/config` 變動自動重啟 Pod：
+
+```bash
+HELM_ARGS="--set-string 'config.rules=deny = [\"bash(rm -rf *)\"]'" make k8s-up
+```
+
+### 重啟後接著聊
+
+StatefulSet 重啟（`rollout restart`、升級、或容器當機重啟）時，原本的 `make k8s-forward` 和 `hare chat` 會斷線；`hare` 不會自動重連。
+等新 Pod Ready 後，重開 `make k8s-forward`，再把舊 session 接回來（不要加 `--workspace`，會沿用原本記錄的路徑）：
+
+```bash
+kubectl --context kind-hare -n hare rollout status statefulset/hare-core
+make k8s-forward                            # 在另一個終端機
+uv run hare chat --resume                   # 或指定 session id：--resume s-1a2b3c4d
+```
+
+要看 Pod 裡的 session 記錄檔：
+
+```bash
+kubectl --context kind-hare -n hare exec hare-core-0 -- hare replay
+```
+
+### 刪除資料
+
+- **只卸載服務、保留資料**：`helm --kube-context kind-hare -n hare uninstall hare-core` 不會刪掉 `data-hare-core-0` 和 `workspace-hare-core-0` 兩個 PVC；重新 `make k8s-up` 會掛回同一份資料。
+- **單獨清除 PVC**（無法復原）：
+
+  ```bash
+  kubectl --context kind-hare -n hare delete pvc data-hare-core-0 workspace-hare-core-0
+  ```
+
+- **整個本機叢集一起刪掉**：`make k8s-down` 會刪除 `hare` kind 叢集，**PVC 也會一併消失**（和 `make down` 保留 volume 不同）。
+
+### Pod 不會 Ready 時怎麼查
+
+先看狀態、事件和 log：
+
+```bash
+kubectl --context kind-hare -n hare get pods,pvc,sts
+kubectl --context kind-hare -n hare describe pod hare-core-0
+kubectl --context kind-hare -n hare get events --sort-by=.lastTimestamp
+kubectl --context kind-hare -n hare logs hare-core-0 --all-containers
+kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重啟過時看前一次的 log
+```
+
+常見原因：
+
+- **探針印出 `/data is not writable` 或 `/workspace is not writable`**：PVC 權限或 `fsGroup` 異常；就算 `hare ping` 成功，startup/readiness 探針也會擋住 Ready。確認 PVC 已 `Bound`，且沒有把 chart 的 `fsGroup: 10001` 改掉。
+- **`Init:CrashLoopBackOff` 或 `Init:Error`**：`clone-workspace` initContainer 失敗。用 `kubectl --context kind-hare -n hare logs hare-core-0 -c clone-workspace` 看原因（多半是 URL／branch 寫錯、需要憑證的私人 repo、或無法連網）。
+- **StatefulSet 建不出 Pod（`get pods` 是空的）**：用 `kubectl --context kind-hare -n hare describe statefulset hare-core` 查 events，常見是改動了安全設定而被 namespace 的 `PodSecurity` `restricted` 拒絕。
+- **`ImagePullBackOff` / `ErrImagePull`**：映像沒有載入到 kind 節點；改用 `make k8s-up`（會自動執行 `kind load docker-image`）。
+- **`make k8s-forward` 說 port 已被占用**：7437 正被本機 `hare-core` 或 Compose 使用；改用別的本機 port：
+
+  ```bash
+  K8S_PORT=7438 make k8s-forward
+  uv run hare chat --port 7438 --workspace /workspace
+  ```
+
 ## 故障排查
 
 先確認 agent 有沒有在聽：

@@ -1,0 +1,210 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "hare-core.fullname" . }}
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "hare-core.fullname" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "hare-core.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      labels:
+        {{- include "hare-core.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      # Prevent K8s <SERVICE>_PORT=tcp://... injection into HARE_PORT.
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.workspace.git.url }}
+      initContainers:
+        - name: clone-workspace
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - sh
+            - -eu
+            - -c
+            - |
+              target="/workspace/repo"
+              tmp="/workspace/.repo.tmp"
+              if [ -e "$target" ]; then
+                echo "clone-workspace: $target already exists; skipping clone"
+                exit 0
+              fi
+              rm -rf "$tmp"
+              if [ -n "$REPO_REF" ]; then
+                git clone --branch "$REPO_REF" --single-branch -- "$REPO_URL" "$tmp"
+              else
+                git clone -- "$REPO_URL" "$tmp"
+              fi
+              mv "$tmp" "$target"
+          env:
+            - name: HOME
+              value: "/tmp"
+            - name: GIT_TERMINAL_PROMPT
+              value: "0"
+            - name: REPO_URL
+              value: {{ .Values.workspace.git.url | quote }}
+            - name: REPO_REF
+              value: {{ .Values.workspace.git.ref | default "" | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
+      containers:
+        - name: hare-core
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: rpc
+              containerPort: {{ .Values.port }}
+              protocol: TCP
+          env:
+            # Loopback only; clients connect via kubectl port-forward.
+            - name: HARE_HOST
+              value: "127.0.0.1"
+            - name: HARE_PORT
+              value: {{ .Values.port | quote }}
+            - name: HARE_LOG_DIR
+              value: ""
+            - name: HARE_LOG_FORMAT
+              value: {{ .Values.log.format | quote }}
+            - name: HARE_LOG_LEVEL
+              value: {{ .Values.log.level | quote }}
+            - name: HARE_SESSION_DIR
+              value: "/data/sessions"
+            - name: HARE_TASK_DIR
+              value: "/data/tasks"
+            - name: HARE_MEMORY_DIR
+              value: "/data/memory"
+            - name: HARE_RULES
+              value: "/etc/hare/rules.toml"
+            - name: HARE_INSTRUCTIONS
+              value: "/etc/hare/HARE.md"
+            - name: HARE_MCP_CONFIG
+              value: "/etc/hare/mcp.toml"
+            # Non-empty so project-level <workspace>/.hare/skills stays enabled.
+            - name: HARE_SKILLS_DIR
+              value: "/etc/hare/skills"
+            {{- if .Values.llm.existingSecret }}
+            - name: NVIDIA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.llm.existingSecret | quote }}
+                  key: {{ .Values.llm.secretKey | quote }}
+                  optional: true
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          startupProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  test -w /data || { echo "/data is not writable" >&2; exit 1; };
+                  test -w /workspace || { echo "/workspace is not writable" >&2; exit 1; };
+                  exec hare ping --host 127.0.0.1 --port {{ .Values.port }} --timeout 2
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  test -w /data || { echo "/data is not writable" >&2; exit 1; };
+                  test -w /workspace || { echo "/workspace is not writable" >&2; exit 1; };
+                  exec hare ping --host 127.0.0.1 --port {{ .Values.port }} --timeout 2
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - hare
+                - ping
+                - --host
+                - "127.0.0.1"
+                - --port
+                - {{ .Values.port | quote }}
+                - --timeout
+                - "4"
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: workspace
+              mountPath: /workspace
+            - name: config
+              mountPath: /etc/hare
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "hare-core.fullname" . }}-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.storage.tmp.sizeLimit }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "hare-core.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- if .Values.storage.data.storageClassName }}
+        storageClassName: {{ .Values.storage.data.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.data.size }}
+    - metadata:
+        name: workspace
+        labels:
+          {{- include "hare-core.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- if .Values.storage.workspace.storageClassName }}
+        storageClassName: {{ .Values.storage.workspace.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.workspace.size }}
