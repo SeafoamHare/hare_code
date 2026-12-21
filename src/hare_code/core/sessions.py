@@ -12,6 +12,11 @@ errors: an unknown or closed session is SESSION_NOT_FOUND, a second turn while o
 is TURN_IN_PROGRESS, nim without its API key is LLM_UNAVAILABLE, an unusable workspace
 is INVALID_PARAMS.
 
+session.create names its workspace by path, or gives a repo that hare-core clones for the
+session alone (core.workspaces, docs/adr/0009-workspace-from-git.md): a repo that breaks
+the rules is INVALID_PARAMS, a clone that fails is CLONE_FAILED. Either way nothing is
+left behind: no clone, no session file. session.resume never clones again.
+
 A session with bash in ask mode (session.create's `bash`, else HARE_BASH) waits before
 every command until a client answers tool.approve, or approval_timeout_s passes
 (core.approvals). Its summary is `waiting` meanwhile, so the overview shows who needs an
@@ -53,6 +58,7 @@ from hare_code.agent.compact import CompactionError
 from hare_code.agent.events import (
     ApprovalRequested,
     ApprovalResolved,
+    ClonedRepo,
     EventBus,
     HistoryCompacted,
     Record,
@@ -85,11 +91,20 @@ from hare_code.core.dispatch import Connection, DispatchTable, RpcError
 from hare_code.core.overview import OverviewBus
 from hare_code.core.trace import Tracer
 from hare_code.core.wire import wire_usage
+from hare_code.core.workspaces import (
+    CloneError,
+    GitCloner,
+    RepoError,
+    check_repo,
+    remove_workspace,
+    shown_url,
+)
 from hare_code.protocol.commands import (
     CoreSubscribeCommand,
     CoreSubscribedResult,
     CoreUnsubscribeCommand,
     EmptyResult,
+    RepoSource,
     SessionCloseCommand,
     SessionCompactCommand,
     SessionCompactResult,
@@ -109,6 +124,7 @@ from hare_code.protocol.commands import (
 from hare_code.protocol.common import SessionSummary, TurnOutcome
 from hare_code.protocol.envelope import (
     CANNOT_COMPACT,
+    CLONE_FAILED,
     INTERNAL_ERROR,
     INVALID_PARAMS,
     LLM_UNAVAILABLE,
@@ -252,9 +268,14 @@ class SessionRegistry:
         memory_dir: Path | None = None,
         skills_dir: Path | None = None,
         mcp: McpHub | None = None,
+        cloner: GitCloner | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
+
+        cloner: clones the repo of a session.create that gives one; by default into
+        config.clone_dir, and none (repo refused) when that is None. A test passes its own
+        to reach its own git server.
 
         rules: every session's allow and deny rules (agent_setup.load_rules); hare-core
         reads them once at start, so a test gets only the built-in ones unless it says so.
@@ -283,6 +304,9 @@ class SessionRegistry:
         self._memory_dir = memory_dir
         self._skills_dir = skills_dir
         self._mcp = mcp
+        if cloner is None and config.clone_dir is not None:
+            cloner = GitCloner(config.clone_dir, config.clone_timeout_s, config.bash_env)
+        self._cloner = cloner
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -311,8 +335,13 @@ class SessionRegistry:
     ) -> SessionCreatedResult:
         if self._closed:
             raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
-        context = self._workspace(command.workspace)
         session_id = self._new_id()
+        repo: ClonedRepo | None = None
+        if command.repo is not None:
+            context, repo = await self._clone(session_id, command.repo)
+        else:
+            assert command.workspace is not None  # the command has one or the other
+            context = self._workspace(command.workspace)
         name = agent_setup.session_name(session_id)
         settings = SessionSettings(
             session_id=session_id,
@@ -324,12 +353,55 @@ class SessionRegistry:
             max_steps=command.max_steps or self._config.max_steps,
             task_list=name,
             subagents=self._config.subagents,
+            repo=repo,
         )
 
         def open_recorder() -> JsonlRecorder | None:
             return self._recorder(name) if command.record else None
 
-        return self._start(settings, context, connection, open_recorder)
+        try:
+            return self._start(settings, context, connection, open_recorder)
+        except BaseException:
+            if repo is not None:  # all or nothing: no session, so no clone either
+                remove_workspace(context.workspace.parent)
+            raise
+
+    async def _clone(self, session_id: str, source: RepoSource) -> tuple[ToolContext, ClonedRepo]:
+        """Clone source for session_id: the workspace, and where it came from."""
+        details: dict[str, JsonValue] = {"repo": shown_url(source.url)}
+        if self._cloner is None:
+            raise RpcError(
+                INVALID_PARAMS,
+                "Invalid params",
+                {**details, "error": "hare-core clones no repos (its HARE_CLONE_DIR is empty)"},
+            )
+        try:
+            spec = check_repo(source.url, source.ref)
+        except RepoError as exc:
+            raise RpcError(
+                INVALID_PARAMS, "Invalid params", {**details, "error": str(exc)}
+            ) from exc
+        try:
+            cloned = await self._cloner.clone(session_id, spec)
+        except CloneError as exc:
+            log.warning(
+                "clone failed",
+                extra={
+                    "session_id": session_id,
+                    **details,
+                    "reason": exc.reason,
+                    "error": str(exc),
+                },
+            )
+            raise RpcError(CLONE_FAILED, str(exc), {**details, "reason": exc.reason}) from exc
+        try:
+            if self._closed:  # while it cloned
+                raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
+            context = self._workspace(str(cloned.path))
+        except BaseException:
+            remove_workspace(cloned.path.parent)
+            raise
+        return context, ClonedRepo(url=spec.url, ref=spec.ref, commit=cloned.commit)
 
     async def resume(
         self, command: SessionResumeCommand, connection: Connection
@@ -351,7 +423,14 @@ class SessionRegistry:
                 raise _cannot_resume(session_id, f"the file is of session {recorded.session_id}")
             if self._closed or session_id in self._sessions:  # while the file was read
                 raise _open(session_id)
-            context = self._workspace(recorded.workspace)
+            try:
+                context = self._workspace(recorded.workspace)
+            except RpcError as exc:
+                # Not cloned again: the model's changes were there, and are gone.
+                error = exc.data.get("error") if isinstance(exc.data, dict) else exc.message
+                raise _cannot_resume(
+                    session_id, f"its workspace {recorded.workspace} cannot be used: {error}"
+                ) from exc
             settings = agent_setup.resumed_settings(
                 recorded,
                 self._config,
@@ -484,6 +563,7 @@ class SessionRegistry:
                 "session_file": session_file,
                 "bash": bash,
                 "write": write,
+                "repo": shown_url(settings.repo.url) if settings.repo else None,
             },
         )
         return SessionCreatedResult(

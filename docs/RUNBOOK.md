@@ -28,6 +28,8 @@
 | `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
 | `HARE_MCP_CONFIG` | `~/.hare/mcp.toml` | 要啟動哪些 MCP server，模型就能用它們的工具。設成空字串就關閉；檔案不存在也一樣。和 `HARE_RULES` 一樣，`hare-core` 啟動時、`hare chat --local` 開始時讀一次，改了要重啟。透過 `hare-core` 時，server 在 `hare-core` 那邊執行。見下面的 [MCP](#mcp) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）不會傳給指令。這只防止不小心洩漏：指令和 `hare-core` 是同一個使用者，刻意去讀仍然拿得到（例如 Linux 的 `/proc/<pid>/environ`，或 `.env` 檔） |
+| `HARE_CLONE_DIR` | （空） | `hare chat --repo` 的 repo clone 到哪裡：每個 session 一個 `<這裡>/<session id>/repo`。設成空字串（預設）就不接受 `--repo`。K8s 裡是 `/workspace`。見下面的 [從 git repo 開始](#從-git-repo-開始) |
+| `HARE_CLONE_TIMEOUT` | `120` | 一次 clone 最多幾秒，超過就停下來、刪掉。`hare chat --repo` 等 session 的時間是這個值加上 `--timeout`，所以 client 那邊的值也要跟著調 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_SUBAGENTS` | `true` | 新的 session 能不能把工作交給子 agent（`agent` 和 `agent_result` 工具，角色有 planner、executor、reviewer）。`false` 就關閉。恢復的 session 照它開始時的設定，所以這之前的 session 檔恢復後也沒有子 agent。`hare chat --local` 的子 agent 不能在背景跑。透過 `hare-core` 時看 `hare-core` 的設定。見 [子 agent](#子-agent) |
@@ -260,6 +262,28 @@ uv run hare chat --local --resume ~/.hare/sessions/20261216-101530-4242.jsonl
 
 ```bash
 chmod 700 ~/.hare/sessions && chmod 600 ~/.hare/sessions/*.jsonl
+```
+
+#### 從 git repo 開始
+
+`hare-core` 不在你的機器上時，它看不到你的目錄。這時改用 `--repo`，讓 `hare-core` 為這個 session 自己 clone 一份公開的 repo，模型在那份 clone 裡工作（[ADR 0009](adr/0009-workspace-from-git.md)）：
+
+```bash
+uv run hare chat --repo https://github.com/octocat/Hello-World.git
+uv run hare chat --repo https://github.com/octocat/Hello-World.git --ref v1.0   # 分支、tag 或 commit
+```
+
+- `hare-core` 要設 `HARE_CLONE_DIR`，否則回 `hare: --repo: hare-core clones no repos`。每個 session clone 到 `<HARE_CLONE_DIR>/<session id>/repo`，第一行的 `workspace` 就是這個路徑。
+- 只接受 `https://` 的公開 repo，網址不能帶帳號密碼、`?` 或 `#`；`--ref` 不能以 `-` 開頭。私人 repo 還不支援。
+- clone 完才開始對話，最多等 `HARE_CLONE_TIMEOUT` 秒。失敗時（`hare: --repo: ...` 說明是 repo 不存在、`--ref` 不存在、連不上、逾時還是磁碟滿了）什麼都不留下，結束碼 2。
+- `--resume` 接回同一份 clone，不重新 clone，模型沒提交的修改都還在；clone 被刪掉的 session 接不回來。session 檔記下 clone 的網址、ref 和 commit，`git diff <commit>` 看得出模型改了什麼。
+- git 的環境變數和 bash 一樣只有白名單（加上 `HARE_BASH_ENV`），拿不到 `NVIDIA_API_KEY`；不讀任何 git 設定檔，不 clone submodule。自己架的 git server 用自簽憑證時，把 CA 交給 git：`HARE_BASH_ENV=GIT_SSL_CAINFO` 加上 `GIT_SSL_CAINFO=/path/ca.pem`。
+- repo 裡的 `HARE.md`、`.hare/skills` 會讀，但規則只來自 `HARE_RULES`，repo 改不了。`hare tui` 還沒有 `--repo`。
+- 不會自動清理：session 結束後 clone 還在，`--resume` 才接得回來。磁碟快滿時，刪掉不再需要的 session 目錄：
+
+```bash
+du -sh "$HARE_CLONE_DIR"/*                     # 每個 session 佔多少
+rm -rf "$HARE_CLONE_DIR"/s-1a2b3c4d            # 這個 session 就不能再 --resume
 ```
 
 ### 生命週期

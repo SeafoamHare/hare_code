@@ -99,8 +99,12 @@ class RemoteSession:
         timeout: float = 5.0,
         ask: Ask | None = None,
         ws: WsEndpoint | None = None,
+        open_timeout: float | None = None,
     ) -> Self:
         """Connect, create (or resume) the session, subscribe to its events.
+
+        open_timeout: how long session.create may take, when longer than timeout (hare-core
+        answers a create with a repo once the clone is done).
 
         Raises what RpcClient raises: AgentUnavailable when hare-core is not there,
         RpcCallError when it refuses the session (LLM_UNAVAILABLE, INVALID_PARAMS, and
@@ -110,7 +114,9 @@ class RemoteSession:
         client = await RpcClient.connect(host, port, timeout, on_event=session._receive, ws=ws)
         session._client = client
         try:
-            session._created = await session._call(command.METHOD, command, SessionCreatedResult)
+            session._created = await client.call(
+                command.METHOD, command, SessionCreatedResult, open_timeout or timeout
+            )
             # From the opening on: what the session read (memory.loaded) is shown first.
             subscribe = SessionSubscribeCommand(
                 session_id=session.session_id, since_seq=session.created.opened_seq

@@ -62,6 +62,8 @@ ENV_VARS = {
     "bash": "HARE_BASH",
     "bash_env": "HARE_BASH_ENV",
     "write": "HARE_WRITE",
+    "clone_dir": "HARE_CLONE_DIR",
+    "clone_timeout_s": "HARE_CLONE_TIMEOUT",
     "rules": "HARE_RULES",
     "instructions": "HARE_INSTRUCTIONS",
     "memory_dir": "HARE_MEMORY_DIR",
@@ -133,6 +135,13 @@ class Config(BaseModel):
     # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
     bash_env: tuple[str, ...] = ()
     write: ToolMode = "ask"
+    # Where hare-core clones the repo of a session created with `repo` (core/workspaces.py,
+    # docs/adr/0009-workspace-from-git.md): <clone_dir>/<session id>/repo. None (the
+    # default, or set to empty): hare-core clones nothing, and refuses `repo`.
+    clone_dir: Path | None = None
+    # How long one clone may take, in seconds, before it is stopped and removed. hare chat
+    # --repo waits this long plus --timeout for its session.
+    clone_timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     # The user's allow and deny rules for tool calls (docs/design/tool-policy.md 3.4), a
     # TOML file read when hare-core or `hare chat --local` starts. None (set to empty): only
     # the built-in rules; a file that does not exist is the same.
@@ -270,6 +279,7 @@ class Config(BaseModel):
 
     @field_validator(
         "tokens_file",
+        "clone_dir",
         "log_dir",
         "session_dir",
         "trace_dir",

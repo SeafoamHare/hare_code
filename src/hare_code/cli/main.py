@@ -115,6 +115,18 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         help="run the agent loop in this process, without hare-core; "
         "--host, --port, --url and --timeout are then unused",
     )
+    chat_parser.add_argument(
+        "--repo",
+        metavar="URL",
+        help="have hare-core clone this public https:// git repository for the session and "
+        "work in it, instead of --workspace (needs hare-core's HARE_CLONE_DIR; not with "
+        "--local or --resume)",
+    )
+    chat_parser.add_argument(
+        "--ref",
+        help="with --repo: the branch, tag or commit to check out (default: the "
+        "repository's default branch)",
+    )
     recording = chat_parser.add_mutually_exclusive_group()
     recording.add_argument(
         "--record",

@@ -72,6 +72,21 @@ class ToolCall(_Model):
     input: dict[str, JsonValue]
 
 
+class ClonedRepo(_Model):
+    """Where hare-core cloned a session's workspace from (session.create's repo).
+
+    A copy of hare_code.agent.events.ClonedRepo; a unit test fails when they drift apart.
+    """
+
+    url: str = Field(min_length=1)
+    ref: str | None = Field(description="As asked for; null: the remote's default branch")
+    commit: str = Field(
+        min_length=1,
+        description="The commit checked out; `git diff <commit>` in the workspace shows "
+        "what changed since",
+    )
+
+
 class _SessionSettings(_Model):
     workspace: str = Field(min_length=1)
     llm: Literal["echo", "nim"]
@@ -84,6 +99,10 @@ class _SessionSettings(_Model):
     )
     subagents: bool = Field(
         description="It may hand work to subagents (the agent and agent_result tools)"
+    )
+    repo: ClonedRepo | None = Field(
+        description="Where hare-core cloned the workspace from; null when the client named "
+        "the workspace"
     )
 
 

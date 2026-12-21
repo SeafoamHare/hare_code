@@ -13,9 +13,17 @@ Tests marked `live_api` call a real LLM API and cost tokens. They are skipped un
 expression names them (`pytest -m live_api`), so no other selection can run them by accident.
 """
 
+import functools
+import http.server
+import itertools
 import logging
+import shutil
 import socket
-from collections.abc import Callable, Iterator
+import ssl
+import subprocess
+import threading
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -98,3 +106,97 @@ def home(clean_env: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
             handler.close()
     root.handlers[:] = handlers
     root.setLevel(level)
+
+
+# ---- a git server over https, for the repos sessions clone (core.workspaces) ----
+
+
+class _QuietFiles(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def _git(*args: str | Path) -> None:
+    subprocess.run(["git", *map(str, args)], check=True, capture_output=True)
+
+
+@dataclass
+class GitHost:
+    """Serves bare repos over https on 127.0.0.1 (git's "dumb" HTTP: plain files), with
+    a certificate of its own. hare-core trusts it the way a user would trust their own
+    git server's CA: GIT_SSL_CAINFO, passed to git through HARE_BASH_ENV (env)."""
+
+    root: Path
+    url: str
+    ca_file: Path
+    _names: Iterator[int] = field(default_factory=itertools.count)
+
+    @property
+    def env(self) -> dict[str, str]:
+        """What hare-core's environment needs to clone from here."""
+        return {"HARE_BASH_ENV": "GIT_SSL_CAINFO", "GIT_SSL_CAINFO": str(self.ca_file)}
+
+    def publish(
+        self,
+        files: Mapping[str, str],
+        *,
+        tag: str | None = None,
+        branch: tuple[str, Mapping[str, str]] | None = None,
+    ) -> str:
+        """A new repo holding files on main, and its https URL.
+
+        tag: a tag on that commit. branch: (name, files) another branch, one commit on.
+        """
+        name = f"repo{next(self._names)}"
+        work = self.root.parent / "work" / name
+        work.mkdir(parents=True)
+        identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"]
+        _git("init", "-q", "-b", "main", work)
+        for path, text in files.items():
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            (work / path).write_text(text)
+        _git("-C", work, "add", "-A")
+        _git("-C", work, *identity, "commit", "-q", "-m", "first")
+        if tag is not None:
+            _git("-C", work, "tag", tag)
+        if branch is not None:
+            branch_name, branch_files = branch
+            _git("-C", work, "checkout", "-q", "-b", branch_name)
+            for path, text in branch_files.items():
+                (work / path).write_text(text)
+            _git("-C", work, "add", "-A")
+            _git("-C", work, *identity, "commit", "-q", "-m", "on " + branch_name)
+            _git("-C", work, "checkout", "-q", "main")
+        bare = self.root / f"{name}.git"
+        _git("clone", "-q", "--bare", work, bare)
+        _git("-C", bare, "update-server-info")  # the files dumb HTTP clients read
+        return f"{self.url}/{name}.git"
+
+
+@pytest.fixture(scope="session")
+def git_host(tmp_path_factory: pytest.TempPathFactory) -> Iterator[GitHost]:
+    """A GitHost for the whole run. Needs the openssl command, for its certificate."""
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("needs the openssl command to make the git server's certificate")
+    base = tmp_path_factory.mktemp("git-host")
+    cert, key = base / "cert.pem", base / "key.pem"
+    subprocess.run(
+        [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+         "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+         "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    root = base / "repos"
+    root.mkdir()
+    handler = functools.partial(_QuietFiles, directory=str(root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, name="git-host", daemon=True)
+    thread.start()
+    yield GitHost(root, f"https://127.0.0.1:{server.server_address[1]}", cert)
+    server.shutdown()
+    server.server_close()

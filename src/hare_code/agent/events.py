@@ -81,6 +81,18 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
 
+class ClonedRepo(_Model):
+    """Where hare-core cloned a session's workspace from (docs/adr/0009-workspace-from-git.md).
+
+    commit: what was checked out, so `git diff <commit>` in the workspace shows what the
+    model changed, even after the ref moved on.
+    """
+
+    url: str = Field(min_length=1)
+    ref: str | None
+    commit: str = Field(min_length=1)
+
+
 class SessionSettings(_Model):
     """What a session is built from, enough to build it again (agent_setup).
 
@@ -89,6 +101,8 @@ class SessionSettings(_Model):
     task_list: the name of the session's task directory; None when it has no task list.
     subagents: it has the agent and agent_result tools. A file from before they existed
     has no such field: its session had none, and goes on without them.
+    repo: the repo hare-core cloned into the workspace; None when the client named the
+    workspace (and in every file from before repos).
     The system prompt is not kept: it is made again from these, by the code of the day.
     """
 
@@ -101,6 +115,7 @@ class SessionSettings(_Model):
     max_steps: PositiveInt
     task_list: str | None
     subagents: bool = False
+    repo: ClonedRepo | None = None
 
     def settings(self) -> "SessionSettings":
         """Only the settings, without the event's type."""

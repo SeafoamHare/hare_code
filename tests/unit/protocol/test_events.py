@@ -18,6 +18,7 @@ from hare_code.protocol.events import (
     PREVIEW_MAX_CHARS,
     ApprovalRequestedEvent,
     ApprovalResolvedEvent,
+    ClonedRepo,
     Event,
     EventNotification,
     EventParams,
@@ -132,6 +133,11 @@ SESSION_EXAMPLES: list[Event] = [
         max_steps=20,
         task_list="20261216-101530-s-1",
         subagents=True,
+        repo=ClonedRepo(
+            url="https://github.com/octocat/Hello-World.git",
+            ref="master",
+            commit="7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+        ),
     ),
     SessionResumedEvent(
         workspace="/work",
@@ -142,6 +148,7 @@ SESSION_EXAMPLES: list[Event] = [
         max_steps=5,
         task_list=None,
         subagents=False,
+        repo=None,
     ),
     SkillsLoadedEvent(
         sources=(
@@ -307,6 +314,10 @@ def test_llm_replied_wire_format() -> None:
 
 def test_token_usage_has_the_agent_usage_fields() -> None:
     assert TokenUsage.model_fields.keys() == agent_llm.Usage.model_fields.keys()
+
+
+def test_cloned_repo_has_the_agent_fields() -> None:
+    assert ClonedRepo.model_fields.keys() == agent_events.ClonedRepo.model_fields.keys()
 
 
 def test_stop_reason_has_the_agent_values() -> None:

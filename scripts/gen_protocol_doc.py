@@ -61,6 +61,13 @@ ERROR_CODES = [
         "`session.compact`：還沒有可以摘要的 turn（最後一個 turn 一定保留），或壓縮關掉了"
         "（`HARE_CONTEXT_TOKENS=0`）",
     ),
+    (
+        "CLONE_FAILED",
+        "`session.create` 的 `repo` clone 不下來；`data.reason` 是 `not_found`、`ref_not_found`、"
+        "`unreachable`、`timeout`、`no_space` 或 `failed`，`data.repo` 是網址。什麼都不留下，"
+        "沒有 clone 也沒有 session 檔。`repo` 本身不合規則（不是 `https://`、帶帳密）是 "
+        "`INVALID_PARAMS`",
+    ),
 ]
 
 

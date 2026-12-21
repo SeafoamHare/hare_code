@@ -169,6 +169,7 @@ TUI 可能同時顯示「所有 session 的概覽」和「單一 run 的詳細�
 | `LLM_UNAVAILABLE` | 1003 | 選了 `nim`，但 daemon 沒有 `NVIDIA_API_KEY`。這是 daemon 端的設定問題，不是 params 寫錯 |
 | `SESSION_OPEN` | 1004 | `session.resume` 的 session 還開著，或另一個 hare 行程正在寫它的 session 檔（[session-resume](session-resume.md)） |
 | `CANNOT_COMPACT` | 1005 | `session.compact` 沒有可以摘要的 turn，或壓縮關掉了（[compaction 6](compaction.md#6-手動壓縮compact)） |
+| `CLONE_FAILED` | 1006 | `session.create` 的 `repo` clone 不下來：repo 或 ref 不存在、連不上、逾時、磁碟滿了（[ADR 0009](../adr/0009-workspace-from-git.md)）。`repo` 本身不合規則是 `INVALID_PARAMS` |
 
 `workspace` 不存在或不是資料夾時，回應既有的 `INVALID_PARAMS`，並在 `data` 說明原因。
 

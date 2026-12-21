@@ -77,9 +77,10 @@ from hare_code.cli.signals import Ended, EndSignals, end_signals
 from hare_code.config import Config, ConfigError
 from hare_code.core.wire import wire_event
 from hare_code.logs import configure_logging
-from hare_code.protocol.commands import SessionCreateCommand, SessionResumeCommand
+from hare_code.protocol.commands import RepoSource, SessionCreateCommand, SessionResumeCommand
 from hare_code.protocol.common import Decision
 from hare_code.protocol.envelope import (
+    CLONE_FAILED,
     INVALID_PARAMS,
     LLM_UNAVAILABLE,
     SESSION_NOT_FOUND,
@@ -110,6 +111,9 @@ def run(args: argparse.Namespace, config: Config) -> int:
     if args.resume is not None and args.workspace is not None:
         print("hare: --resume keeps the session's workspace: drop --workspace", file=sys.stderr)
         return 2
+    if problem := _repo_flags_problem(args):
+        print(f"hare: {problem}", file=sys.stderr)
+        return 2
     if not args.local and args.record is not None:
         print(
             "hare: --record FILE needs --local: hare-core writes its session files to its "
@@ -118,6 +122,21 @@ def run(args: argparse.Namespace, config: Config) -> int:
         )
         return 2
     return _local(args, config) if args.local else _remote(args, config)
+
+
+def _repo_flags_problem(args: argparse.Namespace) -> str | None:
+    """What is wrong with --repo and --ref beside the other flags; None when nothing."""
+    if args.ref is not None and args.repo is None:
+        return "--ref picks what --repo checks out: give --repo too"
+    if args.repo is None:
+        return None
+    if args.local:
+        return "--repo is cloned by hare-core: drop --local, or use --workspace"
+    if args.workspace is not None:
+        return "--repo is the session's workspace: drop --workspace"
+    if args.resume is not None:
+        return "--resume keeps the session's workspace: drop --repo"
+    return None
 
 
 # ---- through hare-core ----
@@ -166,6 +185,8 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                     timeout=args.timeout,
                     ask=_asker(prompt, interactive, renderer.label),
                     ws=args.ws,
+                    # hare-core answers once the clone is done: up to its HARE_CLONE_TIMEOUT.
+                    open_timeout=config.clone_timeout_s + args.timeout if args.repo else None,
                 )
             )
         except KeyboardInterrupt:
@@ -260,10 +281,15 @@ def resume_command(args: argparse.Namespace) -> SessionResumeCommand:
 
 
 def session_command(args: argparse.Namespace) -> SessionCreateCommand:
-    """The session.create a command's session flags ask for (hare chat's, hare tui's)."""
+    """The session.create a command's session flags ask for (hare chat's, hare tui's).
+
+    hare chat's --repo has hare-core clone the workspace; hare tui has no --repo yet.
+    """
+    repo = getattr(args, "repo", None)
     return SessionCreateCommand(
         # Absolute: hare-core would read a relative path against its own cwd.
-        workspace=str((args.workspace or Path.cwd()).absolute()),
+        workspace=None if repo else str((args.workspace or Path.cwd()).absolute()),
+        repo=RepoSource(url=repo, ref=args.ref) if repo else None,
         llm=args.llm or "echo",
         model=args.model or None,  # --model "": the configured one, as with --local
         max_steps=args.max_steps,  # None: hare-core's HARE_MAX_STEPS
@@ -300,6 +326,12 @@ def _refused(exc: RpcCallError) -> int:
     if error.code == SESSION_NOT_FOUND:
         what = f"session {session_id}" if session_id else "session"
         print(f"hare: hare-core has no {what} to resume", file=sys.stderr)
+        return 2
+    if error.code == CLONE_FAILED:
+        print(f"hare: --repo: {error.message}", file=sys.stderr)
+        return 2
+    if error.code == INVALID_PARAMS and "repo" in data:
+        print(f"hare: --repo: {data.get('error', error.message)}", file=sys.stderr)
         return 2
     if error.code == INVALID_PARAMS and "workspace" not in data and "error" in data:
         what = f" {session_id}" if session_id else ""

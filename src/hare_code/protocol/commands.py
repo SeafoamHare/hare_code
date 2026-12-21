@@ -90,15 +90,39 @@ class CoreUnsubscribeCommand(_Payload):
 # ---- session ----
 
 
+class RepoSource(_Payload):
+    """A public git repository for hare-core to clone (docs/adr/0009-workspace-from-git.md)."""
+
+    url: str = Field(
+        min_length=1,
+        description="https:// only, with no user name, password, query or fragment",
+    )
+    ref: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None,
+        description="A branch, tag or commit to check out; null: the remote's default branch",
+    )
+
+
 class SessionCreateCommand(_Payload):
     """Start a conversation: its history, LLM, tools and session file.
+
+    The workspace is either a path on hare-core's machine (`workspace`), or a repo
+    hare-core clones for this session alone (`repo`): exactly one of the two. With repo,
+    hare-core answers once the clone is done, which may take up to its HARE_CLONE_TIMEOUT.
 
     There is no API key field on purpose: keys live only in hare-core's environment.
     """
 
     METHOD: ClassVar[str] = "session.create"
 
-    workspace: str = Field(min_length=1, description="Absolute path; the client's cwd")
+    workspace: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, description="Absolute path on hare-core's machine; the client's cwd"
+    )
+    repo: RepoSource | None = Field(
+        default=None,
+        description="Clone this into hare-core's HARE_CLONE_DIR and work there; "
+        "null: use workspace",
+    )
     llm: Literal["echo", "nim"] = "echo"
     model: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, description="null: hare-core's configured NIM model"
@@ -120,12 +144,19 @@ class SessionCreateCommand(_Payload):
         "null: hare-core's HARE_WRITE",
     )
 
+    @model_validator(mode="after")
+    def _one_workspace(self) -> Self:
+        if (self.workspace is None) == (self.repo is None):
+            raise ValueError("give exactly one of workspace and repo")
+        return self
+
 
 class SessionResumeCommand(_Payload):
     """Go on with a closed session from its session file, in hare-core's session_dir.
 
     The session keeps its id, its workspace, its task list and its file, and the history
-    the model saw (docs/design/session-resume.md). Its other settings are the recorded
+    the model saw (docs/design/session-resume.md). A cloned workspace is not cloned again:
+    what the model changed there is still there. Its other settings are the recorded
     ones: a null field keeps the recorded value, unlike in session.create, where null
     means hare-core's default. Approvals given with allow_session are asked again.
     """

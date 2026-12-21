@@ -248,12 +248,18 @@ docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
 - [ ] 依連線來源套用 3.4 的上限，`session.resume` 也受限。
       - 先寫 [ADR 0010](../adr/0010-remote-connections-have-a-permission-cap.md)（從 ADR 0009 拆出授權的部分，已完成，狀態為「提議」）。
       - 驗收：WebSocket 連線送 `bash: allow` 時被拒絕（或降為 `ask`，實作時決定並寫進協定文件）；送 `workspace` 絕對路徑被拒絕。
-- [ ] `session.create` 的 `repo`，以及 3.6 的 clone 規則。
+- [x] `session.create` 的 `repo`，以及 3.6 的 clone 規則。
       - 先寫 [ADR 0009](../adr/0009-workspace-from-git.md)（原排在 5.8，和 ADR 0008 一樣提前，已完成）。
       - 驗收：clone 公開 repo 後模型能在裡面執行 `git status`；`--resume` 不重新 clone，沒提交的修改還在。
       - 驗收：`file://`、`ssh://`、`ext::`、網址帶帳號密碼的都被拒絕；clone 逾時或失敗不留下目錄。
       - 驗收：clone 時 git 的環境變數裡沒有 `NVIDIA_API_KEY`。
       - 驗收：repo 裡的檔案改不了權限規則。
+      - 實作：`core/workspaces.py` 的 `check_repo`（URL 與 ref 的規則）與 `GitCloner`（`<HARE_CLONE_DIR>/<session_id>/.clone` → `repo`、整段 `HARE_CLONE_TIMEOUT`、git 自成一個 process group，逾時或取消就整組結束並刪掉 `<session_id>`）；環境變數白名單抽成 `agent/tools/shell.py` 的 `passed_environment`，bash 與 git 共用。
+        `session.create` 的 `workspace` 改成選填、新增 `repo: {url, ref}`，兩者擇一；`session.started`／`session.resumed` 多了 `repo: {url, ref, commit}`（非 clone 的 session 為 `null`，舊 session 檔沒有這個欄位也能讀）。
+        新錯誤碼 `CLONE_FAILED`（1006），`data.reason` 區分 `not_found`、`ref_not_found`、`unreachable`、`timeout`、`no_space`、`failed`；`repo` 不合規則或 hare-core 沒設 `HARE_CLONE_DIR` 是 `INVALID_PARAMS`。clone 之後 session 起不來（例如 `LLM_UNAVAILABLE`）也刪掉 clone。
+        client：`hare chat --repo URL [--ref REF]`，等 session 的時間是 `HARE_CLONE_TIMEOUT + --timeout`。`hare tui` 還沒有 `--repo`。
+      - 測試：`tests/conftest.py` 的 `git_host` 是 127.0.0.1 上的 https git server（自簽憑證、dumb HTTP），hare-core 經 `HARE_BASH_ENV=GIT_SSL_CAINFO` 信任它，和使用者對自架 git server 的做法相同；需要 `openssl` 指令。
+        `tests/unit/core/test_workspaces.py`（URL 與 ref 規則）、`tests/integration/core/test_workspaces.py`（真的 git：ref、失敗不留目錄、`file://` 被 `GIT_ALLOW_PROTOCOL` 擋下、環境變數、逾時、取消）、`tests/integration/core/test_repo_sessions.py`（session 層級）、`tests/e2e/test_repo.py`（真的行程，含 `--resume`）。
 - [ ] 實作完成後，把 ADR 0009、0010 的狀態改為「已採用」，並把實作時決定的細節（超過上限時回錯誤還是降級）寫回 ADR 0010。
 
 ### 5.6 Chart 與叢集
