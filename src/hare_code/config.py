@@ -121,7 +121,7 @@ class Config(BaseModel):
     log_dir: Path | None = Path("~/.hare/logs").expanduser()
     log_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
     log_backup_count: int = Field(default=5, ge=0)
-    # Where `hare chat` records sessions for `hare replay`. None (set to empty): no recording.
+    # Where sessions are recorded for replay and resume. None (set to empty): no recording.
     session_dir: Path | None = Path("~/.hare/sessions").expanduser()
     # hare-core closes a session nobody has used for this long (core/sessions.py). 0: never.
     session_idle_hours: float = Field(default=24, ge=0, allow_inf_nan=False)
@@ -172,7 +172,7 @@ class Config(BaseModel):
     # (docs/design/subagents.md). A resumed session keeps what it was started with.
     subagents: bool = True
 
-    # `hare chat --local --llm nim`: a real model on NVIDIA NIM (agent/openai_chat.py).
+    # Real model on NVIDIA NIM (agent/openai_chat.py), for hare-core and `hare chat --local`.
     nim_api_key: SecretStr | None = None
     nim_model: str = Field(default="z-ai/glm-5.3-flash", min_length=1)
     nim_base_url: str = Field(default="https://integrate.api.nvidia.com/v1", min_length=1)

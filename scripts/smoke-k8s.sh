@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test for hare-core on local Kubernetes (Phase 2.5.4).
+# End-to-end smoke test for hare-core on local Kubernetes.
 #
 # Uses its own isolated kind cluster (`hare-smoke` by default) so it never touches the
 # developer's `hare` cluster or PVCs. Every kubectl/helm invocation pins the context

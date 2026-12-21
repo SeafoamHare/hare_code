@@ -53,7 +53,7 @@ verify:
 	$(MAKE) test-e2e
 	$(MAKE) docs-check
 
-# Container lifecycle (Phase 1 of docs/design/cloud-native.md).
+# Container lifecycle (docs/design/cloud-native.md).
 # `down` intentionally preserves the `hare-data` volume (sessions, tasks, memory).
 image:
 	docker compose build

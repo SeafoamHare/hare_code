@@ -41,7 +41,7 @@ class ReadFileInput(BaseModel):
 
 async def read_file(args: ReadFileInput, ctx: ToolContext) -> str:
     path = ctx.resolve(args.path)
-    # File I/O blocks: keep it off the event loop, which S2 shares between connections.
+    # File I/O blocks: keep it off the event loop, which hare-core shares between connections.
     return await asyncio.to_thread(_read, path, args)
 
 

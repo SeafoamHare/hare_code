@@ -32,9 +32,9 @@ DEFAULT_WS_PORT = 7438
 # to this many bytes, newline included, always fits. Past it the reader cannot find where
 # the message ends, so it drops the connection. Raise it here, and both sides follow.
 #
-# 1 MiB since S2: events carry the model's replies and the user's text, which a pasted
-# file can push past the old 64 KiB. Tool results never travel whole (see
-# events.PREVIEW_MAX_CHARS), so this is headroom, not a size anyone should aim for.
+# 1 MiB leaves room for events carrying the model's replies and pasted user text. Tool
+# results never travel whole (see events.PREVIEW_MAX_CHARS), so this is headroom, not a
+# size anyone should aim for.
 MAX_LINE_BYTES = 1024 * 1024
 
 

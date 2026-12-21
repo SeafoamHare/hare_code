@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test for the containerized hare-core service (Phase 1.5.3).
+# End-to-end smoke test for the containerized hare-core service.
 #
 # Verifies what `make verify` (host Python tests) cannot:
 #   1. Image builds and passes its container HEALTHCHECK, with .env.example as its env file:

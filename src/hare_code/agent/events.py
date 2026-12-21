@@ -1,11 +1,11 @@
 """Agent events: what happened during a turn, for whoever is watching.
 
 The loop calls `events.emit(event)` and knows nothing else. Observers (the terminal, the
-session file, in S2 one forwarder per TUI connection) subscribe to an EventBus, so adding
+session file, one forwarder per hare-core connection) subscribe to an EventBus, so adding
 one never touches the loop.
 
     bus = EventBus()
-    bus.subscribe(TerminalRenderer(sys.stdout))
+    bus.subscribe(lambda record: renderer(wire_event(record.event)))
     bus.subscribe(recorder)
     await run_turn(history, text, turn=turn, llm=llm, tools=tools, system=SYSTEM, events=bus)
 

@@ -162,7 +162,7 @@ class SocketServer:
 
         Raises OSError (e.g. EADDRINUSE) if the address is taken. `websockets` pings every
         20 seconds, its default: a proxy in front (a Gateway) cuts a connection idle for
-        longer than its own timeout, 300 s for Envoy (phase 3 plan, M12 and M13).
+        longer than its own timeout (300 s for Envoy).
         """
         if self._server is None:
             raise RuntimeError("start() the TCP listener first")

@@ -99,7 +99,7 @@ class ToolError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class ToolContext:
-    """Where a session's tools run. S2 gives each session its own.
+    """Where a session's tools run; hare-core gives each session its own.
 
     `workspace` is resolved on construction; every path a tool touches goes through
     `resolve`, which keeps it inside.
