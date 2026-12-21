@@ -1,9 +1,4 @@
-"""session.create with a repo: hare-core clones it for the session alone, the model works
-in it, session.resume goes on in the same clone, and a clone that fails leaves nothing
-(docs/adr/0009-workspace-from-git.md).
-
-hare-core runs in this test's loop and clones from the git_host fixture (tests/conftest.py).
-"""
+"""session.create with a repo, against an in-process hare-core and git_host (ADR 0009)."""
 
 import asyncio
 import json
@@ -159,7 +154,6 @@ async def test_a_session_works_in_its_own_clone(server: Server, git_host: Any) -
     first, status = results(client)
     assert first.endswith("3\tc")  # the echo LLM's read_file of README.md, in the clone
     assert "nothing to commit, working tree clean" in status
-    # The session file says where the workspace came from, and which commit it was.
     assert created.session_file is not None
     (started,) = [
         r.event

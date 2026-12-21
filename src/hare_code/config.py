@@ -137,18 +137,11 @@ class Config(BaseModel):
     # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
     bash_env: tuple[str, ...] = ()
     write: ToolMode = "ask"
-    # The most a session created or resumed over WebSocket gets for bash and write_file,
-    # whatever it asks for and whatever HARE_BASH, HARE_WRITE or its session file say
-    # (docs/adr/0010-remote-connections-have-a-permission-cap.md): off < ask < allow.
-    # Connections over TCP, which listens on loopback only, are not capped.
+    # The most a WebSocket session gets for bash and write_file (ADR 0010).
     remote_bash_max: ToolMode = "ask"
     remote_write_max: ToolMode = "ask"
-    # Where hare-core clones the repo of a session created with `repo` (core/workspaces.py,
-    # docs/adr/0009-workspace-from-git.md): <clone_dir>/<session id>/repo. None (the
-    # default, or set to empty): hare-core clones nothing, and refuses `repo`.
+    # Where session repos are cloned (ADR 0009); None refuses `repo`.
     clone_dir: Path | None = None
-    # How long one clone may take, in seconds, before it is stopped and removed. hare chat
-    # --repo waits this long plus --timeout for its session.
     clone_timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     # The user's allow and deny rules for tool calls (docs/design/tool-policy.md 3.4), a
     # TOML file read when hare-core or `hare chat --local` starts. None (set to empty): only

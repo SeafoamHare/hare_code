@@ -34,9 +34,8 @@ async def agent_server(
     """The real agent server, in this process, listening on an ephemeral port, and for
     WebSocket on another, with a token (ws_endpoint).
 
-    Its session files go to the session_dir fixture, its task lists to task_dir. It clones
-    a session.create's repo into tmp_path/clones, from git_host: a WebSocket client can
-    name no workspace path (docs/adr/0010-remote-connections-have-a-permission-cap.md).
+    Its session files go to the session_dir fixture, its task lists to task_dir; it
+    clones from git_host into tmp_path/clones.
     """
     config = Config(
         session_dir=session_dir,

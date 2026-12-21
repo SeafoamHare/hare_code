@@ -48,7 +48,6 @@ def run(args: argparse.Namespace, config: Config) -> int:
         session_command(args),
         timeout=args.timeout,
         ws=args.ws,
-        # hare-core answers once the clone is done: up to its HARE_CLONE_TIMEOUT.
         create_timeout=config.clone_timeout_s + args.timeout if args.repo else None,
     )
     app.run()

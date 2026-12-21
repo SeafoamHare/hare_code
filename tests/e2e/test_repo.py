@@ -1,9 +1,4 @@
-"""`hare chat --repo`: a real hare-core clones the repo for the session (HARE_CLONE_DIR),
-and the chat happens in the clone (docs/adr/0009-workspace-from-git.md).
-
-The repo comes from the git_host fixture (tests/conftest.py): https on 127.0.0.1, whose CA
-hare-core trusts through GIT_SSL_CAINFO in HARE_BASH_ENV, as an operator would.
-"""
+"""`hare chat --repo` against a real hare-core, cloning from git_host (ADR 0009)."""
 
 import subprocess
 from collections.abc import Callable

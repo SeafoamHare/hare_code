@@ -1,7 +1,4 @@
-"""What repos hare-core agrees to clone (core.workspaces, docs/adr/0009-workspace-from-git.md).
-
-Cloning itself runs git: tests/integration/core/test_workspaces.py.
-"""
+"""What repos hare-core agrees to clone (ADR 0009)."""
 
 import pytest
 

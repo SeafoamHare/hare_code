@@ -103,8 +103,7 @@ class RemoteSession:
     ) -> Self:
         """Connect, create (or resume) the session, subscribe to its events.
 
-        open_timeout: how long session.create may take, when longer than timeout (hare-core
-        answers a create with a repo once the clone is done).
+        open_timeout: for session.create, which waits for a clone.
 
         Raises what RpcClient raises: AgentUnavailable when hare-core is not there,
         RpcCallError when it refuses the session (LLM_UNAVAILABLE, INVALID_PARAMS, and

@@ -802,13 +802,11 @@ Start a conversation: its history, LLM, tools and session file.
 
 The workspace is either a path on hare-core's machine (`workspace`), or a repo
 hare-core clones for this session alone (`repo`): exactly one of the two. With repo,
-hare-core answers once the clone is done, which may take up to its HARE_CLONE_TIMEOUT.
+the answer comes once the clone is done (up to HARE_CLONE_TIMEOUT).
 
-Over WebSocket (docs/adr/0010-remote-connections-have-a-permission-cap.md): workspace
-is refused (INVALID_PARAMS, data.workspace), only repo; and bash and write get at most
-hare-core's HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX (ask unless set). Asking for
-more is INVALID_PARAMS (data.bash or data.write); a null that would mean more (its
-HARE_BASH is allow) gets the cap, which session.started shows.
+Over WebSocket, workspace is refused, and bash and write get at most
+HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX: asking for more is INVALID_PARAMS, a
+default above the cap is lowered to it.
 
 There is no API key field on purpose: keys live only in hare-core's environment.
 
@@ -869,7 +867,7 @@ There is no API key field on purpose: keys live only in hare-core's environment.
     }
   },
   "additionalProperties": false,
-  "description": "Start a conversation: its history, LLM, tools and session file.\n\nThe workspace is either a path on hare-core's machine (`workspace`), or a repo\nhare-core clones for this session alone (`repo`): exactly one of the two. With repo,\nhare-core answers once the clone is done, which may take up to its HARE_CLONE_TIMEOUT.\n\nOver WebSocket (docs/adr/0010-remote-connections-have-a-permission-cap.md): workspace\nis refused (INVALID_PARAMS, data.workspace), only repo; and bash and write get at most\nhare-core's HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX (ask unless set). Asking for\nmore is INVALID_PARAMS (data.bash or data.write); a null that would mean more (its\nHARE_BASH is allow) gets the cap, which session.started shows.\n\nThere is no API key field on purpose: keys live only in hare-core's environment.",
+  "description": "Start a conversation: its history, LLM, tools and session file.\n\nThe workspace is either a path on hare-core's machine (`workspace`), or a repo\nhare-core clones for this session alone (`repo`): exactly one of the two. With repo,\nthe answer comes once the clone is done (up to HARE_CLONE_TIMEOUT).\n\nOver WebSocket, workspace is refused, and bash and write get at most\nHARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX: asking for more is INVALID_PARAMS, a\ndefault above the cap is lowered to it.\n\nThere is no API key field on purpose: keys live only in hare-core's environment.",
   "properties": {
     "workspace": {
       "anyOf": [
@@ -1047,14 +1045,13 @@ There is no API key field on purpose: keys live only in hare-core's environment.
 Go on with a closed session from its session file, in hare-core's session_dir.
 
 The session keeps its id, its workspace, its task list and its file, and the history
-the model saw (docs/design/session-resume.md). A cloned workspace is not cloned again:
-what the model changed there is still there.
+the model saw (docs/design/session-resume.md). A cloned workspace is not cloned again.
+Over WebSocket, only a cloned workspace is resumed, and bash and write are capped as in
+session.create.
 
-Over WebSocket, only a session whose workspace hare-core cloned is resumed (else
-INVALID_PARAMS), and bash and write are capped as in session.create: asking for more
-is refused, a recorded mode above the cap is lowered to it. Its other settings are the recorded
-ones: a null field keeps the recorded value, unlike in session.create, where null
-means hare-core's default. Approvals given with allow_session are asked again.
+Its other settings are the recorded ones: a null field keeps the recorded value,
+unlike in session.create, where null means hare-core's default. Approvals given with
+allow_session are asked again.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
@@ -1084,7 +1081,7 @@ means hare-core's default. Approvals given with allow_session are asked again.
     }
   },
   "additionalProperties": false,
-  "description": "Go on with a closed session from its session file, in hare-core's session_dir.\n\nThe session keeps its id, its workspace, its task list and its file, and the history\nthe model saw (docs/design/session-resume.md). A cloned workspace is not cloned again:\nwhat the model changed there is still there.\n\nOver WebSocket, only a session whose workspace hare-core cloned is resumed (else\nINVALID_PARAMS), and bash and write are capped as in session.create: asking for more\nis refused, a recorded mode above the cap is lowered to it. Its other settings are the recorded\nones: a null field keeps the recorded value, unlike in session.create, where null\nmeans hare-core's default. Approvals given with allow_session are asked again.",
+  "description": "Go on with a closed session from its session file, in hare-core's session_dir.\n\nThe session keeps its id, its workspace, its task list and its file, and the history\nthe model saw (docs/design/session-resume.md). A cloned workspace is not cloned again.\nOver WebSocket, only a cloned workspace is resumed, and bash and write are capped as in\nsession.create.\n\nIts other settings are the recorded ones: a null field keeps the recorded value,\nunlike in session.create, where null means hare-core's default. Approvals given with\nallow_session are asked again.",
   "properties": {
     "session_id": {
       "anyOf": [

@@ -125,8 +125,7 @@ def run(args: argparse.Namespace, config: Config) -> int:
 
 
 def repo_flags_problem(args: argparse.Namespace) -> str | None:
-    """What is wrong with --repo and --ref beside the other flags (hare chat's, hare
-    tui's); None when nothing."""
+    """What is wrong with --repo and --ref beside the other flags; None when nothing."""
     if args.ref is not None and args.repo is None:
         return "--ref picks what --repo checks out: give --repo too"
     if args.repo is None:
@@ -186,7 +185,6 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                     timeout=args.timeout,
                     ask=_asker(prompt, interactive, renderer.label),
                     ws=args.ws,
-                    # hare-core answers once the clone is done: up to its HARE_CLONE_TIMEOUT.
                     open_timeout=config.clone_timeout_s + args.timeout if args.repo else None,
                 )
             )
@@ -282,10 +280,7 @@ def resume_command(args: argparse.Namespace) -> SessionResumeCommand:
 
 
 def session_command(args: argparse.Namespace) -> SessionCreateCommand:
-    """The session.create a command's session flags ask for (hare chat's, hare tui's).
-
-    --repo has hare-core clone the workspace, anew for each session.
-    """
+    """The session.create that hare chat's or hare tui's flags ask for."""
     repo = args.repo
     return SessionCreateCommand(
         # Absolute: hare-core would read a relative path against its own cwd.

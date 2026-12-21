@@ -1,10 +1,9 @@
 """hare-core listening for WebSocket (HARE_WS_HOST), and `hare --url` talking to it.
 
 Real processes on both ends; only what a user sees is checked. A chat over WebSocket
-must look exactly like the same chat over TCP; over WebSocket its workspace is a clone
-(--repo), since a remote client names no path and gets at most HARE_REMOTE_BASH_MAX
-(docs/adr/0010-remote-connections-have-a-permission-cap.md). With HARE_TOKENS_FILE, only a
-client with the token gets in, and the token is nowhere in what either side writes.
+must look exactly like the same chat over TCP (in a clone, ADR 0010). With
+HARE_TOKENS_FILE, only a client with the token gets in, and the token is nowhere in what
+either side writes.
 """
 
 import re
@@ -108,7 +107,7 @@ def test_over_websocket_hare_core_caps_what_a_session_may_be(
     assert allow.returncode == 2
     assert "hare: --bash allow: over WebSocket bash may be ask at most" in allow.stderr
     assert "HARE_REMOTE_BASH_MAX" in allow.stderr
-    # HARE_BASH=allow, lowered to ask: the command waits for an approval nobody can give.
+    # HARE_BASH=allow is lowered to ask, and nobody approves.
     assert lowered.returncode == 0, lowered.stderr
     assert "ran" not in lowered.stdout.replace("echo ran", "")
     assert "denied" in lowered.stdout

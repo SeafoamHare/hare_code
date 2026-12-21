@@ -61,7 +61,6 @@ class EventForwarder:
     ) -> None:
         """writer is the connection's sending half; an asyncio StreamWriter is taken as TCP.
 
-        remote: the connection came in over WebSocket (Connection.remote); the server says.
 
         on_written hears each line (without its newline) once it is written and drained:
         the order it hears them in is the order they left. It must be quick."""

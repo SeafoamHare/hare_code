@@ -159,8 +159,7 @@ class TuiController:
     ) -> None:
         """new_session: what a new session (or a question with none chosen) asks for.
         ws: connect over WebSocket to it instead of TCP to host:port.
-        create_timeout: how long a session.create with a repo may take (hare-core answers
-        once the clone is done); timeout when not given."""
+        create_timeout: for a session.create that clones a repo."""
         self._view = view
         self._host = host
         self._port = port

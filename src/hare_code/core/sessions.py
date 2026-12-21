@@ -12,16 +12,8 @@ errors: an unknown or closed session is SESSION_NOT_FOUND, a second turn while o
 is TURN_IN_PROGRESS, nim without its API key is LLM_UNAVAILABLE, an unusable workspace
 is INVALID_PARAMS.
 
-session.create names its workspace by path, or gives a repo that hare-core clones for the
-session alone (core.workspaces, docs/adr/0009-workspace-from-git.md): a repo that breaks
-the rules is INVALID_PARAMS, a clone that fails is CLONE_FAILED. Either way nothing is
-left behind: no clone, no session file. session.resume never clones again.
-
-A connection over WebSocket gets less than one over TCP (Connection.remote,
-docs/adr/0010-remote-connections-have-a-permission-cap.md): it cannot name a workspace
-path, only a repo; it resumes only sessions whose workspace hare-core cloned; and bash and
-write_file get at most HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX. Asking for more is
-INVALID_PARAMS; a default or a recorded mode above the cap is lowered to it.
+A workspace is a path or a repo hare-core clones (ADR 0009); WebSocket connections are
+capped (ADR 0010).
 
 A session with bash in ask mode (session.create's `bash`, else HARE_BASH) waits before
 every command until a client answers tool.approve, or approval_timeout_s passes
@@ -280,9 +272,7 @@ class SessionRegistry:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
 
-        cloner: clones the repo of a session.create that gives one; by default into
-        config.clone_dir, and none (repo refused) when that is None. A test passes its own
-        to reach its own git server.
+        cloner: defaults to one into config.clone_dir, if set.
 
         rules: every session's allow and deny rules (agent_setup.load_rules); hare-core
         reads them once at start, so a test gets only the built-in ones unless it says so.
@@ -347,7 +337,7 @@ class SessionRegistry:
                 command.workspace,
                 "over WebSocket hare-core picks the workspace: give repo, not a path",
             )
-        # Before the clone: a session refused for its modes should not cost one.
+        # Before the clone, so a refused session costs none.
         bash = self._capped(connection, "bash", command.bash, self._config.bash)
         write = self._capped(connection, "write", command.write, self._config.write)
         session_id = self._new_id()
@@ -355,7 +345,7 @@ class SessionRegistry:
         if command.repo is not None:
             context, repo = await self._clone(session_id, command.repo)
         else:
-            assert command.workspace is not None  # the command has one or the other
+            assert command.workspace is not None
             context = self._workspace(command.workspace)
         name = agent_setup.session_name(session_id)
         settings = SessionSettings(
@@ -377,12 +367,11 @@ class SessionRegistry:
         try:
             return self._start(settings, context, connection, open_recorder)
         except BaseException:
-            if repo is not None:  # all or nothing: no session, so no clone either
+            if repo is not None:
                 remove_workspace(context.workspace.parent)
             raise
 
     async def _clone(self, session_id: str, source: RepoSource) -> tuple[ToolContext, ClonedRepo]:
-        """Clone source for session_id: the workspace, and where it came from."""
         details: dict[str, JsonValue] = {"repo": shown_url(source.url)}
         if self._cloner is None:
             raise RpcError(
@@ -410,7 +399,7 @@ class SessionRegistry:
             )
             raise RpcError(CLONE_FAILED, str(exc), {**details, "reason": exc.reason}) from exc
         try:
-            if self._closed:  # while it cloned
+            if self._closed:
                 raise RpcError(INTERNAL_ERROR, "hare-core is shutting down")
             context = self._workspace(str(cloned.path))
         except BaseException:
@@ -441,7 +430,6 @@ class SessionRegistry:
             if connection.remote and not (
                 self._cloner is not None and self._cloner.holds(Path(recorded.workspace))
             ):
-                # Else a session created over TCP would lend its path to a remote client.
                 raise _cannot_resume(
                     session_id,
                     "over WebSocket only a session whose workspace hare-core cloned can be "
@@ -450,7 +438,6 @@ class SessionRegistry:
             try:
                 context = self._workspace(recorded.workspace)
             except RpcError as exc:
-                # Not cloned again: the model's changes were there, and are gone.
                 error = exc.data.get("error") if isinstance(exc.data, dict) else exc.message
                 raise _cannot_resume(
                     session_id, f"its workspace {recorded.workspace} cannot be used: {error}"
@@ -829,13 +816,8 @@ class SessionRegistry:
         asked: ToolMode | None,
         otherwise: ToolMode,
     ) -> ToolMode:
-        """The mode tool gets: asked, else otherwise (hare-core's default, or the recorded
-        one), at most the remote cap when the connection is remote.
-
-        Asking for more than the cap is refused, so a client never thinks it got what it
-        did not. A default or a recorded mode above it is lowered, and session.started
-        or session.resumed says what the session got.
-        """
+        """asked, else otherwise; over WebSocket, asking above the cap is refused and
+        otherwise is lowered to it."""
         mode = asked or otherwise
         if not connection.remote:
             return mode
@@ -876,7 +858,6 @@ class SessionRegistry:
             ) from exc
 
 
-# How much a mode lets the model do without anyone's approval.
 _MODE_RANK: dict[ToolMode, int] = {"off": 0, "ask": 1, "allow": 2}
 
 # What a session id in a file name looks like: `s-` and hex from new_session_id, or a

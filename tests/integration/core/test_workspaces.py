@@ -1,9 +1,4 @@
-"""GitCloner with a real git: what it clones, what it leaves when it cannot, and what
-git gets of hare-core's environment (core.workspaces, docs/adr/0009-workspace-from-git.md).
-
-The repos come from the git_host fixture (tests/conftest.py): a git server over https on
-127.0.0.1, with a CA of its own.
-"""
+"""GitCloner with a real git, cloning from the git_host fixture (ADR 0009)."""
 
 import asyncio
 import os
@@ -20,7 +15,6 @@ URL = "https://example.com/r.git"
 
 
 def cloner_for(git_host: Any, root: Path) -> GitCloner:
-    """A cloner that trusts git_host, as hare-core does with GIT_SSL_CAINFO in HARE_BASH_ENV."""
     environ = {**os.environ, "GIT_SSL_CAINFO": str(git_host.ca_file)}
     return GitCloner(root, 20.0, ("GIT_SSL_CAINFO",), environ)
 
@@ -51,7 +45,6 @@ async def test_the_default_branch_is_cloned_into_its_session_directory(
     assert (cloned.path / "README.md").read_text() == "a\nb\nc\n"
     assert cloned.commit == git(cloned.path, "rev-parse", "HEAD")
     assert git(cloned.path, "branch", "--show-current") == "main"
-    # What the model sees when it runs git status: a clean checkout.
     assert "nothing to commit, working tree clean" in git(cloned.path, "status")
     assert [p.name for p in (root / "s-1").iterdir()] == ["repo"]  # no staging left
 

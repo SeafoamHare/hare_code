@@ -156,7 +156,6 @@ class ScrollbackTui:
         """out: where the scrollback goes (StdoutProxy on the terminal by default);
         input and output: prompt_toolkit's (the terminal by default). Tests give all three.
         ws: connect over WebSocket to it instead of TCP to host:port.
-        create_timeout: how long creating a session with a repo may take (TuiController).
         """
         self._agent = ws.url if ws is not None else f"{host}:{port}"
         self._out: _Writer | None = out

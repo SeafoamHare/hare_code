@@ -122,9 +122,7 @@ def _git(*args: str | Path) -> None:
 
 @dataclass
 class GitHost:
-    """Serves bare repos over https on 127.0.0.1 (git's "dumb" HTTP: plain files), with
-    a certificate of its own. hare-core trusts it the way a user would trust their own
-    git server's CA: GIT_SSL_CAINFO, passed to git through HARE_BASH_ENV (env)."""
+    """Bare repos over https on 127.0.0.1, with its own CA; env makes git trust it."""
 
     root: Path
     url: str

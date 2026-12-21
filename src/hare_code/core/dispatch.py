@@ -60,9 +60,7 @@ class Connection(Protocol):
 
     @property
     def remote(self) -> bool:
-        """It came in over WebSocket, not TCP on loopback: what it may ask for is capped
-        (docs/adr/0010-remote-connections-have-a-permission-cap.md). The listener that
-        accepted it decides, never anything the client sends."""
+        """It came in over WebSocket, so its requests are capped (ADR 0010)."""
         ...
 
     def follow(self, session_id: str) -> Callable[[Record], None]:

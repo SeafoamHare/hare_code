@@ -1,9 +1,7 @@
 """A whole turn: session.create, session.subscribe, turn.start, events, session.close.
 
 The turn and the replay run over both transports, TCP and WebSocket: the same requests
-must bring the same results (docs/design/cloud-native-phase3.md 5.3). Over WebSocket the
-workspace is a clone of a repo holding the same README, since a remote client cannot name
-a path (docs/adr/0010-remote-connections-have-a-permission-cap.md).
+must bring the same results (docs/design/cloud-native-phase3.md 5.3).
 """
 
 import asyncio
@@ -81,15 +79,13 @@ def workspace(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def where(transport: str, workspace: Path, git_host: Any) -> Path | str:
-    """The workspace for transport: the path over TCP, a repo with the same README over
-    WebSocket."""
+    """Over WebSocket, a repo with the same README: a path is refused there."""
     if transport == "tcp":
         return workspace
     return str(git_host.publish({"README.md": (workspace / "README.md").read_text()}))
 
 
 async def create(client: RpcClient, workspace: Path | str) -> SessionCreatedResult:
-    """A session in workspace: a path, or a str that is a repo's URL."""
     if isinstance(workspace, Path):
         command = SessionCreateCommand(workspace=str(workspace))
     else:

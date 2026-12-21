@@ -1,29 +1,5 @@
-"""Where a session's workspace comes from when the client names a repo, not a path
-(docs/adr/0009-workspace-from-git.md).
-
-    repo = check_repo("https://github.com/octocat/Hello-World.git", ref=None)  # RepoError
-    cloner = GitCloner(Path("/workspace"), timeout_s=120, extra_env=config.bash_env)
-    cloned = await cloner.clone("s-1a2b3c4d", repo)                              # CloneError
-    cloned.path    # /workspace/s-1a2b3c4d/repo: the session's workspace
-    cloned.commit  # what was checked out, for `git diff <commit>` later
-
-Each session gets its own clone in <root>/<session id>/repo: a subdirectory, because git
-will not use a volume's root that another user owns (cloud-native-phase3 M3).
-
-hare-core runs git for a remote user, so the clone keeps to these rules:
-
-- https only: check_repo refuses any other scheme, and GIT_ALLOW_PROTOCOL holds git to
-  https for redirects and submodules too. A URL never carries a user name or password:
-  it is written to the session file and the log.
-- Input never becomes a git option or setting: the URL and the ref are checked, and
-  passed after `--`. No git config file is read (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL).
-- git gets none of hare-core's secrets: its environment is the bash tool's allowlist
-  (agent.tools.shell.passed_environment), HARE_BASH_ENV included.
-- Nothing of the repo runs: no submodules, and nothing is run after the clone.
-- All or nothing: the clone goes to a staging directory and is renamed into place.
-  Failing, timing out or being cancelled (hare-core shutting down) kills git and removes
-  the whole <session id> directory.
-"""
+"""A session's workspace cloned from a git repo, in <root>/<session id>/repo; the rules
+git runs under are in docs/adr/0009-workspace-from-git.md."""
 
 import asyncio
 import contextlib
@@ -47,7 +23,6 @@ REPO_DIR = "repo"
 STAGING_DIR = ".clone"
 MAX_URL_CHARS = 2048
 MAX_REF_CHARS = 256
-# How much of git's own message an error repeats: its last lines, never the whole of it.
 GIT_MESSAGE_LINES = 3
 GIT_MESSAGE_CHARS = 300
 
@@ -75,11 +50,7 @@ class Cloned:
 
 
 class CloneError(Exception):
-    """The clone did not happen, and left nothing behind.
-
-    reason: not_found (no such repo, or not public), ref_not_found, unreachable (DNS, TLS,
-    connection), timeout, no_space (hare-core's disk is full), failed (anything else).
-    """
+    """The clone did not happen, and left nothing behind."""
 
     def __init__(self, reason: CloneFailure, message: str) -> None:
         super().__init__(message)
@@ -94,7 +65,7 @@ def check_repo(url: str, ref: str | None = None) -> RepoSpec:
         raise RepoError("the URL must not contain spaces or control characters")
     try:
         parts = urllib.parse.urlsplit(url)
-        _ = parts.port  # raises ValueError for a port that is not a number
+        _ = parts.port
     except ValueError as exc:
         raise RepoError(f"the URL cannot be read: {exc}") from exc
     if parts.scheme.lower() != "https":
@@ -118,8 +89,7 @@ def check_repo(url: str, ref: str | None = None) -> RepoSpec:
 
 
 def shown_url(url: str) -> str:
-    """The URL for an error message or a log line: never a user name or password, even
-    one check_repo has just refused."""
+    """The URL with any user name or password masked, for errors and logs."""
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
@@ -132,12 +102,7 @@ def shown_url(url: str) -> str:
 
 @dataclass
 class GitCloner:
-    """Clones each session's repo into root, one directory per session.
-
-    extra_env: more variable names git gets, as bash does (HARE_BASH_ENV), e.g. a CA for
-    a git server with its own certificate (GIT_SSL_CAINFO).
-    environ, git and protocols are for tests.
-    """
+    """Clones each session's repo into root/<session id>. extra_env: as HARE_BASH_ENV."""
 
     root: Path
     timeout_s: float
@@ -147,23 +112,19 @@ class GitCloner:
     protocols: str = "https"
 
     def holds(self, workspace: Path) -> bool:
-        """Whether workspace is one of this cloner's: under root, symbolic links resolved."""
+        """Whether workspace is under root, symbolic links resolved."""
         try:
             return workspace.resolve().is_relative_to(self.root.resolve())
         except OSError:
             return False
 
     async def clone(self, session_id: str, repo: RepoSpec) -> Cloned:
-        """Clone repo for session_id and check out repo.ref; the workspace, and its commit.
-
-        Takes at most timeout_s. CloneError when it fails; cancelled, it stops git and
-        removes what it made, and so does any other failure.
-        """
+        """Clone repo for session_id; on any failure or cancellation nothing is left."""
         home = self.root / session_id
         staging, target = home / STAGING_DIR, home / REPO_DIR
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            home.mkdir()  # not exist_ok: a session's directory is its own
+            home.mkdir()
         except OSError as exc:
             raise _os_failure(f"cannot make {home}", exc) from exc
         try:
@@ -194,7 +155,6 @@ class GitCloner:
         return Cloned(target, commit)
 
     def home(self, session_id: str) -> Path:
-        """The directory clone makes for session_id, which remove_workspace removes."""
         return self.root / session_id
 
     async def _clone(self, repo: RepoSpec, staging: Path) -> str:
@@ -213,8 +173,6 @@ class GitCloner:
             raise exc.classified(repo, "not_found") from None
         if repo.ref is not None:
             try:
-                # `--` after the ref: it names a revision, never a path. A remote branch
-                # becomes a local one tracking it; a tag or a commit, a detached HEAD.
                 await self._git("-C", str(staging), "checkout", "--quiet", repo.ref, "--")
             except _GitFailed as exc:
                 raise exc.classified(repo, "ref_not_found") from None
@@ -224,7 +182,6 @@ class GitCloner:
             raise exc.classified(repo, "failed") from None
 
     async def _git(self, *args: str) -> str:
-        """Run git with the clone's environment; its stdout, or _GitFailed."""
         try:
             process = await asyncio.create_subprocess_exec(
                 self.git,
@@ -233,7 +190,7 @@ class GitCloner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=self._environment(),
-                start_new_session=True,  # its own group: git starts helpers of its own
+                start_new_session=True,  # so _kill_group reaches git's helpers too
             )
         except FileNotFoundError:
             raise CloneError("failed", "git is not installed where hare-core runs") from None
@@ -255,13 +212,11 @@ class GitCloner:
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
-            # git's messages in English, so _GitFailed can tell them apart.
-            "LC_ALL": "C",
+            "LC_ALL": "C",  # English messages, for _GitFailed.classified
         }
 
 
 def remove_workspace(home: Path) -> None:
-    """Remove a session's clone directory, if it is there."""
     shutil.rmtree(home, ignore_errors=True)
 
 
@@ -271,11 +226,7 @@ class _GitFailed(Exception):
         self.stderr = stderr
 
     def classified(self, repo: RepoSpec, otherwise: CloneFailure) -> CloneError:
-        """What went wrong, from git's message; otherwise when it does not say.
-
-        otherwise is the step's own failure: not_found for the clone, ref_not_found for
-        the checkout.
-        """
+        """What went wrong, from git's message; otherwise when it does not say."""
         text = self.stderr.lower()
         said = _last_lines(self.stderr)
         host = urllib.parse.urlsplit(repo.url).hostname

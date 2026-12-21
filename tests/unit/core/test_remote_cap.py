@@ -1,9 +1,4 @@
-"""What a connection over WebSocket may not ask SessionRegistry for
-(docs/adr/0010-remote-connections-have-a-permission-cap.md).
-
-Connection.remote stands for the listener: True for WebSocket. The cloner here only makes
-the directory a clone would be, so no git runs.
-"""
+"""What a WebSocket connection may not ask SessionRegistry for (ADR 0010)."""
 
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path

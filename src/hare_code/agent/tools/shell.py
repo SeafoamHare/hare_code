@@ -170,9 +170,7 @@ class Shell:
 
 
 def passed_environment(environ: Mapping[str, str], extra: Iterable[str] = ()) -> dict[str, str]:
-    """What of hare's environment a program it runs for the model gets: PASSED_ENV, LC_*,
-    and the exact names in extra (HARE_BASH_ENV). The commands bash runs get this, and so
-    does the git that clones a session's repo (core/workspaces.py)."""
+    """The environment bash and git get: PASSED_ENV, LC_*, and the names in extra."""
     names = frozenset(extra)
     return {
         name: value

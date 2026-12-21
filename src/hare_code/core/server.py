@@ -290,7 +290,7 @@ class SocketServer:
             writer,
             peer=peer,
             name=conn,
-            remote=peer.transport == "ws",  # the listener says so, not the client
+            remote=peer.transport == "ws",
             on_written=functools.partial(self._tap.line, conn, "out"),
         )
         log.info(

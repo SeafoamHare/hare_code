@@ -345,7 +345,6 @@ async def test_a_new_session_is_watched(agent_server: SocketServer, workspace: P
 async def test_over_websocket_each_new_session_works_in_its_own_clone(
     agent_server: SocketServer, ws_endpoint: WsEndpoint, git_host: Any, tmp_path: Path
 ) -> None:
-    """hare tui --url ... --repo: a remote client names no path, so hare-core clones."""
     url = git_host.publish({"README.md": "one\ntwo\n"})
     view = FakeView()
     command = SessionCreateCommand(repo=RepoSource(url=url), record=False)

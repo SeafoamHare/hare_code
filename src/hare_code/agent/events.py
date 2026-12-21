@@ -82,11 +82,7 @@ class _Model(BaseModel):
 
 
 class ClonedRepo(_Model):
-    """Where hare-core cloned a session's workspace from (docs/adr/0009-workspace-from-git.md).
-
-    commit: what was checked out, so `git diff <commit>` in the workspace shows what the
-    model changed, even after the ref moved on.
-    """
+    """Where a session's workspace was cloned from; commit is what was checked out."""
 
     url: str = Field(min_length=1)
     ref: str | None
