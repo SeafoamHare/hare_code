@@ -10,7 +10,7 @@ import argparse
 import logging
 import sys
 
-from hare_code.cli.commands.chat import session_command
+from hare_code.cli.commands.chat import repo_flags_problem, session_command
 from hare_code.config import Config
 from hare_code.logs import configure_logging
 from hare_code.tui.scrollback import ScrollbackTui
@@ -24,6 +24,9 @@ def run(args: argparse.Namespace, config: Config) -> int:
     """cli.main has already checked --host, --port, --url and --timeout."""
     if args.max_steps is not None and args.max_steps < 1:
         print(f"hare: --max-steps {args.max_steps}: must be at least 1", file=sys.stderr)
+        return 2
+    if problem := repo_flags_problem(args):
+        print(f"hare: {problem}", file=sys.stderr)
         return 2
     try:
         # Never to stderr: the screen is the TUI's.
@@ -40,7 +43,13 @@ def run(args: argparse.Namespace, config: Config) -> int:
     )
 
     app = ScrollbackTui(
-        args.host, args.port, session_command(args), timeout=args.timeout, ws=args.ws
+        args.host,
+        args.port,
+        session_command(args),
+        timeout=args.timeout,
+        ws=args.ws,
+        # hare-core answers once the clone is done: up to its HARE_CLONE_TIMEOUT.
+        create_timeout=config.clone_timeout_s + args.timeout if args.repo else None,
     )
     app.run()
     if app.failure is not None:

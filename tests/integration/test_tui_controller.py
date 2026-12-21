@@ -27,6 +27,7 @@ from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
 from hare_code.protocol.commands import (
     EmptyResult,
+    RepoSource,
     SessionCloseCommand,
     SessionCreateCommand,
     SessionCreatedResult,
@@ -37,7 +38,7 @@ from hare_code.protocol.commands import (
 )
 from hare_code.protocol.common import SessionSummary, ToolMode
 from hare_code.protocol.envelope import SESSION_NOT_FOUND
-from hare_code.protocol.transport import MAX_LINE_BYTES
+from hare_code.protocol.transport import MAX_LINE_BYTES, WsEndpoint
 from hare_code.rpc_client import RpcCallError, RpcClient
 from hare_code.tui.controller import TuiController
 
@@ -339,6 +340,33 @@ async def test_a_new_session_is_watched(agent_server: SocketServer, workspace: P
         assert view.transcript() == ""
         await tui.submit("again")
         await until(lambda: "You said: again" in view.transcript())
+
+
+async def test_over_websocket_each_new_session_works_in_its_own_clone(
+    agent_server: SocketServer, ws_endpoint: WsEndpoint, git_host: Any, tmp_path: Path
+) -> None:
+    """hare tui --url ... --repo: a remote client names no path, so hare-core clones."""
+    url = git_host.publish({"README.md": "one\ntwo\n"})
+    view = FakeView()
+    command = SessionCreateCommand(repo=RepoSource(url=url), record=False)
+    tui = TuiController(view, "127.0.0.1", 0, command, ws=ws_endpoint, create_timeout=30.0)
+    await tui.start()
+    try:
+        assert view.status == f"No session yet: Enter starts one in a clone of {url}"
+        assert await tui.submit("How long is README.md?")
+        await until(lambda: "README.md: 2 lines" in view.transcript())
+        first = tui.watching
+        await tui.new_session()
+        second = tui.watching
+    finally:
+        await tui.aclose()
+
+    assert first is not None and second not in (None, first)
+    clones = tmp_path / "clones"
+    assert sorted(p.name for p in clones.iterdir()) == sorted([first, second])
+    assert {sid: v.workspace for sid, v in view.sessions.items()} == {
+        sid: str(clones / sid / "repo") for sid in (first, second)
+    }
 
 
 async def test_close_session_closes_the_watched_one(

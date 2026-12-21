@@ -155,15 +155,19 @@ class TuiController:
         *,
         timeout: float = 5.0,
         ws: WsEndpoint | None = None,
+        create_timeout: float | None = None,
     ) -> None:
         """new_session: what a new session (or a question with none chosen) asks for.
-        ws: connect over WebSocket to it instead of TCP to host:port."""
+        ws: connect over WebSocket to it instead of TCP to host:port.
+        create_timeout: how long a session.create with a repo may take (hare-core answers
+        once the clone is done); timeout when not given."""
         self._view = view
         self._host = host
         self._port = port
         self._ws = ws
         self._new_session = new_session
         self._timeout = timeout
+        self._create_timeout = max(timeout, create_timeout or timeout)
         self._client: RpcClient | None = None
         self._summaries: dict[str, SessionSummary] = {}
         self._numbers: dict[str, int] = {}  # session id -> its number in /sessions
@@ -233,16 +237,14 @@ class TuiController:
         if self._summaries:
             await self.watch(next(iter(self._summaries)))
         else:
-            self._view.set_status(
-                f"No session yet: Enter starts one in {self._new_session.workspace}"
-            )
+            self._view.set_status(f"No session yet: Enter starts one in {self._where()}")
 
     async def aclose(self) -> None:
         """Close the sessions this TUI created, then the connection. However it ends."""
         self.quitting = True
         # A session.create on its way: its session is closed too, once its id is known.
         with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(self._timeout * 2):
+            async with asyncio.timeout(max(self._timeout * 2, self._create_timeout)):
                 await self._created.wait()
         for task in list(self._tasks):
             task.cancel()
@@ -531,11 +533,16 @@ class TuiController:
         Either way it is this TUI's, closed when it quits, like one /new started.
         """
         command = command or self._new_session
+        cloning = isinstance(command, SessionCreateCommand) and command.repo is not None
         self._creating += 1
         self._created.clear()
         try:
             created = await self._ask(
-                command.METHOD, command, SessionCreatedResult, refused=refused
+                command.METHOD,
+                command,
+                SessionCreatedResult,
+                refused=refused,
+                timeout=self._create_timeout if cloning else None,
             )
             if created is not None:
                 self._mine.add(created.session_id)
@@ -557,13 +564,21 @@ class TuiController:
         with contextlib.suppress(ClientError):
             await self._call(SessionCloseCommand.METHOD, command, EmptyResult)
 
-    async def _call[R: BaseModel](self, method: str, params: BaseModel, result: type[R]) -> R:
+    async def _call[R: BaseModel](
+        self, method: str, params: BaseModel, result: type[R], timeout: float | None = None
+    ) -> R:
         if self._client is None:
             raise AgentUnavailable(f"{method}: not connected")
-        return await self._client.call(method, params, result, self._timeout)
+        return await self._client.call(method, params, result, timeout or self._timeout)
 
     async def _ask[R: BaseModel](
-        self, method: str, params: BaseModel, result: type[R], *, refused: str = ""
+        self,
+        method: str,
+        params: BaseModel,
+        result: type[R],
+        *,
+        refused: str = "",
+        timeout: float | None = None,
     ) -> R | None:
         """_call, but a failure is shown as a notification and returns None.
 
@@ -571,7 +586,7 @@ class TuiController:
         connection is not shown here: _watch_connection says so.
         """
         try:
-            return await self._call(method, params, result)
+            return await self._call(method, params, result, timeout)
         except AgentUnavailable:
             pass
         except RpcCallError as exc:
@@ -579,6 +594,13 @@ class TuiController:
         except ClientError as exc:  # a timeout, or a message too long to send
             self._view.inform(str(exc), error=True)
         return None
+
+    def _where(self) -> str:
+        """Where a new session works: the path, or the repo hare-core will clone."""
+        repo = self._new_session.repo
+        if repo is None:
+            return str(self._new_session.workspace)
+        return f"a clone of {repo.url}" + (f" at {repo.ref}" if repo.ref else "")
 
     def _add(self, summary: SessionSummary) -> None:
         self._summaries[summary.session_id] = summary

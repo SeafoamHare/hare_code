@@ -111,7 +111,7 @@ def run(args: argparse.Namespace, config: Config) -> int:
     if args.resume is not None and args.workspace is not None:
         print("hare: --resume keeps the session's workspace: drop --workspace", file=sys.stderr)
         return 2
-    if problem := _repo_flags_problem(args):
+    if problem := repo_flags_problem(args):
         print(f"hare: {problem}", file=sys.stderr)
         return 2
     if not args.local and args.record is not None:
@@ -124,17 +124,18 @@ def run(args: argparse.Namespace, config: Config) -> int:
     return _local(args, config) if args.local else _remote(args, config)
 
 
-def _repo_flags_problem(args: argparse.Namespace) -> str | None:
-    """What is wrong with --repo and --ref beside the other flags; None when nothing."""
+def repo_flags_problem(args: argparse.Namespace) -> str | None:
+    """What is wrong with --repo and --ref beside the other flags (hare chat's, hare
+    tui's); None when nothing."""
     if args.ref is not None and args.repo is None:
         return "--ref picks what --repo checks out: give --repo too"
     if args.repo is None:
         return None
-    if args.local:
+    if getattr(args, "local", False):
         return "--repo is cloned by hare-core: drop --local, or use --workspace"
     if args.workspace is not None:
         return "--repo is the session's workspace: drop --workspace"
-    if args.resume is not None:
+    if getattr(args, "resume", None) is not None:
         return "--resume keeps the session's workspace: drop --repo"
     return None
 
@@ -283,9 +284,9 @@ def resume_command(args: argparse.Namespace) -> SessionResumeCommand:
 def session_command(args: argparse.Namespace) -> SessionCreateCommand:
     """The session.create a command's session flags ask for (hare chat's, hare tui's).
 
-    hare chat's --repo has hare-core clone the workspace; hare tui has no --repo yet.
+    --repo has hare-core clone the workspace, anew for each session.
     """
-    repo = getattr(args, "repo", None)
+    repo = args.repo
     return SessionCreateCommand(
         # Absolute: hare-core would read a relative path against its own cwd.
         workspace=None if repo else str((args.workspace or Path.cwd()).absolute()),

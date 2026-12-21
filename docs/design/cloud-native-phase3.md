@@ -260,7 +260,7 @@ docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
       - 實作：`core/workspaces.py` 的 `check_repo`（URL 與 ref 的規則）與 `GitCloner`（`<HARE_CLONE_DIR>/<session_id>/.clone` → `repo`、整段 `HARE_CLONE_TIMEOUT`、git 自成一個 process group，逾時或取消就整組結束並刪掉 `<session_id>`）；環境變數白名單抽成 `agent/tools/shell.py` 的 `passed_environment`，bash 與 git 共用。
         `session.create` 的 `workspace` 改成選填、新增 `repo: {url, ref}`，兩者擇一；`session.started`／`session.resumed` 多了 `repo: {url, ref, commit}`（非 clone 的 session 為 `null`，舊 session 檔沒有這個欄位也能讀）。
         新錯誤碼 `CLONE_FAILED`（1006），`data.reason` 區分 `not_found`、`ref_not_found`、`unreachable`、`timeout`、`no_space`、`failed`；`repo` 不合規則或 hare-core 沒設 `HARE_CLONE_DIR` 是 `INVALID_PARAMS`。clone 之後 session 起不來（例如 `LLM_UNAVAILABLE`）也刪掉 clone。
-        client：`hare chat --repo URL [--ref REF]`，等 session 的時間是 `HARE_CLONE_TIMEOUT + --timeout`。`hare tui` 還沒有 `--repo`。
+        client：`hare chat --repo URL [--ref REF]`，等 session 的時間是 `HARE_CLONE_TIMEOUT + --timeout`。`hare tui` 也有 `--repo`／`--ref`：每個新 session（Enter、`/new`）各自 clone，只有建立 session 的那個請求用 `HARE_CLONE_TIMEOUT + --timeout`。
       - 測試：`tests/conftest.py` 的 `git_host` 是 127.0.0.1 上的 https git server（自簽憑證、dumb HTTP），hare-core 經 `HARE_BASH_ENV=GIT_SSL_CAINFO` 信任它，和使用者對自架 git server 的做法相同；需要 `openssl` 指令。
         `tests/unit/core/test_workspaces.py`（URL 與 ref 規則）、`tests/integration/core/test_workspaces.py`（真的 git：ref、失敗不留目錄、`file://` 被 `GIT_ALLOW_PROTOCOL` 擋下、環境變數、逾時、取消）、`tests/integration/core/test_repo_sessions.py`（session 層級）、`tests/e2e/test_repo.py`（真的行程，含 `--resume`）。
 - [x] 實作完成後，把 ADR 0009、0010 的狀態改為「已採用」，並把實作時決定的細節（超過上限時回錯誤還是降級）寫回 ADR 0010。

@@ -9,7 +9,7 @@ import pytest
 
 from hare_code.cli.commands import tui
 from hare_code.cli.main import main
-from hare_code.protocol.commands import SessionCreateCommand
+from hare_code.protocol.commands import RepoSource, SessionCreateCommand
 from hare_code.protocol.transport import WsEndpoint
 
 
@@ -27,9 +27,11 @@ class FakeApp:
         *,
         timeout: float,
         ws: WsEndpoint | None = None,
+        create_timeout: float | None = None,
     ) -> None:
         self.host, self.port, self.new_session, self.timeout = host, port, new_session, timeout
         self.ws = ws
+        self.create_timeout = create_timeout
         self.return_code: int | None = None
         self.failure: str | None = None
         FakeApp.made.append(self)
@@ -59,6 +61,8 @@ def app(home: Path, monkeypatch: pytest.MonkeyPatch) -> type[FakeApp]:
         (["tui", "--url", "ws://127.0.0.1:7438", "--ca-file", "ca.pem"], "only with a wss://"),
         (["tui", "--url", "wss://hare.local", "--ca-file", "missing.pem"], "no such file"),
         (["tui", "--url", "wss://hare.local", "--token-file", "missing"], "cannot read it"),
+        (["tui", "--ref", "v1"], "--ref picks what --repo checks out: give --repo too"),
+        (["tui", "--repo", "https://example.com/r.git", "--workspace", "."], "drop --workspace"),
     ],
 )
 def test_bad_flags(
@@ -81,6 +85,21 @@ def test_the_flags_reach_the_app(app: type[FakeApp], home: Path) -> None:
         workspace=str(home / "sub"), llm="nim", model="m/x", max_steps=3, record=False
     )
     assert made.ws is None
+    assert made.create_timeout is None
+
+
+def test_a_repo_reaches_the_app_with_time_to_clone(
+    app: type[FakeApp], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HARE_CLONE_TIMEOUT", "30")
+    url = "https://github.com/octocat/Hello-World.git"
+
+    argv = ["tui", "--url", "wss://hare.local:8443", "--repo", url, "--ref", "v1"]
+    assert main([*argv, "--timeout", "2"]) == 0
+
+    (made,) = app.made
+    assert made.new_session == SessionCreateCommand(repo=RepoSource(url=url, ref="v1"))
+    assert made.create_timeout == 32.0  # HARE_CLONE_TIMEOUT + --timeout
 
 
 def test_the_url_reaches_the_app(app: type[FakeApp]) -> None:

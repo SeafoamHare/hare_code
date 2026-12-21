@@ -148,7 +148,8 @@ cp .env.example .env
 `hare tui` 連到 `hare-core`（`core.subscribe`），把看著的那個 session 的過程印進終端機的捲動紀錄，
 最下面三行是輸入列、狀態列（看著的 session、LLM、workspace，以及各狀態的 session 數）、按鍵提示（[設計](design/tui-scrollback.md)）。
 它接受和 `hare chat` 一樣的 `--host`、`--port`、`--timeout`，
-以及 `--llm`、`--model`、`--workspace`、`--max-steps`、`--no-record`、`--bash`、`--write`，後面這幾個用在它自己建立的 session。
+以及 `--llm`、`--model`、`--workspace`、`--repo`、`--ref`、`--max-steps`、`--no-record`、`--bash`、`--write`，後面這幾個用在它自己建立的 session。
+有 `--repo` 時，Enter 或 `/new` 建立的每個 session 都各自 clone 一份（見[從 git repo 開始](#從-git-repo-開始)）；經 `--url` 連線時，要建立 session 一定要給 `--repo`。
 
 | 按鍵或指令 | 作用 |
 |---|---|
@@ -279,7 +280,7 @@ uv run hare chat --repo https://github.com/octocat/Hello-World.git --ref v1.0   
 - clone 完才開始對話，最多等 `HARE_CLONE_TIMEOUT` 秒。失敗時（`hare: --repo: ...` 說明是 repo 不存在、`--ref` 不存在、連不上、逾時還是磁碟滿了）什麼都不留下，結束碼 2。
 - `--resume` 接回同一份 clone，不重新 clone，模型沒提交的修改都還在；clone 被刪掉的 session 接不回來。session 檔記下 clone 的網址、ref 和 commit，`git diff <commit>` 看得出模型改了什麼。
 - git 的環境變數和 bash 一樣只有白名單（加上 `HARE_BASH_ENV`），拿不到 `NVIDIA_API_KEY`；不讀任何 git 設定檔，不 clone submodule。自己架的 git server 用自簽憑證時，把 CA 交給 git：`HARE_BASH_ENV=GIT_SSL_CAINFO` 加上 `GIT_SSL_CAINFO=/path/ca.pem`。
-- repo 裡的 `HARE.md`、`.hare/skills` 會讀，但規則只來自 `HARE_RULES`，repo 改不了。`hare tui` 還沒有 `--repo`。
+- repo 裡的 `HARE.md`、`.hare/skills` 會讀，但規則只來自 `HARE_RULES`，repo 改不了。`hare tui --repo` 也一樣，每個新 session 各自 clone 一份。
 - 不會自動清理：session 結束後 clone 還在，`--resume` 才接得回來。磁碟快滿時，刪掉不再需要的 session 目錄：
 
 ```bash

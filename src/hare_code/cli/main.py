@@ -63,6 +63,18 @@ def _session_options(config: Config) -> argparse.ArgumentParser:
         help="directory the tools may read (default: the current directory)",
     )
     options.add_argument(
+        "--repo",
+        metavar="URL",
+        help="have hare-core clone this public https:// git repository for each new session "
+        "and work in it, instead of --workspace; the way over --url, where no path is taken "
+        "(needs hare-core's HARE_CLONE_DIR; not with --local or --resume)",
+    )
+    options.add_argument(
+        "--ref",
+        help="with --repo: the branch, tag or commit to check out (default: the "
+        "repository's default branch)",
+    )
+    options.add_argument(
         "--bash",
         choices=TOOL_MODES,
         help="ask: approve every command the model wants to run; allow: run them without "
@@ -114,18 +126,6 @@ def build_parser(config: Config) -> argparse.ArgumentParser:
         action="store_true",
         help="run the agent loop in this process, without hare-core; "
         "--host, --port, --url and --timeout are then unused",
-    )
-    chat_parser.add_argument(
-        "--repo",
-        metavar="URL",
-        help="have hare-core clone this public https:// git repository for the session and "
-        "work in it, instead of --workspace (needs hare-core's HARE_CLONE_DIR; not with "
-        "--local or --resume)",
-    )
-    chat_parser.add_argument(
-        "--ref",
-        help="with --repo: the branch, tag or commit to check out (default: the "
-        "repository's default branch)",
     )
     recording = chat_parser.add_mutually_exclusive_group()
     recording.add_argument(
