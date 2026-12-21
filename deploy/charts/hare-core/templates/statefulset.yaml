@@ -29,52 +29,6 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
-      {{- if .Values.workspace.git.url }}
-      initContainers:
-        - name: clone-workspace
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command:
-            - sh
-            - -eu
-            - -c
-            - |
-              target="/workspace/repo"
-              tmp="/workspace/.repo.tmp"
-              if [ -e "$target" ]; then
-                echo "clone-workspace: $target already exists; skipping clone"
-                exit 0
-              fi
-              rm -rf "$tmp"
-              if [ -n "$REPO_REF" ]; then
-                git clone --branch "$REPO_REF" --single-branch -- "$REPO_URL" "$tmp"
-              else
-                git clone -- "$REPO_URL" "$tmp"
-              fi
-              mv "$tmp" "$target"
-          env:
-            - name: HOME
-              value: "/tmp"
-            - name: GIT_TERMINAL_PROMPT
-              value: "0"
-            - name: REPO_URL
-              value: {{ .Values.workspace.git.url | quote }}
-            - name: REPO_REF
-              value: {{ .Values.workspace.git.ref | default "" | quote }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}
-          volumeMounts:
-            - name: workspace
-              mountPath: /workspace
-            - name: tmp
-              mountPath: /tmp
-      {{- end }}
       containers:
         - name: hare-core
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -83,8 +37,13 @@ spec:
             - name: rpc
               containerPort: {{ .Values.port }}
               protocol: TCP
+            {{- if .Values.websocket.enabled }}
+            - name: ws
+              containerPort: {{ .Values.websocket.port }}
+              protocol: TCP
+            {{- end }}
           env:
-            # Loopback only; clients connect via kubectl port-forward.
+            # Unauthenticated, so loopback only: probes and kubectl port-forward.
             - name: HARE_HOST
               value: "127.0.0.1"
             - name: HARE_PORT
@@ -110,6 +69,24 @@ spec:
             # Non-empty so project-level <workspace>/.hare/skills stays enabled.
             - name: HARE_SKILLS_DIR
               value: "/etc/hare/skills"
+            - name: HARE_CLONE_DIR
+              value: "/workspace"
+            - name: HARE_CLONE_TIMEOUT
+              value: {{ .Values.clone.timeoutSeconds | quote }}
+            {{- if .Values.websocket.enabled }}
+            # Reached from outside through the Gateway; hare-core refuses to start
+            # without token hashes (docs/design/cloud-native-phase3.md 3.1).
+            - name: HARE_WS_HOST
+              value: "0.0.0.0"
+            - name: HARE_WS_PORT
+              value: {{ .Values.websocket.port | quote }}
+            - name: HARE_TOKENS_FILE
+              value: "/etc/hare-auth/tokens"
+            - name: HARE_REMOTE_BASH_MAX
+              value: {{ .Values.remote.bashMax | quote }}
+            - name: HARE_REMOTE_WRITE_MAX
+              value: {{ .Values.remote.writeMax | quote }}
+            {{- end }}
             {{- if .Values.llm.existingSecret }}
             - name: NVIDIA_API_KEY
               valueFrom:
@@ -172,12 +149,26 @@ spec:
             - name: config
               mountPath: /etc/hare
               readOnly: true
+            {{- if .Values.websocket.enabled }}
+            - name: auth
+              mountPath: /etc/hare-auth
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: config
           configMap:
             name: {{ include "hare-core.fullname" . }}-config
+        {{- if .Values.websocket.enabled }}
+        - name: auth
+          secret:
+            secretName: {{ required "auth.existingSecret is required: run `make k8s-token`" .Values.auth.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.auth.secretKey | quote }}
+                path: tokens
+        {{- end }}
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.storage.tmp.sizeLimit }}

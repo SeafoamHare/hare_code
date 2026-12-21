@@ -1,6 +1,6 @@
 # 雲原生第 3 階段：能從遠端安全使用
 
-狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin、5.5 授權上限與 git workspace）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C3-remote`，已完成 5.0 收尾、5.1 實測、5.2 抽出傳輸層、5.3 WebSocket server 與 client、5.4 驗證與 Origin、5.5 授權上限與 git workspace、5.6 Chart 與叢集）。前提是第 2 階段（[計畫](cloud-native-phase2.md)）已合併到 `main`（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，Pod 裡只聽 `127.0.0.1`，只能經 `kubectl port-forward` 連線（[ADR 0007](../adr/0007-run-hare-core-on-kubernetes.md)）。
@@ -94,7 +94,10 @@ TCP 不加驗證，理由是它只在 `127.0.0.1` 上，能連的只有 Pod 裡�
 - **Origin**：TCP 原本「第一行必須是 `{`」的檢查，是用來擋瀏覽器送來的 POST。WebSocket 對應的風險是跨站 WebSocket 劫持（CSWSH）：網頁可以讓瀏覽器開 WebSocket。
   規則：握手帶有 `Origin` 標頭而不在允許清單上（預設清單是空的），就回 403。命令列 client 不送 `Origin`，所以不受影響。
 - client 從環境變數 `HARE_TOKEN` 或 `--token-file` 取得 token，**不提供 `--token`**：命令列參數會出現在 `ps` 和 shell 歷史裡。
-- 產生 token 的方式：`make k8s-token` 印出一次新 token，同時把它的雜湊寫進 Secret；hare-core 只在啟動時讀取，所以要重啟 Pod（和 ConfigMap 一樣用 checksum annotation 觸發）。
+- 產生 token 的方式：`make k8s-token` 印出一次新 token，同時用 `kubectl` 把它的雜湊寫進 Secret；hare-core 只在啟動時讀取，所以接著 `kubectl rollout restart`。
+  **Secret 不歸 Helm 管**：chart 只以 `auth.existingSecret` 引用它（和 `llm.existingSecret` 相同）。Helm 只能對自己產生的資源算 checksum，所以不用 checksum annotation；這樣 Helm 的紀錄裡連雜湊都沒有，重跑 `make k8s-up` 也不會覆蓋 Secret。
+  **Secret 不存在時 Pod 起不來**（卡在 `ContainerCreating`），所以 `make k8s-up` 在建立 namespace 之後、`helm upgrade` 之前檢查 Secret，不存在就先執行一次 `k8s-token`，第一次的 token 就印在 `k8s-up` 的輸出裡。Secret 已存在時不動它。
+  這時 StatefulSet 可能還不存在，`k8s-token` 只在它存在時才 `rollout restart`。
 
 ### 3.4 授權：遠端連線能做的事比本機少
 
@@ -120,7 +123,8 @@ token 只回答「是誰」，不回答「能做什麼」。目前任何連上�
 - 憑證：cert-manager `v1.22.0` 加上兩層自簽 CA（`selfSigned` → `isCA: true` CA → `ca` `ClusterIssuer`），簽出 SAN 為 `hare.local` 的憑證（M15 已驗證）。client 用 `--ca-file` 信任這個 CA，**不提供跳過驗證的選項**。
 - kind 叢集要加 `extraPortMappings`，把節點的 443 對應到主機的 `127.0.0.1:8443`。預設只開在主機的 loopback；要讓區網的另一台機器連，在 RUNBOOK 寫明怎麼改，以及這樣做代表什麼。
   改 `extraPortMappings` 要重建叢集。
-- Gateway、cert-manager 用固定版本、以 Helm 安裝，放在 `make k8s-up` 裡；chart 本身只建立 `HTTPRoute`、`Certificate` 和 `NetworkPolicy`，並以 values 開關。
+- Gateway、cert-manager 用固定版本、以 Helm 安裝，放在 `make k8s-up` 裡（`scripts/k8s-gateway.sh`）；`Gateway` 與它的 `Certificate` 是共用的基礎設施，放在 `deploy/gateway/`，同在 `gateway` namespace，listener 引用憑證不需要 `ReferenceGrant`。
+  chart 本身只建立 `HTTPRoute` 和 `NetworkPolicy`，並以 values 開關；`Gateway` 只接受帶 `hare-code/gateway-routes=allowed` 標籤的 namespace 的 route（`make k8s-up` 會加上）。依賴只有一個方向：chart 知道要掛到哪個 Gateway，Gateway 不知道 chart。
 
 ### 3.6 workspace：每個 session 從 git clone
 
@@ -186,8 +190,13 @@ src/hare_code/
   rpc_client.py                      支援 ws:// 與 wss://
 deploy/
   kind/cluster.yaml                  extraPortMappings 443
+  kind/cluster-smoke.yaml            smoke 用，沒有 port 對應，能和 `hare` 叢集並存
+  gateway/gateway.yaml               EnvoyProxy（hostPort 443）、GatewayClass、Gateway
+  gateway/certificates.yaml          兩層自簽 CA 與 hare.local 的憑證
   charts/hare-core/templates/
-    httproute.yaml、certificate.yaml、networkpolicy.yaml
+    httproute.yaml、networkpolicy.yaml
+scripts/k8s-gateway.sh               安裝 cert-manager、Envoy Gateway 與 deploy/gateway/
+scripts/k8s-token.sh                 make k8s-token
 scripts/smoke-k8s.sh                 加上遠端的檢查（5.7）
 docs/adr/0008-websocket-and-token-auth.md
 docs/adr/0009-workspace-from-git.md            （5.5 動手前寫）
@@ -267,10 +276,14 @@ docs/adr/0010-remote-connections-have-a-permission-cap.md （5.5 動手前寫）
 
 ### 5.6 Chart 與叢集
 
-- [ ] `cluster.yaml` 加 `extraPortMappings`；`make k8s-up` 安裝固定版本的 cert-manager 與 Gateway。
-- [ ] chart 加 `HTTPRoute`、`Certificate`、`NetworkPolicy`、token Secret 的掛載；`HARE_WS_HOST=0.0.0.0`，TCP 維持 `127.0.0.1`；移除 initContainer。
-- [ ] `make k8s-token`：產生 token、寫入雜湊、重啟 Pod，token 只印一次。
+- [x] `cluster.yaml` 加 `extraPortMappings`；`make k8s-up` 安裝固定版本的 cert-manager 與 Gateway，token Secret 不存在時先執行 `k8s-token`（3.3）。
+- [x] chart 加 `HTTPRoute`、`NetworkPolicy`，並以 `auth.existingSecret` 掛載 `make k8s-token` 建立的 Secret（chart 不建立它）；`HARE_WS_HOST=0.0.0.0`，TCP 維持 `127.0.0.1`；移除 initContainer。`Certificate` 改放 `deploy/gateway/`（3.5）。
+- [x] `make k8s-token`：產生 token、用 `kubectl` 把雜湊寫入 Secret、StatefulSet 存在時 `kubectl rollout restart`，token 只印一次。
       - 驗收：從主機 `hare chat --url wss://hare.local:8443 --repo ...` 完成一輪；`helm get values`、`helm get manifest` 看不到 token 或雜湊以外的東西。
+      - 實作：`make k8s-up` 依序是叢集 → `scripts/k8s-gateway.sh`（Helm 裝 cert-manager `v1.22.0`、Envoy Gateway `v1.10.1`，套用 `deploy/gateway/`，等憑證 Ready、Gateway Programmed）→ namespace 與標籤 → Secret 不存在時 `k8s-token` → 映像 → chart。`k8s-token` 在同一個行程產生 token 與雜湊，token 不經過命令列參數；設了 `TOKEN_OUT` 就寫進檔案（mode 600）而不印出。`make k8s-ca` 把 CA 寫成 `hare-ca.crt`。
+        Envoy 的 hostPort 一個節點只能有一個 Pod 佔用，所以 `EnvoyProxy` 設 1 個副本、`Recreate`。chart 的 values：`websocket`、`auth`、`gateway`、`networkPolicy`、`remote`、`clone`；`gateway.enabled` 沒有 `websocket.enabled` 時 render 失敗。smoke 改用 `cluster-smoke.yaml`、先建 Secret、關掉 `gateway`（5.7 再加上 Gateway）。
+      - 實測（2026-12-21，暫時叢集 `hare-p36`）：重跑 `make k8s-up` 不出錯；主機經 `127.0.0.1:8443` 以 SNI `hare.local` 完成 `ping` 與 `chat --repo https://github.com/octocat/Hello-World.git`，Pod 裡 `/workspace/<session_id>/repo` 是 clone 下來的 repo；沒有 token 得到 401；`helm get all`、Pod log、`k8s-up` 的輸出裡找不到 token 也找不到雜湊；Pod log 的連線紀錄只有 `principal`。
+      - 發現：`wss://` 不給 `--ca-file` 時，`websockets` 不接受 `ssl=None`，client 丟出 `ValueError` 而不是提示 `--ca-file`（5.4 留下的）。改成 `wss://` 一律建立 TLS context（沒有 `--ca-file` 就用系統的 CA），`tests/integration/test_rpc_client.py` 加上兩個 wss 測試。
 
 ### 5.7 驗收腳本與 CI
 

@@ -1,0 +1,26 @@
+{{- if and .Values.websocket.enabled .Values.networkPolicy.enabled }}
+# The second line of defence (docs/design/cloud-native-phase3.md 3.1): only the Envoy
+# proxy's namespace may open the WebSocket port; the token check is the first. Every
+# other ingress to the Pod is dropped too. Probes and port-forward are unaffected: they
+# reach 127.0.0.1 inside the Pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "hare-core.fullname" . }}
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "hare-core.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.proxyNamespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.websocket.port }}
+{{- end }}

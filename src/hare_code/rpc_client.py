@@ -36,6 +36,7 @@ import contextlib
 import itertools
 import logging
 import ssl
+import urllib.parse
 from collections.abc import Callable
 from http import HTTPStatus
 from types import TracebackType
@@ -180,8 +181,10 @@ class RpcClient:
         from hare_code.protocol.transport_ws import CLIENT_LOG, WsLineReader, WsLineWriter
 
         headers = {"Authorization": f"Bearer {ws.token}"} if ws.token else None
-        # None: websockets' default for wss://, the system's CAs.
-        tls = ssl.create_default_context(cafile=ws.ca_file) if ws.ca_file is not None else None
+        # wss:// always gets a context (websockets refuses ssl=None for it): the system's CAs,
+        # or only ca_file's. ws:// must get none.
+        secure = urllib.parse.urlsplit(url).scheme == "wss"
+        tls = ssl.create_default_context(cafile=ws.ca_file) if secure else None
         try:
             async with asyncio.timeout(timeout):
                 # open_timeout=None: ours covers the TCP connect and the handshake together.

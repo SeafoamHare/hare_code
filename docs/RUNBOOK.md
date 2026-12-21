@@ -938,14 +938,13 @@ uv run hare chat --workspace /workspace --llm nim
 
 `/workspace` 是一個獨立的 PVC，有兩種方式放進專案檔案：
 
-- **啟動時自動 clone 公開 repo**（由 `clone-workspace` initContainer clone 到 `/workspace/repo`）：
+- **每個 session 各自 clone 公開 repo**（[ADR 0009](adr/0009-workspace-from-git.md)，clone 到 `/workspace/<session_id>/repo`）：
 
   ```bash
-  HELM_ARGS="--set workspace.git.url=https://github.com/<org>/<repo>.git --set workspace.git.ref=main" make k8s-up
-  uv run hare chat --workspace /workspace/repo
+  uv run hare chat --repo https://github.com/<org>/<repo>.git --ref main
   ```
 
-  `/workspace/repo` 已經存在時 initContainer 會跳過，不會蓋掉模型還沒提交的修改。私人 repo 留到第 3 階段支援。
+  `--resume` 沿用原本的 clone，不重新 clone，模型還沒提交的修改都還在。私人 repo 還不支援。
 - **手動複製進去**：
 
   ```bash
@@ -1002,7 +1001,7 @@ kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重
 常見原因：
 
 - **探針印出 `/data is not writable` 或 `/workspace is not writable`**：PVC 權限或 `fsGroup` 異常；就算 `hare ping` 成功，startup/readiness 探針也會擋住 Ready。確認 PVC 已 `Bound`，且沒有把 chart 的 `fsGroup: 10001` 改掉。
-- **`Init:CrashLoopBackOff` 或 `Init:Error`**：`clone-workspace` initContainer 失敗。用 `kubectl --context kind-hare -n hare logs hare-core-0 -c clone-workspace` 看原因（多半是 URL／branch 寫錯、需要憑證的私人 repo、或無法連網）。
+- **一直停在 `ContainerCreating`，events 說 `secret "hare-auth" not found`**：token 的 Secret 還沒建立。執行 `make k8s-token`（`make k8s-up` 在 Secret 不存在時會自動執行）。
 - **StatefulSet 建不出 Pod（`get pods` 是空的）**：用 `kubectl --context kind-hare -n hare describe statefulset hare-core` 查 events，常見是改動了安全設定而被 namespace 的 `PodSecurity` `restricted` 拒絕。
 - **`ImagePullBackOff` / `ErrImagePull`**：映像沒有載入到 kind 節點；改用 `make k8s-up`（會自動執行 `kind load docker-image`）。
 - **`make k8s-forward` 說 port 已被占用**：7437 正被本機 `hare-core` 或 Compose 使用；改用別的本機 port：

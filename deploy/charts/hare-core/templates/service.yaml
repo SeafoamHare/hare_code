@@ -1,6 +1,5 @@
-# Headless Service required by the StatefulSet.
-# hare-core listens strictly on 127.0.0.1 inside the Pod (docs/design/cloud-native-phase2.md 3.1),
-# so cluster peers cannot reach it through this Service; clients connect via `kubectl port-forward`.
+# Headless Service required by the StatefulSet. The TCP port is on 127.0.0.1 inside the
+# Pod, so nothing reaches it through here; the WebSocket port is the HTTPRoute's backend.
 apiVersion: v1
 kind: Service
 metadata:
@@ -16,3 +15,9 @@ spec:
       port: {{ .Values.port }}
       targetPort: rpc
       protocol: TCP
+    {{- if .Values.websocket.enabled }}
+    - name: ws
+      port: {{ .Values.websocket.port }}
+      targetPort: ws
+      protocol: TCP
+    {{- end }}

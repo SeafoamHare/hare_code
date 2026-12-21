@@ -41,8 +41,37 @@ storage:
   tmp:
     sizeLimit: 64Mi
 
-# Public repo URL cloned to /workspace/repo; empty skips initContainer.
-workspace:
-  git:
-    url: ""
-    ref: ""
+# The authenticated WebSocket listener on 0.0.0.0 (docs/design/cloud-native-phase3.md 3.1).
+# The TCP one above stays on 127.0.0.1 either way.
+websocket:
+  enabled: true
+  port: 7438
+
+# The Secret with the token hashes, made by `make k8s-token`, never by this chart, so Helm
+# never holds even the hashes. The Pod does not start until it exists.
+auth:
+  existingSecret: hare-auth
+  secretKey: tokens
+
+# An HTTPRoute from the Gateway in deploy/gateway/gateway.yaml; needs websocket.enabled
+# and the Gateway API CRDs.
+gateway:
+  enabled: true
+  name: hare
+  namespace: gateway
+  sectionName: https
+  hostname: hare.local
+
+# Only the Envoy proxy's namespace may reach websocket.port.
+networkPolicy:
+  enabled: true
+  proxyNamespace: envoy-gateway-system
+
+# The most a WebSocket connection gets for bash and write_file (ADR 0010): off, ask or allow.
+remote:
+  bashMax: ask
+  writeMax: ask
+
+# session.create's `repo` clones into /workspace/<session_id>/repo (ADR 0009).
+clone:
+  timeoutSeconds: 120

@@ -1,0 +1,79 @@
+# The cluster's entrance (docs/design/cloud-native-phase3.md 3.5), applied by `make k8s-up`
+# once Envoy Gateway is installed. Shared infrastructure, so not in the hare-core chart:
+# the chart only attaches an HTTPRoute to the Gateway below.
+#
+# Envoy runs as non-root and listens on 10443 for the Gateway's 443 (M11). hostPort 443
+# puts it on the node's 443, which kind maps to the host (deploy/kind/cluster.yaml).
+# A hostPort can be held by one Pod per node, hence one replica and Recreate.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: kind-hostport
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: ClusterIP
+      envoyDeployment:
+        replicas: 1
+        strategy:
+          type: Recreate
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              template:
+                spec:
+                  containers:
+                    - name: envoy
+                      ports:
+                        - containerPort: 10443
+                          hostPort: 443
+                          protocol: TCP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: hare
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: kind-hostport
+    namespace: envoy-gateway-system
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway
+---
+# TLS ends here, with the certificate from certificates.yaml in this namespace. Routes
+# are accepted only from namespaces `make k8s-up` labels hare-code/gateway-routes=allowed.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: hare
+  namespace: gateway
+spec:
+  gatewayClassName: hare
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: hare.local
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: hare-tls
+      allowedRoutes:
+        kinds:
+          - kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              hare-code/gateway-routes: allowed

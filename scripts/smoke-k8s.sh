@@ -32,7 +32,7 @@ NAMESPACE="${K8S_SMOKE_NAMESPACE:-hare}"
 RELEASE="${K8S_SMOKE_RELEASE:-hare-core}"
 POD="${RELEASE}-0"
 CHART="deploy/charts/hare-core"
-KIND_CONFIG="deploy/kind/cluster.yaml"
+KIND_CONFIG="deploy/kind/cluster-smoke.yaml"
 IMAGE_REPO="${K8S_SMOKE_IMAGE_REPO:-hare-core}"
 PEER_POD="smoke-peer-probe"
 
@@ -198,8 +198,14 @@ step "1/7 Installing chart into restricted namespace and checking Pod security b
 kctl create namespace "$NAMESPACE" --dry-run=client -o yaml | kctl apply -f -
 kctl label namespace "$NAMESPACE" pod-security.kubernetes.io/enforce=restricted --overwrite
 
+# The Pod mounts the token Secret, so it comes first; the token itself stays in TMP_DIR.
+# No Gateway here yet, so no HTTPRoute (gateway.enabled=false).
+CONTEXT="$CONTEXT" NAMESPACE="$NAMESPACE" RELEASE="$RELEASE" SECRET=hare-auth \
+    TOKEN_OUT="${TMP_DIR}/token" bash scripts/k8s-token.sh
+
 helm --kube-context "$CONTEXT" upgrade --install "$RELEASE" "$CHART" \
     --namespace "$NAMESPACE" \
+    --set gateway.enabled=false \
     --set-string "image.repository=${IMAGE_REPO}" \
     --set-string "image.tag=${IMAGE_TAG}" \
     --wait --timeout 3m

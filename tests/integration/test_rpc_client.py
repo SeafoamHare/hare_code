@@ -5,8 +5,11 @@ import asyncio
 import contextlib
 import errno
 import json
+import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,7 +23,7 @@ from hare_code.protocol.commands import (
 )
 from hare_code.protocol.envelope import METHOD_NOT_FOUND
 from hare_code.protocol.events import EventNotification, EventParams, TurnStartedEvent
-from hare_code.protocol.transport import MAX_LINE_BYTES
+from hare_code.protocol.transport import MAX_LINE_BYTES, WsEndpoint
 from hare_code.rpc_client import (
     AgentTimeout,
     AgentUnavailable,
@@ -421,3 +424,36 @@ async def test_the_longest_line_the_agent_reads_is_still_sent(agent_server: Sock
         longer = TurnStartCommand(session_id="s-1", text=text + "x")
         with pytest.raises(RequestTooLarge):
             await client.call(TurnStartCommand.METHOD, longer, TurnStartResult)
+
+
+# ---- wss:// and the CA it trusts
+
+
+@contextlib.asynccontextmanager
+async def tls_agent(cert: Path) -> AsyncIterator[int]:
+    """A wss:// agent on 127.0.0.1 with git_host's self-signed certificate; answers pings."""
+    from websockets.asyncio.server import ServerConnection, serve
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, cert.with_name("key.pem"))
+
+    async def answer(connection: ServerConnection) -> None:
+        async for message in connection:
+            await connection.send(pong_line(json.loads(message)["id"]).decode().rstrip("\n"))
+
+    async with serve(answer, "127.0.0.1", 0, ssl=context) as server:
+        yield server.sockets[0].getsockname()[1]
+
+
+async def test_wss_trusts_the_ca_file(git_host: Any) -> None:
+    async with tls_agent(git_host.ca_file) as port:
+        ws = WsEndpoint(f"wss://127.0.0.1:{port}", ca_file=git_host.ca_file)
+        async with await RpcClient.connect("", 0, ws=ws) as client:
+            assert (await call_ping(client)).server_version == "x"
+
+
+async def test_wss_without_a_ca_file_checks_the_system_cas(git_host: Any) -> None:
+    async with tls_agent(git_host.ca_file) as port:
+        ws = WsEndpoint(f"wss://127.0.0.1:{port}")
+        with pytest.raises(AgentUnavailable, match="--ca-file"):
+            await RpcClient.connect("", 0, ws=ws)

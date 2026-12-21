@@ -1,0 +1,53 @@
+# The Gateway's certificate (docs/design/cloud-native-phase3.md 3.5, M15), applied by
+# `make k8s-up` once cert-manager is installed. Two layers of self-signing: a bootstrap
+# issuer signs a CA, the CA signs hare.local. Clients trust the CA with --ca-file
+# (`make k8s-ca` writes it out); there is no option to skip verification.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: hare-selfsigned
+spec:
+  selfSigned: {}
+---
+# A ClusterIssuer reads its CA Secret from cert-manager's own namespace.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hare-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: hare local CA
+  secretName: hare-ca
+  duration: 87600h # 10 years: replacing it means every client fetches a new --ca-file
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: ClusterIssuer
+    name: hare-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: hare-ca
+spec:
+  ca:
+    secretName: hare-ca
+---
+# In the Gateway's namespace, so the listener needs no ReferenceGrant to use it.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hare-tls
+  namespace: gateway
+spec:
+  secretName: hare-tls
+  dnsNames:
+    - hare.local
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: ClusterIssuer
+    name: hare-ca

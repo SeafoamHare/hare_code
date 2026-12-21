@@ -1,13 +1,16 @@
 hare-core is installed in namespace {{ .Release.Namespace }}.
+{{- if .Values.gateway.enabled }}
 
-hare-core listens only on 127.0.0.1:{{ .Values.port }} inside the Pod, so connect
-via `kubectl port-forward`:
+From outside the cluster, over the Gateway (wss, token required):
 
-  1. Forward the port (keep this terminal open):
+  export HARE_TOKEN=...   # printed once by `make k8s-token`
+  uv run hare chat --url wss://{{ .Values.gateway.hostname }}:8443 --ca-file hare-ca.crt \
+      --repo https://github.com/octocat/Hello-World.git
 
-     kubectl -n {{ .Release.Namespace }} port-forward pod/{{ include "hare-core.fullname" . }}-0 {{ .Values.port }}:{{ .Values.port }}
+  `make k8s-ca` writes hare-ca.crt; {{ .Values.gateway.hostname }} must resolve to 127.0.0.1.
+{{- end }}
 
-  2. In another terminal, verify connectivity and start chatting:
+Locally, the unauthenticated TCP port is on 127.0.0.1:{{ .Values.port }} inside the Pod only:
 
-     uv run hare ping --host 127.0.0.1 --port {{ .Values.port }}
-     uv run hare chat --host 127.0.0.1 --port {{ .Values.port }} --workspace {{ if .Values.workspace.git.url }}/workspace/repo{{ else }}/workspace{{ end }}
+  kubectl -n {{ .Release.Namespace }} port-forward pod/{{ include "hare-core.fullname" . }}-0 {{ .Values.port }}:{{ .Values.port }}
+  uv run hare chat --host 127.0.0.1 --port {{ .Values.port }} --workspace /workspace

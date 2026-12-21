@@ -1,14 +1,21 @@
-# Local kind cluster for hare-core (Phase 2 of docs/design/cloud-native-phase2.md).
+# Local kind cluster for hare-core (docs/design/cloud-native-phase3.md).
 #
 # Usage:
 #   kind create cluster --config deploy/kind/cluster.yaml
-#   kind create cluster --name hare-smoke --config deploy/kind/cluster.yaml
 #
-# No extraPortMappings: hare-core has no authentication yet and listens on 127.0.0.1
-# inside the Pod; clients connect exclusively through `kubectl port-forward`.
+# The node's 443 is the Envoy Gateway proxy (hostPort, deploy/gateway/gateway.yaml). It
+# reaches the host only on 127.0.0.1:8443; opening it to the LAN means changing
+# listenAddress and recreating the cluster. The unauthenticated TCP listener stays on
+# 127.0.0.1 inside the Pod (`kubectl port-forward`).
+# Keep the node image in step with cluster-smoke.yaml.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: hare
 nodes:
   - role: control-plane
     image: kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5
+    extraPortMappings:
+      - containerPort: 443
+        hostPort: 8443
+        listenAddress: "127.0.0.1"
+        protocol: TCP

@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-forward k8s-down k8s-smoke
+.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke
 
 # Run quick local checks. Stops at the first failure.
 check: lint type test
@@ -67,7 +67,7 @@ down:
 smoke:
 	bash scripts/smoke.sh
 
-# Local Kubernetes lifecycle (Phase 2 of docs/design/cloud-native-phase2.md).
+# Local Kubernetes lifecycle (docs/design/cloud-native-phase2.md, cloud-native-phase3.md).
 # All kubectl/helm calls pin --context/--kube-context explicitly to kind-$(K8S_CLUSTER).
 K8S_CLUSTER ?= hare
 K8S_CONTEXT = kind-$(K8S_CLUSTER)
@@ -76,22 +76,43 @@ K8S_RELEASE ?= hare-core
 K8S_PORT ?= 7437
 K8S_CHART := deploy/charts/hare-core
 K8S_KIND_CONFIG := deploy/kind/cluster.yaml
+K8S_AUTH_SECRET ?= hare-auth
+K8S_CA_FILE ?= hare-ca.crt
+K8S_TOKEN_ENV = CONTEXT=$(K8S_CONTEXT) NAMESPACE=$(K8S_NAMESPACE) RELEASE=$(K8S_RELEASE) \
+	SECRET=$(K8S_AUTH_SECRET)
+
+# Order matters: the Gateway before the route that attaches to it, and the token Secret
+# before the Pod that mounts it (a new one is printed once when it is missing).
 
 k8s-up:
 	@set -eu; \
 	if ! kind get clusters | grep -qx '$(K8S_CLUSTER)'; then \
 		kind create cluster --name $(K8S_CLUSTER) --config $(K8S_KIND_CONFIG); \
 	fi; \
+	CONTEXT=$(K8S_CONTEXT) bash scripts/k8s-gateway.sh; \
+	kubectl --context $(K8S_CONTEXT) create namespace $(K8S_NAMESPACE) --dry-run=client -o yaml \
+		| kubectl --context $(K8S_CONTEXT) apply -f -; \
+	kubectl --context $(K8S_CONTEXT) label namespace $(K8S_NAMESPACE) \
+		pod-security.kubernetes.io/enforce=restricted hare-code/gateway-routes=allowed --overwrite; \
+	if ! kubectl --context $(K8S_CONTEXT) -n $(K8S_NAMESPACE) get secret $(K8S_AUTH_SECRET) >/dev/null 2>&1; then \
+		$(K8S_TOKEN_ENV) bash scripts/k8s-token.sh; \
+	fi; \
 	docker build -t hare-core:local .; \
 	tag="local-$$(docker image inspect --format '{{.Id}}' hare-core:local | sed 's/^sha256://' | cut -c1-12)"; \
 	docker tag hare-core:local "hare-core:$$tag"; \
 	kind load docker-image "hare-core:$$tag" --name $(K8S_CLUSTER); \
-	kubectl --context $(K8S_CONTEXT) create namespace $(K8S_NAMESPACE) --dry-run=client -o yaml \
-		| kubectl --context $(K8S_CONTEXT) apply -f -; \
-	kubectl --context $(K8S_CONTEXT) label namespace $(K8S_NAMESPACE) \
-		pod-security.kubernetes.io/enforce=restricted --overwrite; \
 	helm --kube-context $(K8S_CONTEXT) upgrade --install $(K8S_RELEASE) $(K8S_CHART) \
 		--namespace $(K8S_NAMESPACE) --set-string image.tag="$$tag" --wait --timeout 3m $(HELM_ARGS)
+
+# A new token replaces the old one; it is printed once (or written to TOKEN_OUT).
+k8s-token:
+	@$(K8S_TOKEN_ENV) bash scripts/k8s-token.sh
+
+# The CA that signed the Gateway's certificate, for `hare --ca-file`. Public, not a secret.
+k8s-ca:
+	@kubectl --context $(K8S_CONTEXT) -n cert-manager get secret hare-ca -o jsonpath='{.data.ca\.crt}' \
+		| base64 -d >$(K8S_CA_FILE)
+	@echo "Wrote $(K8S_CA_FILE)"
 
 k8s-forward:
 	kubectl --context $(K8S_CONTEXT) -n $(K8S_NAMESPACE) port-forward pod/$(K8S_RELEASE)-0 $(K8S_PORT):7437
