@@ -5,7 +5,9 @@ configs:
   cm:
     # Argo CD dropped its health check for Application in 1.8. Without one, the root's sync
     # waves only order creation and do not wait for the wave before. This is the check from
-    # the Argo CD docs (operator-manual/health.md).
+    # the Argo CD docs (operator-manual/health.md), plus one rule: not Synced is not healthy.
+    # An Application with waves of its own, like `platform`, reports Healthy between them,
+    # when only its first resources exist, and the root would go on too early.
     resource.customizations.health.argoproj.io_Application: |
       hs = {}
       hs.status = "Progressing"
@@ -16,6 +18,10 @@ configs:
           if obj.status.health.message ~= nil then
             hs.message = obj.status.health.message
           end
+        end
+        if obj.status.sync == nil or obj.status.sync.status ~= "Synced" then
+          hs.status = "Progressing"
+          hs.message = "Waiting for the Application to be Synced"
         end
       end
       return hs

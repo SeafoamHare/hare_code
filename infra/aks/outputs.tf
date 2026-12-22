@@ -13,7 +13,7 @@ output "node_resource_group" {
   value       = azurerm_kubernetes_cluster.hare.node_resource_group
 }
 
-output "oidc_issuer_url" {
-  description = "Issuer for the External Secrets federated identity."
-  value       = azurerm_kubernetes_cluster.hare.oidc_issuer_url
+output "key_vault_name" {
+  description = "Key Vault with the token hashes and the LLM key."
+  value       = azurerm_key_vault.hare.name
 }

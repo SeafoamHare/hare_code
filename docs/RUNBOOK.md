@@ -1013,6 +1013,28 @@ kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重
   uv run hare chat --port 7438 --workspace /workspace
   ```
 
+## AKS 上的秘密
+
+token 雜湊與 LLM 金鑰放在 Azure Key Vault，由 External Secrets 同步成 Secret `hare-auth`、`hare-llm`（[ADR 0012](adr/0012-hare-core-on-the-public-internet.md)、[設計](design/cloud-native-phase4.md) 3.7）。
+**不要用 `kubectl` 改這兩個 Secret**：下一次同步（最多 1 分鐘）就會被改回 Key Vault 的值。
+
+| 指令 | 做什麼 |
+|---|---|
+| `make cloud-token` | 產生新的 token（只印這一次，或設 `TOKEN_OUT=<檔案>` 寫進檔案），上傳雜湊、等它同步、重啟 hare-core。舊的 token 隨即失效，client 換上新 token 後用 `--resume` 接回 |
+| `make cloud-llm-key` | 上傳 `.env` 的 `NVIDIA_API_KEY`，同樣等它同步再重啟 |
+
+兩者都需要 `az login` 和 `make cloud-kubeconfig`。`make cloud-up` 發現 Key Vault 缺少哪一個，就自動執行對應的指令；
+`make cloud-down` 會連 Key Vault 一起刪掉，所以重建後 token 一定是新的。
+
+- **`make cloud-up` 說 `deploy/ does not match infra/bootstrap`**：照它印出的值修改那兩個檔案、合併到 `main`，再執行一次。第一次建立，或 `infra/bootstrap` 重建過才會發生。
+- **一直印 `Waiting for access to the Key Vault`**：剛指派的角色要幾分鐘才生效，最多等 5 分鐘。
+- **`Secret ... does not have the new value after 2 minutes`**：值已經在 Key Vault，但沒有同步進叢集，hare-core 也沒有重啟，還在用舊的值。看 External Secrets 的錯誤：
+
+  ```bash
+  kubectl --context hare-aks -n hare describe externalsecret hare-auth
+  kubectl --context hare-aks describe clustersecretstore key-vault
+  ```
+
 ## 從遠端連線
 
 `hare-core` 對外只開 WebSocket，而且要 token（[ADR 0008](adr/0008-websocket-and-token-auth.md)）；沒有驗證的 TCP 仍然只聽 `127.0.0.1`。

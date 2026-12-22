@@ -19,5 +19,10 @@ terraform {
 
 # The subscription comes from ARM_SUBSCRIPTION_ID, which scripts/cloud-up.sh sets from `az`.
 provider "azurerm" {
-  features {}
+  features {
+    # The provider's default, spelled out: a soft-deleted Key Vault keeps its name taken.
+    key_vault {
+      purge_soft_delete_on_destroy = true
+    }
+  }
 }

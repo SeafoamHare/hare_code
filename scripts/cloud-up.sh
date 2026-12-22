@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Build the cloud environment (docs/design/cloud-native-phase4.md 3.4, 3.5), run by
-# `make cloud-up`: the state storage and budget alert, the AKS cluster, then Argo CD, which
-# deploys the rest from main. Safe to run again.
+# `make cloud-up`: the state storage and budget alert, the AKS cluster and Key Vault, the
+# secrets, then Argo CD, which deploys the rest from main. Safe to run again.
 #
 # Terraform shows each plan and asks before it changes anything. The cluster costs money
 # until `make cloud-down`.
 #
-# Needs: `az login`, kubelogin, helm, infra/bootstrap/terraform.tfvars, and a deploy key.
+# A new Key Vault is empty, so this makes a new token, printed once or written to TOKEN_OUT.
+#
+# Needs: `az login`, kubelogin, helm, infra/bootstrap/terraform.tfvars, a deploy key, and
+# NVIDIA_API_KEY in .env.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -30,10 +33,28 @@ MSG
     exit 1
 fi
 
+write_llm_key /dev/null
+
 use_subscription
 
 terraform -chdir="$BOOTSTRAP" init -input=false
 terraform -chdir="$BOOTSTRAP" apply
+
+# Git names the identity and the Key Vault. They change only when infra/bootstrap is made
+# anew, but then External Secrets would find nothing, so stop before the cluster is built.
+client_id="$(tf_output "$BOOTSTRAP" external_secrets_client_id)"
+vault="$(tf_output "$BOOTSTRAP" key_vault_name)"
+if ! grep -qF "client-id: $client_id" deploy/argocd/apps/external-secrets.yaml \
+    || ! grep -qF "vaultUrl: https://$vault.vault.azure.net" deploy/envs/aks/platform/secrets.yaml; then
+    cat >&2 <<MSG
+deploy/ does not match infra/bootstrap. Set these, merge to main, then run this again:
+  deploy/argocd/apps/external-secrets.yaml
+    azure.workload.identity/client-id: $client_id
+  deploy/envs/aks/platform/secrets.yaml
+    vaultUrl: https://$vault.vault.azure.net
+MSG
+    exit 1
+fi
 
 init_aks
 terraform -chdir="$AKS" apply
@@ -42,5 +63,13 @@ terraform -chdir="$AKS" apply
 KUBECONFIG="$(mktemp)"
 export KUBECONFIG
 trap 'rm -f "$KUBECONFIG"' EXIT
-CONTEXT=hare-aks bash scripts/cloud-kubeconfig.sh
-CONTEXT=hare-aks DEPLOY_KEY="$deploy_key" bash scripts/argocd-install.sh
+export CONTEXT=hare-aks
+bash scripts/cloud-kubeconfig.sh
+
+# Before Argo CD: with an empty Key Vault the ExternalSecrets fail, `platform` is not
+# healthy, and hare-core is not deployed (3.7).
+secrets="$(vault_secret list --vault-name "$vault" --query '[].name' --output tsv)"
+grep -qx hare-llm-api-key <<<"$secrets" || bash scripts/cloud-llm-key.sh
+grep -qx hare-auth-tokens <<<"$secrets" || bash scripts/cloud-token.sh
+
+DEPLOY_KEY="$deploy_key" bash scripts/argocd-install.sh
