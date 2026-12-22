@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: hare-core
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: {{ include "hare-core.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: rpc

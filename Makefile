@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke
+.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke deploy-check infra-check cloud-up cloud-down cloud-kubeconfig cloud-argocd
 
 # Run quick local checks. Stops at the first failure.
 check: lint type test
@@ -133,3 +133,40 @@ k8s-down:
 
 k8s-smoke:
 	bash scripts/smoke-k8s.sh
+
+# Static checks of deploy/: the chart with the values of kind and of AKS, and the platform
+# versions, which are written once for each.
+deploy-check:
+	helm lint --strict $(K8S_CHART)
+	helm lint --strict $(K8S_CHART) --values deploy/envs/aks/hare-core.yaml
+	bash scripts/check-platform-versions.sh
+
+# Azure lifecycle (docs/design/cloud-native-phase4.md). Terraform runs with your own
+# `az login`, never in CI, and asks before it changes anything.
+CLOUD_CONTEXT ?= hare-aks
+
+# Static checks only: no Azure credentials, no backend. CI also runs `trivy config`.
+infra-check:
+	terraform fmt -check -recursive infra
+	@set -eu; for dir in infra/bootstrap infra/aks; do \
+		echo "== $$dir"; \
+		terraform -chdir=$$dir init -backend=false -input=false -lockfile=readonly >/dev/null; \
+		terraform -chdir=$$dir validate; \
+	done
+
+# Costs money until `make cloud-down`.
+cloud-up:
+	@bash scripts/cloud-up.sh
+
+cloud-down:
+	@bash scripts/cloud-down.sh
+
+# Adds the context $(CLOUD_CONTEXT) to ~/.kube/config and makes it the current one.
+cloud-kubeconfig:
+	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-kubeconfig.sh
+
+# Argo CD is not exposed; this is the way to its UI, https://localhost:8080, user admin.
+# The first password is in the Secret argocd-initial-admin-secret: change it, then delete
+# the Secret.
+cloud-argocd:
+	kubectl --context $(CLOUD_CONTEXT) -n argocd port-forward svc/argocd-server 8080:443

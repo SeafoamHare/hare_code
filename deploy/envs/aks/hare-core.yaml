@@ -1,0 +1,17 @@
+# hare-core on AKS: what differs from deploy/charts/hare-core/values.yaml. Argo CD deploys
+# what is on main, so a change here goes live when its PR is merged.
+
+image:
+  repository: ghcr.io/seafoamhare/hare-core
+  # From the summary of the Release workflow run. Empty until the first release.
+  digest: ""
+
+storage:
+  data:
+    storageClassName: managed-csi
+  workspace:
+    storageClassName: managed-csi
+
+# Off until the cluster has a Gateway (docs/design/cloud-native-phase4.md 5.6).
+gateway:
+  enabled: false

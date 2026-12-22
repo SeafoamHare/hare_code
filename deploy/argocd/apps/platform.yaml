@@ -1,0 +1,21 @@
+# What hare-core needs in place before it starts, and belongs to this environment only.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:SeafoamHare/hare_code.git
+    targetRevision: main
+    path: deploy/envs/aks/platform
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: hare
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -48,3 +48,18 @@ Selector labels.
 app.kubernetes.io/name: {{ include "hare-core.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/*
+Container image reference: immutable `repository@digest` when image.digest is set,
+otherwise `repository:tag` (used by local kind loads).
+*/}}
+{{- define "hare-core.image" -}}
+{{- if .Values.image.digest -}}
+{{- if not (hasPrefix "sha256:" .Values.image.digest) -}}
+{{- fail (printf "image.digest must start with 'sha256:', got %q" .Values.image.digest) -}}
+{{- end -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.image.repository .Values.image.tag -}}
+{{- end -}}
+{{- end }}
