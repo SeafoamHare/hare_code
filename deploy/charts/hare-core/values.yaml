@@ -4,6 +4,8 @@ fullnameOverride: ""
 image:
   repository: hare-core
   tag: local
+  # Optional immutable digest (sha256:...). When set, deploys `repository@digest` and ignores tag.
+  digest: ""
   pullPolicy: IfNotPresent
 
 port: 7437

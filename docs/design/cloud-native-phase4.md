@@ -234,9 +234,9 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.2 映像推到 GHCR
 
-- [ ] 先寫 ADR 0011（GitOps：pull 模式、CI 不持有任何雲端或叢集憑證、用 digest 部署、回滾就是 `git revert`、Terraform 不在 CI 裡 apply；考慮過的替代方案：CI 跑 `helm upgrade`、Argo CD Image Updater、Flux）。
-- [ ] `release.yml`：`main` 上、路徑過濾（3.3），build → Trivy → push，輸出 digest；GHCR package 設為公開。
-- [ ] chart 加 `image.digest`；`helm lint` 和 kind smoke 照舊通過（digest 是空的）。
+- [x] 先寫 ADR 0011（GitOps：pull 模式、CI 不持有任何雲端或叢集憑證、用 digest 部署、回滾就是 `git revert`、Terraform 不在 CI 裡 apply；考慮過的替代方案：CI 跑 `helm upgrade`、Argo CD Image Updater、Flux）。
+- [ ] `release.yml`：`main` 上、路徑過濾（3.3），build → Trivy → push，輸出 digest；GHCR package 設為公開。（`.github/workflows/release.yml` 已實作，待合併到 `main` 首次推送後設為公開並完成下方 3 項線上驗收）
+- [x] chart 加 `image.digest`；`helm lint` 和 kind smoke 照舊通過（digest 是空的）。
       - 驗收：合併一個改到 `src/` 的 PR 之後，GHCR 上出現 `sha-<commit>`；沒有登入也拉得到。
       - 驗收：故意引入一個 CRITICAL 弱點時，Trivy 失敗，映像沒有被推送。
       - 驗收：只改 `deploy/` 或文件的 commit 不會觸發 release。
