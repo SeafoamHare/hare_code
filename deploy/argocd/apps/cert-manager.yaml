@@ -19,6 +19,22 @@ spec:
         # Lets Let's Encrypt check the domain through the Gateway (M20).
         config:
           enableGatewayAPI: true
+        # AKS adds the last two expressions to every webhook, to keep it away from the system
+        # namespaces. Written here, with the same content and order, they are no difference to
+        # Argo CD. The list replaces the chart's own: compare the first one when upgrading.
+        webhook:
+          validatingWebhookConfiguration:
+            namespaceSelector:
+              matchExpressions:
+                - key: cert-manager.io/disable-validation
+                  operator: NotIn
+                  values: ["true"]
+                - key: control-plane
+                  operator: NotIn
+                  values: ["true"]
+                - key: kubernetes.azure.com/managedby
+                  operator: NotIn
+                  values: ["aks"]
   destination:
     server: https://kubernetes.default.svc
     namespace: cert-manager
