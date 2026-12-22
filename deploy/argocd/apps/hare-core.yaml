@@ -1,0 +1,24 @@
+# The same chart as kind; only the values differ.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: hare-core
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: default
+  source:
+    repoURL: git@github.com:SeafoamHare/hare_code.git
+    targetRevision: main
+    path: deploy/charts/hare-core
+    helm:
+      valueFiles:
+        - ../../envs/aks/hare-core.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: hare
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

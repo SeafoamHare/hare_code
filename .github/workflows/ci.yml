@@ -160,8 +160,8 @@ jobs:
         with:
           version: v4.3.3
 
-      - name: Lint Helm chart
-        run: helm lint --strict deploy/charts/hare-core
+      - name: Lint Helm chart and compare platform versions
+        run: make deploy-check
 
       - name: Set up kind and kubectl
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2

@@ -241,3 +241,6 @@ hare-ca.crt
 *.tfstate.*
 *.tfplan
 terraform.tfvars
+
+# The key Argo CD reads this repo with (make cloud-up)
+infra/bootstrap/argocd-deploy-key*

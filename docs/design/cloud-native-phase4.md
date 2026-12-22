@@ -78,7 +78,7 @@
 
 ### 3.1 部署模型：pull，不是 push
 
-完整的理由與替代方案見 ADR 0011（5.2 動手前寫，寫好後補上連結）。3.4「不在 CI 裡 `apply`」也記在同一份：兩者回答的是同一個問題，誰握有改正式環境的權限。
+完整的理由與替代方案見 [ADR 0011](../adr/0011-gitops-with-argo-cd.md)。3.4「不在 CI 裡 `apply`」也記在同一份：兩者回答的是同一個問題，誰握有改正式環境的權限。
 
 - **CI 不持有叢集憑證**。CI 只做兩件事：推映像、改 Git。叢集裡的 Argo CD 主動拉取 Git，把叢集改成 Git 描述的樣子。
   用 push 模式（CI 裡跑 `helm upgrade`）的話，CI 就要拿到能改叢集的憑證，而且叢集實際的狀態只存在於最後一次成功的 CI 紀錄裡。
@@ -131,17 +131,27 @@
 
 ### 3.5 Argo CD：一次性的 bootstrap，之後全部交給 Git
 
-- `make cloud-up` 在 `terraform apply` 之後，用固定版本的 Helm chart 安裝 Argo CD，再套用一個根 Application（`deploy/argocd/root.yaml`）。**這是整個流程中唯一一次命令式的叢集操作**，之後的一切都從 Git 來。
+- `make cloud-up` 在 `terraform apply` 之後，用固定版本的 Helm chart（`10.20.12`，Argo CD `v3.6.6`）安裝 Argo CD，再套用一個根 Application（`deploy/argocd/root.yaml`）。**這是整個流程中唯一一次命令式的叢集操作**，之後的一切都從 Git 來。
+  安裝步驟在 `scripts/argocd-install.sh`，只認 `CONTEXT`，所以也能在 kind 上試。`cloud-up.sh` 用暫時的 kubeconfig 呼叫它，不改動開發者目前的 context。
+- **Argo CD 用唯讀的 deploy key 讀 Git**：repo 是 private（M23）。私鑰放在不提交的 `infra/bootstrap/argocd-deploy-key`，用 `--from-file` 寫成 Secret `argocd/hare-code-repo`，不經過命令列參數。
+  金鑰由開發者自己產生並登記到 GitHub；沒有這個檔案時，`cloud-up.sh` 在建立任何資源之前就停下來，並印出要執行的指令。repo 轉公開之後同一條路仍然能用。
+- **Argo CD 監看 `main`**，所以 `deploy/argocd/` 合併之前，根 Application 找不到東西可以同步。順序是先合併，再執行 `make cloud-up`。
 - 根 Application 指向 `deploy/argocd/apps/`（app-of-apps），每個檔案是一個 Application，用 sync wave 排出順序：
 
   | wave | Application | 來源 |
   |---|---|---|
-  | -2 | `cert-manager`、`envoy-gateway`、`external-secrets` | 上游的 Helm chart，固定版本：cert-manager `v1.22.0`（開啟 `config.enableGatewayAPI: true`，M20）、Envoy Gateway `v1.10.1`、External Secrets `3.0.0`（`podLabels."azure.workload.identity/use": "true"`，M22） |
-  | -1 | `platform` | `deploy/gateway/aks/`、`deploy/envs/aks/secrets/`：GatewayClass、EnvoyProxy、Gateway、ClusterIssuer、Certificate、ClusterSecretStore、ExternalSecret |
+  | -3 | `envoy-gateway` | 上游的 Helm chart `v1.10.1`，也帶來 Gateway API 的 CRD |
+  | -2 | `cert-manager`、`external-secrets` | 上游的 Helm chart：cert-manager `v1.22.0`（開啟 `config.enableGatewayAPI: true`，M20）、External Secrets `3.0.0`（5.5 加上 `podLabels."azure.workload.identity/use": "true"`，M22） |
+  | -1 | `platform` | `deploy/envs/aks/platform/`：namespace `hare`（5.4）、ClusterSecretStore 與 ExternalSecret（5.5）；`deploy/gateway/aks/`：GatewayClass、EnvoyProxy、Gateway、ClusterIssuer、Certificate（5.6） |
   | 0 | `hare-core` | `deploy/charts/hare-core`，加上 `deploy/envs/aks/hare-core.yaml` |
 
+- **`envoy-gateway` 要比 `cert-manager` 早一個 wave**：cert-manager 只在啟動時檢查 Gateway API 的 CRD 在不在，晚到的話要重啟才會生效。
+- **sync wave 要等前一波健康，得自己設定**：Argo CD 從 1.8 起不再評估 `Application` 的健康狀態，沒有設定時，app-of-apps 的 wave 只決定建立的順序，不會等。`deploy/argocd/values.yaml` 用 `resource.customizations.health.argoproj.io_Application` 補回官方文件提供的檢查。
+- **`hare` namespace 由 `platform` 管理**，帶著 kind 上由 Makefile 加的兩個 label：`pod-security.kubernetes.io/enforce=restricted`、`hare-code/gateway-routes=allowed`。
+  它標上 `Prune=false`、`Delete=false`：刪掉 namespace 會連 PVC（session、記憶、workspace）一起刪掉，不能因為 Git 裡少了一個檔案就發生。
+- 用不到的 Argo CD 元件不裝：Dex（沒有 SSO）、notifications、ApplicationSet controller。單節點的 CPU 只剩約 0.7 核可以分配。
 - **kind 和 AKS 用同一份 chart**，差異只放在 `deploy/envs/aks/` 的 values。kind 仍然用 `make k8s-up`，讓 CI 的 `k8s` smoke 維持快速，不需要 Argo CD。
-  代價是平台元件的版本寫在兩個地方（`scripts/k8s-gateway.sh` 和 `deploy/argocd/apps/`），所以加一個 CI 檢查，比對兩邊的版本是否一致。
+  代價是平台元件的版本寫在兩個地方（`scripts/k8s-gateway.sh` 和 `deploy/argocd/apps/`），所以加一個 CI 檢查（`make deploy-check`），比對兩邊的版本是否一致，並用 AKS 的 values 檢查 chart。
 - Argo CD 不對外：用 `make cloud-argocd`（`port-forward`）看 UI。初始的 admin 密碼登入後就刪掉。
 - 這一階段不讓 Argo CD 管理它自己。
 
@@ -168,7 +178,7 @@
   - `make cloud-llm-key`：從 `.env` 讀 `NVIDIA_API_KEY`，同樣經過檔案上傳。
 - **輪替**：更新 Key Vault 之後，External Secrets 在 `refreshInterval` 內同步（M22）；hare-core 只在啟動時讀 token，所以還要重啟 Pod。
   這一階段把「重啟」當成維運動作，寫進 RUNBOOK，不算部署。讓 hare-core 偵測檔案變更自動重讀，留到第 6 階段。
-- 選 External Secrets 的理由只記在這裡，不另寫 ADR：chart 只引用 Secret 名稱，換成別的機制只要改 `deploy/envs/aks/secrets/`，反悔的成本很低。長期有效的規則（秘密的值不經過 Git、state、命令列參數）屬於安全邊界，記在 ADR 0012。
+- 選 External Secrets 的理由只記在這裡，不另寫 ADR：chart 只引用 Secret 名稱，換成別的機制只要改 `deploy/envs/aks/platform/`，反悔的成本很低。長期有效的規則（秘密的值不經過 Git、state、命令列參數）屬於安全邊界，記在 ADR 0012。
 - **為什麼不用 SOPS／Sealed Secrets**：加密後的秘密會進入 Git 歷史，解密金鑰又是另一把要管的秘密。
   **為什麼不用 AKS 的 Key Vault CSI driver**：它直接掛成檔案，很適合 `tokens`，但 LLM 金鑰是環境變數，還是得同步成 Secret；兩種機制並存不如只用一種。External Secrets 也不綁定 Azure。
 - Key Vault 的名稱加上隨機後綴，provider 設定 `purge_soft_delete_on_destroy`：避免 destroy 之後名稱被軟刪除佔住，下次無法建立。
@@ -206,21 +216,23 @@ infra/
     variables.tf、outputs.tf、.terraform.lock.hcl
 deploy/
   argocd/
+    values.yaml                  Argo CD 自己的 Helm values（Application 健康檢查、關掉用不到的元件）
     root.yaml                    app-of-apps
     apps/                        cert-manager、envoy-gateway、external-secrets、platform、hare-core
   gateway/aks/                   EnvoyProxy（LoadBalancer、DNS label、來源 IP）、GatewayClass、Gateway、ClusterIssuer、Certificate
   envs/aks/
     hare-core.yaml               image.digest、hostname、storageClassName、remote 上限
-    secrets/                     ClusterSecretStore、ExternalSecret ×2
+    platform/                    namespace hare（5.4）、ClusterSecretStore、ExternalSecret ×2（5.5）
 .github/workflows/release.yml    main：build → Trivy → push GHCR → 開更新 digest 的 PR
 scripts/
-  cloud-up.sh                    bootstrap → terraform apply（5.3）→ 安裝 Argo CD → 套用 root（5.4）
+  cloud-up.sh                    bootstrap → terraform apply（5.3）→ argocd-install.sh（5.4）
+  argocd-install.sh              安裝 Argo CD → 寫入 deploy key → 套用 root
   cloud-down.sh                  terraform destroy → 列出殘留的資源
   cloud-kubeconfig.sh、cloud-lib.sh   make cloud-kubeconfig；cloud-*.sh 共用的函式
   cloud-token.sh                 make cloud-token、make cloud-llm-key
   smoke-cloud.sh                 5.7 的驗收
   check-platform-versions.sh     kind 與 Argo CD 的平台元件版本一致
-docs/adr/0011-gitops-pull-no-credentials-in-ci.md   pull 模式、digest、回滾就是 revert、CI 不 apply
+docs/adr/0011-gitops-with-argo-cd.md   pull 模式、digest、回滾就是 revert、CI 不 apply
 docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界：來源 IP、IMDS、身分、秘密
 ```
 
@@ -261,22 +273,32 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.4 Argo CD 與平台元件
 
-- [ ] `cloud-up.sh` 安裝 Argo CD、套用 root；`deploy/argocd/apps/` 的五個 Application 與 sync wave；版本一致檢查加進 CI。
-      - 驗收：bootstrap 之後，除了查看狀態，不再下任何 `kubectl`／`helm`，所有 Application 都是 `Synced`／`Healthy`。
+這一步只把 GitOps 的骨架架起來。hare-core 的 Pod 要掛載 `hare-auth`，那是 5.5 才有的；Gateway 與憑證屬於 5.6。所以這一步結束時，`hare-core` 停在 `Progressing` 是預期的，「全部 `Healthy`」移到 5.6 驗收。
+
+- [x] `deploy/argocd/`（`values.yaml`、`root.yaml`、五個 Application 與 sync wave）、`deploy/envs/aks/`（`hare-core.yaml`、`platform/namespace.yaml`）。`hare-core.yaml` 先設 `gateway.enabled: false`，5.6 有了 Gateway 再打開。
+- [x] `scripts/argocd-install.sh`，由 `cloud-up.sh` 呼叫；`make cloud-argocd`。
+- [x] `check-platform-versions.sh` 與 `make deploy-check`，加進 CI 的 `k8s` job。
+      - 2026-12-22 在拋棄式 kind 叢集上用同一支腳本、同一組 Application 試過（Git 來源換成本機副本）：依 wave 順序等前一波健康；四個平台 Application 都是 `Synced`／`Healthy`，`hare-core` 只等 `hare-auth`；刪掉的 Service 1 秒內建回；從 Git 移除 namespace 的檔案，namespace 與 PVC 都還在。
+        沒有試到的是 AKS 與 deploy key（SSH），留給下一項。
+- [ ] 上線（需要開發者操作）：登記 deploy key → 合併到 `main` → 手動執行一次 release（`workflow_dispatch`；這個分支沒有改到映像的輸入，合併不會觸發）→ 把 digest 寫進 `deploy/envs/aks/hare-core.yaml` → `make cloud-up`。
+      - 驗收：`make cloud-up` 之後，除了查看狀態，不再下任何 `kubectl`／`helm`；`envoy-gateway`、`cert-manager`、`external-secrets`、`platform` 都是 `Synced`／`Healthy`，而且依 wave 的順序建立。
+      - 驗收：`hare-core` 是 `Synced`，Pod 只因為缺少 `hare-auth` 而等待，沒有其他錯誤。
       - 驗收：手動刪掉 hare-core 的 Service，Argo CD 會把它建回來（selfHeal）。
+      - 驗收：把 `scripts/k8s-gateway.sh` 或 `deploy/argocd/apps/` 其中一邊的版本改掉，`make deploy-check` 失敗。（通過）
 
 ### 5.5 秘密
 
 - [ ] 先寫 ADR 0012（hare-core 放上網際網路後的安全邊界：來源 IP 允許清單、擋 IMDS 與 WireServer、Pod 不綁 Azure 身分、秘密的值不進 Git／state／命令列；擋不住的部分交給第 5 階段。沿用 0006、0007 的「擋得住／擋不住」表；選 AKS 的理由只在背景寫一句）。5.5 和 5.6 都在實作它。
-- [ ] Key Vault 與 identity（Terraform）、ClusterSecretStore 與 ExternalSecret（Git）、`make cloud-token`、`make cloud-llm-key`。
+- [ ] Key Vault 與 identity（Terraform）、ClusterSecretStore 與 ExternalSecret（Git，放在 `deploy/envs/aks/platform/`）、External Secrets 的 Workload Identity 設定、`make cloud-token`、`make cloud-llm-key`。
       - 驗收：`hare-auth`、`hare-llm` 由 External Secrets 建立；Git、Terraform state、Argo CD 的 Application 狀態、命令列歷史裡都找不到 token 或金鑰。
       - 驗收：照 RUNBOOK 輪替 token 之後，舊 token 得到 401，新 token 可以連。
 
 ### 5.6 入口、憑證與對外限制
 
-- [ ] `deploy/gateway/aks/`：LoadBalancer（`externalTrafficPolicy: Local`）、DNS label、port 80 的 ACME listener、Let's Encrypt（先 staging 再 prod）、Envoy `SecurityPolicy` 限制 443 `HTTPRoute` 的來源 IP（M19）。
+- [ ] `deploy/gateway/aks/`：LoadBalancer（`externalTrafficPolicy: Local`）、DNS label、port 80 的 ACME listener、Let's Encrypt（先 staging 再 prod）、Envoy `SecurityPolicy` 限制 443 `HTTPRoute` 的來源 IP（M19）。`platform` 加上這個來源，`hare-core.yaml` 打開 `gateway.enabled` 並設定 hostname。
 - [ ] client TLS 補齊 `certifi` 信任鏈（M21：`src/hare_code/rpc_client.py`、`pyproject.toml`、`uv.lock` + 單元測試）。
 - [ ] chart 的 egress NetworkPolicy 允許 `kube-dns` 並擋掉 IMDS 與 WireServer（3.6、M18、M26）。
+      - 驗收：五個 Application 都是 `Synced`／`Healthy`（從 5.4 移過來）。
       - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。
       - 驗收：從不在允許清單裡的 IP 連 443 連不上。
       - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。
@@ -320,7 +342,8 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 | Key Vault 名稱被軟刪除佔住 | 隨機後綴，destroy 時一併 purge |
 | Terraform state 外洩或被寫壞 | 只允許 Entra ID 存取、版本控制、lease 鎖；秘密不進 state；關掉本機帳戶 |
 | Azure Disk 掛不回重建的 Pod（可用區不同） | M24；單一可用區或 ZRS |
-| Argo CD 本身是高權限元件 | 不對外、刪掉初始密碼；它只讀 Git，不寫回 |
+| Argo CD 本身是高權限元件 | 不對外、刪掉初始密碼；它只讀 Git，不寫回；deploy key 是唯讀的，而且只限這個 repo |
+| Git 裡少了一個檔案，`prune` 就刪掉資料 | namespace `hare` 標上 `Prune=false`；PVC 由 StatefulSet 建立，不歸 Argo CD 管 |
 
 ## 8. 面試能講的點
 

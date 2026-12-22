@@ -1,0 +1,14 @@
+# The labels `make k8s-up` sets on kind: Pods must meet the `restricted` standard, and the
+# Gateway takes routes from here.
+#
+# Deleting the namespace deletes the volumes in it (sessions, memory, workspaces), so
+# Argo CD never does, even when this file is gone from Git.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hare
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    hare-code/gateway-routes: allowed
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false

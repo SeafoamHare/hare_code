@@ -17,7 +17,8 @@
    - CI 只做兩件事：把通過掃描的映像推到 GHCR，以及開一個更新 digest 的 PR。
    - 叢集內的 Argo CD 監看 `main` 的 `deploy/`，以 app-of-apps 與 sync wave 依序同步平台元件（cert-manager、Envoy Gateway、External Secrets）、Gateway／憑證／ExternalSecret 與 `hare-core`。
    - Application 開啟 `automated: {prune: true, selfHeal: true}`：任何對叢集的手動修改都會被自動改回 Git 描述的狀態，確保 Git 是唯一的真實來源。
-   - 唯一的命令式步驟是初次建置叢集時安裝 Argo CD 並套用根 Application（`deploy/argocd/root.yaml`）；之後所有 K8s 物件的變更都只走 Git。
+   - sync wave 要等前一波健康才往下走，前提是補回 `Application` 的健康檢查（Argo CD 1.8 起拿掉了，見計畫 3.5）。
+   - 唯一的命令式步驟是初次建置叢集時安裝 Argo CD、寫入讀取 Git 的唯讀 deploy key，並套用根 Application（`deploy/argocd/root.yaml`）；之後所有 K8s 物件的變更都只走 Git。
 
 2. **映像推送至 GHCR，部署一律以不可變 digest 指定，版本推進由 CI 開 PR。**
    - 只有合併到 `main` 且異動映像輸入（`src/**`、`Dockerfile`、`pyproject.toml`、`uv.lock`）時，`.github/workflows/release.yml` 才會建置 `linux/amd64` 映像、以 Trivy 掃描（`CRITICAL`、`ignore-unfixed`，同時掃 `secret`），**掃描通過才推到 `ghcr.io/seafoamhare/hare-core:sha-<短 commit>`** 並輸出不可變 digest（`sha256:...`）。
@@ -64,7 +65,7 @@
 - **權限最小化切分**：`ci.yml` 維持 `contents: read`；`release.yml` 僅多 `packages: write`（5.7 再加 GitHub App 私鑰用於開 PR）；叢集與 Azure 憑證完全不進 CI。
 - **版本推進延遲**：合併程式碼到實際上線多了一道「合併 digest PR + Argo CD 輪詢同步」的步驟，換取完整的稽核紀錄、必要檢查與一致的 `git revert` 回滾流程。
 - **雙環境維護成本**：kind 維持命令式 `make k8s-up`、AKS 走 Argo CD，平台元件版本寫在兩處，需以 CI 版本一致檢查守住不漂移。
-- **公開映像與私有 repo 互動**：GHCR package 設為公開以省去 `imagePullSecret`；若 repo 在上雲前仍為 private，Argo CD 需另設唯讀 deploy key 或 GitHub App 讀取 Git，待 repo 公開後即可移除。
+- **公開映像與私有 repo 互動**：GHCR package 設為公開以省去 `imagePullSecret`；repo 目前是 private，Argo CD 用只限這個 repo 的唯讀 deploy key 讀取 Git；選它而不選 GitHub App，是因為少一個 App 要管，而且叢集只需要讀一個 repo。
 
 刻意延後：
 
