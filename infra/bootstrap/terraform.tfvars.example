@@ -1,3 +1,4 @@
 # Copy to terraform.tfvars (not committed) and fill in.
-budget_amount = 30
+# In the subscription's billing currency, not always USD: 1000 TWD is about 30 USD.
+budget_amount = 1000
 alert_email   = "you@example.com"

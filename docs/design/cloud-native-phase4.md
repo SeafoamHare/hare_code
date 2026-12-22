@@ -33,7 +33,7 @@
 
 | # | 測什麼 | 結果 | 對設計的影響 |
 |---|---|---|---|
-| M16 | 離台灣近的區域（例如 `japaneast`、`eastasia`）中，AKS 與候選 VM 型號是否可用、訂閱配額是否足夠 | 訂閱有系統 Policy `sys.regionrestriction`，僅開放 `eastasia`、`japaneast`、`koreacentral`、`indonesiacentral`、`australiaeast`；區域總 vCPU 配額 **6**（`Bsv2`/`Basv2` 10、`DSv3/v4` 4、**`DSv5` 為 0**）。`eastasia`（香港）無可用區限制，`Standard_B2as_v2`（2 vCPU / 8 GiB，\$0.114/hr）與 `Standard_B2s_v2`（\$0.126/hr）三區皆可用；`japaneast` 無 `B2as_v2` 且 `B2s_v2` 限 1、2 區。`B2ls_v2`（4 GiB）雖較省，但單節點跑齊平台元件 + Argo CD + hare-core 偏緊 | 定為 `location = "eastasia"`、`node_vm_size = "Standard_B2as_v2"`（2 vCPU / 8 GiB）、`node_count = 1`；另 AKS 預設 OS 磁碟為 128 GiB `Premium_LRS`（P10，\$21.68/月），Terraform 改設 `os_disk_size_gb = 32`（P4，\$5.81/月）省成本 |
+| M16 | 離台灣近的區域（例如 `japaneast`、`eastasia`）中，AKS 與候選 VM 型號是否可用、訂閱配額是否足夠 | 訂閱有系統 Policy `sys.regionrestriction`，僅開放 `eastasia`、`japaneast`、`koreacentral`、`indonesiacentral`、`australiaeast`；區域總 vCPU 配額 **6**（`Bsv2`/`Basv2` 10、`DSv3/v4` 4、**`DSv5` 為 0**）。`eastasia`（香港）無可用區限制，`Standard_B2as_v2`（2 vCPU / 8 GiB，Linux \$0.105/hr）與 `Standard_B2s_v2`（\$0.117/hr）三區皆可用；`japaneast` 無 `B2as_v2` 且 `B2s_v2` 限 1、2 區。`B2ls_v2`（4 GiB）雖較省，但單節點跑齊平台元件 + Argo CD + hare-core 偏緊 | 定為 `location = "eastasia"`、`node_vm_size = "Standard_B2as_v2"`（2 vCPU / 8 GiB）、`node_count = 1`；另 AKS 預設 OS 磁碟為 128 GiB `Premium_LRS`（P10，\$21.68/月），Terraform 改設 `os_disk_size_gb = 32`（P4，\$5.81/月）省成本 |
 | M17 | `az aks get-versions` 列出的 Kubernetes 版本，和 kind 目前用的 `v1.36.1` 差多少 | `eastasia` 與 `japaneast` 的 AKS 預設 GA 版本即為 **`1.36`**（`1.36.0`～`1.36.6`，另支援 `1.37.0`～`1.37.2`）；本次以 `1.36.1` 建立與運作皆正常 | `kubernetes_version` 固定次要版本 `"1.36"`，修補版交給 AKS 的 `patch` 自動升級（3.4）；與 kind `v1.36.1` 次要版本一致，**kind 不必換版本** |
 | M18 | Azure CNI Overlay 加 Cilium 是否真的執行第 3 階段的 ingress NetworkPolicy（smoke 第 10 項），以及 3.6 的 egress 規則 | **支援**：套用 Ingress（僅允許 `envoy-gateway-system` 連 `7438`）+ Egress（允許 `kube-system/kube-dns:53` 與 `0.0.0.0/0` 排除 IMDS/WireServer）後，`hare-other` namespace Pod 直連 `7438` 逾時被擋，經 Envoy Gateway 連 `wss://` 通過，Pod 內 DNS 與 GitHub HTTPS 正常（HTTP 200） | 確認採 `azure` + `overlay` + `cilium`；chart 的 `networkpolicy.yaml` 開啟 `Egress` 時**必須補上 `kube-system` 的 `kube-dns`（UDP/TCP 53）規則** |
 | M19 | Envoy Gateway 的 `LoadBalancer` Service 加上 `service.beta.kubernetes.io/azure-dns-label-name` 後，能不能拿到 `<label>.<region>.cloudapp.azure.com`；`loadBalancerSourceRanges` 是否生效；WebSocket 經過 Azure LB 時的閒置逾時（Azure LB 預設 4 分鐘） | ① 加上註記後成功取得 `hare-p4-exp2612.eastasia.cloudapp.azure.com`（`20.239.44.129`）；② 加上 `loadBalancerSourceRanges` 後，清單內 IP 可 `hare ping`（`pong`），非清單 IP 連 **443 與 80 皆逾時被擋**；③ WebSocket 以預設 20 秒 ping 閒置 **270.4 秒**（> 4 分鐘）後送 `core.ping` 仍回 `pong` | 不必調 Azure LB idle timeout。但發現 **`loadBalancerSourceRanges` 會同時擋掉 port 80，導致 Let's Encrypt HTTP-01 初次簽發與 60 天自動續簽失敗**；改以 Envoy Gateway `SecurityPolicy`（`clientCIDRs`）搭 `externalTrafficPolicy: Local` 僅限制 443 的 `HTTPRoute`，保留 port 80 給 ACME（3.6） |
@@ -42,7 +42,7 @@
 | M22 | External Secrets Operator 透過 Workload Identity 讀 Key Vault，同步成 `hare-auth`、`hare-llm`；改了 Key Vault 之後多久會同步過去 | **成功**：ESO `3.0.0` 透過 AKS OIDC 聯合身分 + `Key Vault Secrets User` RBAC 成功建立 `hare-auth` 與 `hare-llm`（使用 `external-secrets.io/v1` API）；`refreshInterval: 15s` 下更新 Key Vault 秘密值後 **17 秒**同步到 K8s Secret。註：安裝時 `podLabels."azure.workload.identity/use"` 必須是字串 `"true"`，否則 Helm `--set` 轉布林會讓 SSA 報錯 | 固定 ESO chart 版本 `3.0.0`（Argo CD values 中 `"true"` 加引號）；`refreshInterval` 設 `1m`，輪替時於 RUNBOOK 記錄以 `force-sync` annotation 立即觸發同步再重啟 Pod（3.7） |
 | M23 | CI 在 `main` 上開出的「更新映像 digest」PR 會不會觸發必要檢查（用 `GITHUB_TOKEN` 開的 PR 不會觸發 workflow） | **確認會卡住**：`main` branch protection 設 `strict: true` 及 9 項必要檢查；目前 repo Actions 設定 `can_approve_pull_request_reviews: false`、`default_workflow_permissions: read`，且 GitHub 規範 `GITHUB_TOKEN` 開的 PR 不會觸發 `pull_request` workflow。另確認 repo 目前為 `private: true` | 維持 3.3 採用 **GitHub App token** 開 PR（5.7 建立）。另留意：若上雲前 repo 尚未轉公開，Argo CD 需設定唯讀 deploy key 或 GitHub App 拉取 Git |
 | M24 | Azure Disk（`managed-csi`）在 Pod 重建後能不能掛回；`rollout restart` 之後用 `--resume` 接回 | **成功**：`eastasia` 內建 `managed-csi` 預設即為 **`StandardSSD_ZRS`**（區域備援、`WaitForFirstConsumer`）。node pool 固定區 `1`，`rollout restart` 後新 Pod **9 秒**就緒並掛回 `/data` 與 `/workspace`，經 `wss://` 執行 `hare chat --resume` 成功接回原 session | 直接沿用內建 `managed-csi`（已是 ZRS，不必自建 StorageClass），node pool 仍固定單一可用區 `1` |
-| M25 | 一天的實際花費（node、LB、公開 IP、磁碟），以及 `az aks stop` 之後還剩下多少 | 依 `eastasia` Azure Retail Prices 與實測 `MC_*` 資源清單（1× `Standard_B2as_v2` \$2.74/天、Standard LB \$0.60/天、2× Standard Public IP \$0.24/天、2× E1 ZRS PVC \$0.03/天、OS 磁碟：預設 128 GiB P10 \$0.72/天或 32 GiB P4 \$0.19/天）：**執行中約 \$3.80/天**（P4；預設 P10 為 \$4.33/天）。實測 `az aks stop` 耗時 1m38s 進入 `Stopped`，LB、2 個 Public IP 與所有磁碟皆保留，**停機後仍計費約 \$1.06/天**（P4；預設 P10 為 \$1.59/天） | Terraform 將 `os_disk_size_gb` 設為 `32`（月省 \$15.87）；預算警示可設 \$30/月；`az aks stop` 只適合隔夜暫停，多日不用應直接 `make cloud-down`（\$0/天） |
+| M25 | 一天的實際花費（node、LB、公開 IP、磁碟），以及 `az aks stop` 之後還剩下多少 | 依 `eastasia` Azure Retail Prices 與實測 `MC_*` 資源清單（1× `Standard_B2as_v2` \$2.52/天、Standard LB \$0.60/天、2× Standard Public IP \$0.24/天、2× E1 ZRS PVC \$0.03/天、OS 磁碟：預設 128 GiB P10 \$0.72/天或 32 GiB P4 \$0.19/天）：**執行中約 \$3.58/天**（P4；預設 P10 為 \$4.11/天）。實測 `az aks stop` 耗時 1m38s 進入 `Stopped`，LB、2 個 Public IP 與所有磁碟皆保留，**停機後仍計費約 \$1.06/天**（P4；預設 P10 為 \$1.59/天） | Terraform 將 `os_disk_size_gb` 設為 `32`（月省 \$15.87）；預算警示可設 \$30/月；`az aks stop` 只適合隔夜暫停，多日不用應直接 `make cloud-down`（\$0/天） |
 | M26 | 在 hare-core 的 Pod 裡用 bash 存取 IMDS（`169.254.169.254`）與 Azure WireServer（`168.63.129.16`），在套用 3.6 的 egress 規則前後各試一次 | **套用前**：即使 `automountServiceAccountToken: false` 與非 root，`169.254.169.254` 的 metadata（HTTP 200，4976B）與 **kubelet identity token 端點（HTTP 200，2761B）皆可直接取得**，`168.63.129.16:53` 可連通（`:80` 預設逾時）。**套用後**：IMDS 與 WireServer（`:80`、`:53`）**全部逾時被擋**，DNS 與 GitHub HTTPS 仍為 HTTP 200 | 實證 IMDS 風險真實存在且 Cilium egress NetworkPolicy 確實攔截成功，滿足對外開放前提 |
 
 ## 2. 架構
@@ -112,6 +112,7 @@
 - **state 的保護**：Storage Account 關掉匿名讀取與 shared key，只允許 Entra ID 驗證；開啟 blob 版本控制，state 被寫壞時可以回復。
   provider 要設 `storage_use_azuread = true`，否則它預設用 shared key 存取，關掉之後就會失敗。
   訂閱的 Owner 沒有資料層權限，所以 bootstrap 另外把 `Storage Blob Data Contributor` 指派給執行的人；指派要一段時間才生效，`cloud-up.sh` 會重試 `terraform init`。
+  bootstrap 的本機 state 例外：`azurerm_storage_account` 一定會把 access key 寫進去。shared key 已關閉，實測用 key 存取會得到 `KeyBasedAuthenticationNotPermitted`，所以這把 key 沒有作用；但不要重新開啟 shared key，也不要提交這份 state。
   **秘密的值不進 state**：Terraform 只建立 Key Vault 和權限，不建立 secret 的值（3.7）。`azurerm_kubernetes_cluster` 會把 kubeconfig 存進 state，所以要關掉本機帳戶（見下），state 裡就沒有 admin 憑證。
 - **AKS 的設定**：
   - `sku_tier = "Free"`：控制平面不收費，沒有 SLA。作品集 demo 不需要 SLA。
@@ -176,7 +177,7 @@
 
 - 控制平面 Free tier；1 個節點；預算用 `azurerm_consumption_budget_subscription` 設警示，收信地址放在不提交的 `infra/bootstrap/terraform.tfvars`。
   **預算設在訂閱層級，而且放在 `infra/bootstrap`**：節點、磁碟、LB 和公開 IP 都在 AKS 自動建立的 `MC_*` resource group，只看 `infra/aks` 自己的 resource group 會漏掉幾乎所有費用；放在 bootstrap，`cloud-down` 之後警示還在，才抓得到忘了刪的殘留資源。
-- `make cloud-stop`／`cloud-start`（`az aks stop`／`start`）：不用時把節點停掉（省 \$2.74/天 VM 費），但 Standard LB（\$0.60/天）、2 個公開 IP（\$0.24/天）與磁碟（約 \$0.22/天）仍然計費，停機狀態約剩 \$1.06/天（M25）；因此只適合隔夜暫停，多日不用直接 `make cloud-down`。
+- `make cloud-stop`／`cloud-start`（`az aks stop`／`start`）：不用時把節點停掉（省 \$2.52/天 VM 費），但 Standard LB（\$0.60/天）、2 個公開 IP（\$0.24/天）與磁碟（約 \$0.22/天）仍然計費，停機狀態約剩 \$1.06/天（M25）；因此只適合隔夜暫停，多日不用直接 `make cloud-down`。
 - `make cloud-down`：`terraform destroy`，只保留 `infra/bootstrap` 的資源。完成後用 `az resource list` 確認沒有殘留，包括 AKS 自動建立的 `MC_*` resource group 裡的磁碟與 IP。
   例外是 `NetworkWatcherRG`：訂閱第一次建 VNet 時由 Azure 自動建立，不收費，檢查時略過。
 - 每天的實際花費記在 RUNBOOK。
@@ -188,7 +189,7 @@
 | `location` | `"eastasia"`（M16） | 區域（訂閱 Policy 允許且三區皆無機型限制） |
 | `kubernetes_version` | `"1.36"`（M17） | 固定次要版本，與 kind 一致，升級時改這裡；修補版由 AKS 自動升級 |
 | `node_vm_size`、`node_count`、`os_disk_size_gb` | `"Standard_B2as_v2"`、`1`、`32`（M16、M25） | 單節點 2 vCPU / 8 GiB，P4 OS 磁碟省成本 |
-| `budget_amount`、`alert_email` | 無（必填，建議 `30` USD/月） | 放在不提交的 `infra/bootstrap/terraform.tfvars` |
+| `budget_amount`、`alert_email` | 無（必填，建議約 30 USD/月；金額以訂閱的計費幣別計算，本訂閱是 TWD，填 `1000`） | 放在不提交的 `infra/bootstrap/terraform.tfvars` |
 
 網域的 DNS label 與來源 IP 允許清單寫在 K8s 物件（`deploy/gateway/aks/`）裡，由 Argo CD 管理，**不在 Terraform 再寫一份**。兩邊各寫一份，就會有兩個真相。
 
@@ -251,12 +252,12 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.3 Terraform
 
-- [ ] `infra/bootstrap`、`infra/aks`；`make cloud-up`（到 AKS 建好為止）、`make cloud-down`、`make cloud-kubeconfig`。Key Vault 與 identity 留到 5.5。（程式已實作，`terraform plan` 對真實訂閱通過；尚未 `apply`，待完成下方驗收）
+- [ ] `infra/bootstrap`、`infra/aks`；`make cloud-up`（到 AKS 建好為止）、`make cloud-down`、`make cloud-kubeconfig`。Key Vault 與 identity 留到 5.5。（2026-12-22 已 `apply`，AKS `1.36.6`，建立約 6 分鐘；只剩 `make cloud-down` 的驗收）
 - [ ] CI 加 `terraform` job（`fmt -check`、`validate`、`trivy config`），並加進 branch protection 的必要檢查。（job 已實作；等它在 PR 上跑過、合併到 `main` 之後，再設為必要檢查）
-      - 驗收：從零開始 `make cloud-up` 建出叢集；馬上再 apply 一次，顯示沒有變更。
+      - 驗收：從零開始 `make cloud-up` 建出叢集；馬上再 apply 一次，顯示沒有變更。（通過：兩份設定的 `plan -detailed-exitcode` 都是 0）
       - 驗收：`make cloud-down` 之後，`az resource list` 只剩 `infra/bootstrap` 的資源（`NetworkWatcherRG` 除外，3.8）。
-      - 驗收：`kubectl` 用 Entra ID 登入可以列出節點；訂閱層級的預算建立成功（`Azure for Students` 是否支援要在這時確認）。
-      - 驗收：state 裡找不到 admin kubeconfig，也找不到任何秘密的值。
+      - 驗收：`kubectl` 用 Entra ID 登入可以列出節點；訂閱層級的預算建立成功（`Azure for Students` 是否支援要在這時確認）。（通過：節點 `Ready`、kubeconfig 只有 `kubelogin` 的 `exec`；`Azure for Students` 支援訂閱層級的預算）
+      - 驗收：state 裡找不到 admin kubeconfig，也找不到任何秘密的值。（通過：`infra/aks` 的 state 沒有任何憑證；bootstrap 的例外見 3.4）
 
 ### 5.4 Argo CD 與平台元件
 
