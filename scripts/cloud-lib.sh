@@ -94,6 +94,32 @@ Path(sys.argv[1]).write_text(key)
 ' "$1"
 }
 
+# The CIDRs in the list of allowed addresses, as a JSON list. One address or CIDR a line; an
+# address alone means only itself, and # starts a comment.
+allowed_cidrs() {
+    local file="${ALLOWED_IPS:-$BOOTSTRAP/allowed-ips}"
+    if [[ ! -f "$file" ]]; then
+        cat >&2 <<MSG
+Missing $file, the addresses that may reach hare-core. Write your public IP address
+in it, one address or CIDR a line. Git ignores the file: this repo is public.
+MSG
+        return 1
+    fi
+    python3 -c '
+import ipaddress, json, sys
+cidrs = []
+for number, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    text = line.split("#")[0].strip()
+    if not text:
+        continue
+    try:
+        cidrs.append(str(ipaddress.ip_network(text)))
+    except ValueError as exc:
+        sys.exit(f"{sys.argv[1]}:{number}: {exc}")
+print(json.dumps(cidrs))
+' "$file"
+}
+
 kctl() {
     kubectl --context "$CONTEXT" "$@"
 }

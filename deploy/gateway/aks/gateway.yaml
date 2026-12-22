@@ -1,0 +1,97 @@
+# The cluster's entrance on AKS (docs/design/cloud-native-phase4.md 3.6), synced by the
+# `platform` Application. kind has its own in deploy/gateway/gateway.yaml.
+#
+# The domain is <DNS label>.<region>.cloudapp.azure.com. It is written here, in
+# certificates.yaml and in deploy/envs/aks/hare-core.yaml.
+#
+# As in deploy/envs/aks/platform/secrets.yaml, defaults the API server fills in are spelled
+# out, or Argo CD could report them as OutOfSync.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: aks-loadbalancer
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: LoadBalancer
+        # Keeps the client's IP address, which the SecurityPolicies below judge by.
+        externalTrafficPolicy: Local
+        annotations:
+          service.beta.kubernetes.io/azure-dns-label-name: hare-ncnv7khy
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: hare
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: aks-loadbalancer
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: hare
+  namespace: gateway
+spec:
+  gatewayClassName: hare
+  listeners:
+    # Open to everyone, for Let's Encrypt's HTTP-01 check only: it takes routes from this
+    # namespace alone, where cert-manager puts its own, so hare-core cannot be behind it.
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: hare-ncnv7khy.eastasia.cloudapp.azure.com
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: hare-ncnv7khy.eastasia.cloudapp.azure.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: hare-tls
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              hare-code/gateway-routes: allowed
+---
+# Nobody gets past 443 (ADR 0012). The addresses that may are not in Git, because this repo
+# is public: `make cloud-allow-ip` applies them as a SecurityPolicy on hare-core's
+# HTTPRoute, which replaces this one for that route. Without it, everyone gets HTTP 403.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: deny-by-default
+  namespace: gateway
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: hare
+      sectionName: https
+  authorization:
+    defaultAction: Deny

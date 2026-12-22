@@ -17,7 +17,10 @@
 1. **來源 IP 允許清單是 token 之外的另一道防線，在 Envoy 執行。**
    443 上通往 hare-core 的路由預設拒絕，只放行清單裡的 IP；其他來源得到 HTTP 403，請求到不了 hare-core。
    port 80 對所有來源開放，只用來回應 Let's Encrypt 的 HTTP-01 驗證，不通往 hare-core。
-   清單寫在 Git，放寬（例如 demo）與收回都是一個 PR。
+   **Git 只寫「全部拒絕」，放行的 IP 不進 Git**：repo 是公開的，開發者的 IP 一旦提交就永遠留在歷史裡。
+   - Git 裡有一條綁在 Gateway 443 listener 的 `SecurityPolicy`，拒絕所有來源。
+   - 放行的 IP 放在不提交的本機檔案，由 `make cloud-allow-ip` 寫成另一條綁在 hare-core `HTTPRoute` 的 `SecurityPolicy`，它會覆蓋 Git 的那條。
+   - 放行的規則不存在時（還沒套用、被刪掉、重建叢集），結果是全部拒絕，不是全部開放。
 
 2. **hare-core 的 Pod 沒有任何 Azure 身分，也拿不到節點的。**
    - 不替它的 ServiceAccount 設定 Workload Identity，它不需要存取 Azure。
@@ -64,14 +67,16 @@
 - **等沙箱完成再上線**：最安全，但第 4 階段要驗證的是交付流程，會整個卡在第 5 階段後面。改成縮小暴露：限制來源 IP，不用時就把環境拆掉。
 - **不公開，只用 `port-forward` 或 VPN**：暴露最少，但 `port-forward` 要給每個 client 叢集的權限，VPN 要多管一個元件，也達不到「另一台機器用公開網域直接連線」的目標。
 - **在 Load Balancer 限制來源 IP（`loadBalancerSourceRanges`）**：在 L4 就擋下，連 Envoy 都碰不到；但它同時擋掉 port 80，憑證無法簽發與續期（計畫 M19）。
+- **把允許清單寫進 Git**：放寬與收回都有 PR 紀錄，也不必有 Git 以外的步驟；但 repo 是公開的，等於公布開發者的 IP。
 - **Key Vault 只開放指定的 IP 或私有端點**：前者除了開發者的 IP 會變，還要放行叢集的對外 IP；後者讓開發者無法直接從本機寫入。
 - **讓 hare-core 自己讀 Key Vault**：少一個元件、不會產生 K8s Secret，但 Pod 就要有 Azure 身分，模型的指令也能用它。
 - **把加密後的秘密放進 Git（SOPS、Sealed Secrets）**：密文會永遠留在 Git 歷史裡，解密金鑰又是另一把要管的秘密。
 
 ## 影響
 
-- **開發者的 IP 變了就連不上**，要改 Git 並合併 PR 才能恢復。
-- **上線順序受到限制**：egress 規則和來源 IP 清單要先於（或同時）對外的路由生效。
+- **開發者的 IP 變了就連不上**，要改本機的檔案，再執行一次 `make cloud-allow-ip`；不需要 PR。
+- **Git 不再是入口規則的完整紀錄**：從 Git 只看得出預設拒絕，目前放行了誰要查叢集，改動也沒有 PR 紀錄。demo 放寬之後要自己記得收回。
+- **上線順序受到限制**：egress 規則和「全部拒絕」的規則要先於（或同時）對外的路由生效。
 - **Key Vault 隨環境一起拆掉**，重建時要重新上傳秘密，並換一個新的 token。
 - **kind 套用同一條 egress 規則**，讓 CI 能發現它誤擋正常的對外連線；kind 沒有 IMDS，擋不擋得住只能在 AKS 上驗收。
 

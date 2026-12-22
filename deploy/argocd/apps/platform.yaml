@@ -8,10 +8,13 @@ metadata:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
   project: default
-  source:
-    repoURL: git@github.com:SeafoamHare/hare_code.git
-    targetRevision: main
-    path: deploy/envs/aks/platform
+  sources:
+    - repoURL: git@github.com:SeafoamHare/hare_code.git
+      targetRevision: main
+      path: deploy/envs/aks/platform
+    - repoURL: git@github.com:SeafoamHare/hare_code.git
+      targetRevision: main
+      path: deploy/gateway/aks
   destination:
     server: https://kubernetes.default.svc
     namespace: hare
