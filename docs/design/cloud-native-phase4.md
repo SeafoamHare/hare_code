@@ -148,6 +148,11 @@
 - **`envoy-gateway` 要比 `cert-manager` 早一個 wave**：cert-manager 只在啟動時檢查 Gateway API 的 CRD 在不在，晚到的話要重啟才會生效。
 - **sync wave 要等前一波健康，得自己設定**：Argo CD 從 1.8 起不再評估 `Application` 的健康狀態，沒有設定時，app-of-apps 的 wave 只決定建立的順序，不會等。`deploy/argocd/values.yaml` 用 `resource.customizations.health.argoproj.io_Application` 補回官方文件提供的檢查。
   只有官方的檢查還不夠：`platform` 自己也有 wave，同步到一半、只有 namespace 存在時會短暫回報 `Healthy`，`hare-core` 就提早部署（5.5 在 kind 上實測）。所以再加一條：還沒 `Synced` 的 Application 一律算 `Progressing`。
+  代價是：任何一個 Application 一直無法 `Synced`，後面的 wave 就全部停住。
+- **把 AKS 對 webhook 的改動寫進 Git**：AKS 的 admissions enforcer 會在每個 webhook 的 `namespaceSelector` 加上兩條規則（`control-plane`、`kubernetes.azure.com/managedby`），避免影響系統 namespace，改回去之後又會加上。
+  cert-manager 的 chart 自己也定義了這個清單，所以在 AKS 上幾乎一直是 `OutOfSync`，只在每次重新同步後閃過不到一秒的 `Synced`；後面的 wave 要剛好碰上那一刻才會放行（2026-12-22 第一次 `make cloud-up` 因此卡了約 20 分鐘；kind 沒有這個元件）。
+  `apps/cert-manager.yaml` 用 chart 的 `webhook.validatingWebhookConfiguration.namespaceSelector` 寫出同樣的三條，內容和順序都要一致，Git 就等於實際狀態。這會取代 chart 的預設清單，升級 cert-manager 時要比對。
+  不用 `ignoreDifferences`：受影響的只有這一個 chart，而且同步時 Argo CD 仍會先刪掉那兩條。不用 `admissions.enforcer/disabled`：那會連 AKS 對系統 namespace 的保護一起拿掉。
 - **`hare` namespace 由 `platform` 管理**，帶著 kind 上由 Makefile 加的兩個 label：`pod-security.kubernetes.io/enforce=restricted`、`hare-code/gateway-routes=allowed`。
   它標上 `Prune=false`、`Delete=false`：刪掉 namespace 會連 PVC（session、記憶、workspace）一起刪掉，不能因為 Git 裡少了一個檔案就發生。
 - 用不到的 Argo CD 元件不裝：Dex（沒有 SSO）、notifications、ApplicationSet controller。單節點的 CPU 只剩約 0.7 核可以分配。
@@ -288,7 +293,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 - [x] chart 加 `image.digest`；`helm lint` 和 kind smoke 照舊通過（digest 是空的）。
       - 驗收：合併一個改到 `src/` 的 PR 之後，GHCR 上出現 `sha-<commit>`；沒有登入也拉得到。
       - 驗收：故意引入一個 CRITICAL 弱點時，Trivy 失敗，映像沒有被推送。
-      - 驗收：只改 `deploy/` 或文件的 commit 不會觸發 release。
+      - 驗收：只改 `deploy/` 或文件的 commit 不會觸發 release。（`deploy/` 通過：PR 23 合併後沒有觸發）
 
 ### 5.3 Terraform
 
@@ -309,9 +314,9 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
       - 2026-12-22 在拋棄式 kind 叢集上用同一支腳本、同一組 Application 試過（Git 來源換成本機副本）：依 wave 順序等前一波健康；四個平台 Application 都是 `Synced`／`Healthy`，`hare-core` 只等 `hare-auth`；刪掉的 Service 1 秒內建回；從 Git 移除 namespace 的檔案，namespace 與 PVC 都還在。
         沒有試到的是 AKS 與 deploy key（SSH），留給下一項。
 - [ ] 上線（需要開發者操作）：登記 deploy key → 合併到 `main` → 手動執行一次 release（`workflow_dispatch`；這個分支沒有改到映像的輸入，合併不會觸發）→ 把 digest 寫進 `deploy/envs/aks/hare-core.yaml` → `make cloud-up`。
-      - 驗收：`make cloud-up` 之後，除了查看狀態，不再下任何 `kubectl`／`helm`；`envoy-gateway`、`cert-manager`、`external-secrets`、`platform` 都是 `Synced`／`Healthy`，而且依 wave 的順序建立。
-      - 驗收：`hare-core` 是 `Synced`，Pod 只因為缺少 `hare-auth` 而等待，沒有其他錯誤。
-      - 驗收：手動刪掉 hare-core 的 Service，Argo CD 會把它建回來（selfHeal）。
+      - 驗收：`make cloud-up` 之後，除了查看狀態，不再下任何 `kubectl`／`helm`；`envoy-gateway`、`cert-manager`、`external-secrets`、`platform` 都是 `Synced`／`Healthy`，而且依 wave 的順序建立。（狀態與順序通過：2026-12-22 依 −3 → −2 → −1 → 0 建立；「不再下任何指令」未通過：`cert-manager` 卡住，補跑了一次 `scripts/argocd-install.sh`，修正見 3.5。合併後從零重跑再驗收）
+      - 驗收：`hare-core` 是 `Synced`，Pod 只因為缺少 `hare-auth` 而等待，沒有其他錯誤。（不再適用：5.5 先上線，`hare-auth` 已經存在，Pod 直接 `Ready`）
+      - 驗收：手動刪掉 hare-core 的 Service，Argo CD 會把它建回來（selfHeal）。（通過：約 1 秒）
       - 驗收：把 `scripts/k8s-gateway.sh` 或 `deploy/argocd/apps/` 其中一邊的版本改掉，`make deploy-check` 失敗。（通過）
 
 ### 5.5 秘密
@@ -326,10 +331,10 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
         空的 Key Vault 擋住 `hare-core`，補上秘密後 13 秒內全部 `Healthy`；輪替後舊 token 得到 401，新 token 得到 `pong`；token 與金鑰不在 Application 的狀態與 `az` 的參數裡；403 會重試。
         沒有試到的是 Azure 本身（Key Vault、角色指派、Workload Identity），留給下一項。
 - [ ] 上線（需要開發者操作）：合併到 `main` → `make cloud-up`。（`infra/bootstrap` 已於 2026-12-22 套用，client ID 與 Key Vault 名稱已寫進 `deploy/`）
-      - 驗收：從零開始 `make cloud-up`，中途不用補任何指令，`hare-auth`、`hare-llm` 就由 External Secrets 建立，`platform` 是 `Healthy`，hare-core 的 Pod 是 `Ready`。
-      - 驗收：Git、Terraform state、Argo CD 的 Application 狀態、命令列歷史與腳本的輸出裡都找不到金鑰；token 原文只出現在產生它的那一次輸出（或 `TOKEN_OUT`）。
+      - 驗收：從零開始 `make cloud-up`，中途不用補任何指令，`hare-auth`、`hare-llm` 就由 External Secrets 建立，`platform` 是 `Healthy`，hare-core 的 Pod 是 `Ready`。（結果通過；「中途不用補任何指令」未通過，原因同 5.4，合併後重跑再驗收）
+      - 驗收：Git、Terraform state、Argo CD 的 Application 狀態、命令列歷史與腳本的輸出裡都找不到金鑰；token 原文只出現在產生它的那一次輸出（或 `TOKEN_OUT`）。（通過：另外查過 Argo CD 與 hare-core 的 log，以及 base64 的形式）
       - 驗收：`make cloud-down` 再 `make cloud-up`，不改 Git，秘密照樣同步。
-      - 驗收：照 RUNBOOK 輪替 token 之後，舊 token 得到 401，新 token 可以連。AKS 上的 Gateway 到 5.6 才有，這一步用 `kubectl port-forward pod/hare-core-0 7438:7438` 加 `ws://127.0.0.1:7438` 測：驗證 token 的是 hare-core，不是 Gateway。
+      - 驗收：照 RUNBOOK 輪替 token 之後，舊 token 得到 401，新 token 可以連。AKS 上的 Gateway 到 5.6 才有，這一步用 `kubectl port-forward pod/hare-core-0 7438:7438` 加 `ws://127.0.0.1:7438` 測：驗證 token 的是 hare-core，不是 Gateway。（通過：舊 token 得到 HTTP 401，新 token 得到 `pong`；換 token 到新 Pod 就緒約 25 秒）
 
 ### 5.6 入口、憑證與對外限制
 
