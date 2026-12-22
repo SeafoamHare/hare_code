@@ -338,6 +338,8 @@ scripts/
   gen_protocol_doc.py  產生 docs/WIRE_PROTOCOL.md
   smoke.sh             容器的端到端測試（make smoke）
   smoke-k8s.sh         本機 K8s 的端到端測試（make k8s-smoke）
+  smoke-cloud.sh       AKS 上的端到端測試（make cloud-smoke）
+  open-digest-pr.sh    開「部署新映像」的 PR（Release workflow）
   k8s-gateway.sh       安裝 cert-manager、Envoy Gateway 與 deploy/gateway/（make k8s-up）
   k8s-token.sh         產生 token、把雜湊寫進 Secret（make k8s-token）
 ```

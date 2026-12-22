@@ -1035,6 +1035,44 @@ token 雜湊與 LLM 金鑰放在 Azure Key Vault，由 External Secrets 同步�
   kubectl --context hare-aks describe clustersecretstore key-vault
   ```
 
+## AKS 上的版本推進與回滾
+
+`main` 上的 `deploy/envs/aks/hare-core.yaml` 就是線上的版本與設定，Argo CD 最多約 3 分鐘同步一次（[設計](design/cloud-native-phase4.md) 3.3）。
+
+| 要做什麼 | 怎麼做 |
+|---|---|
+| 換設定 | 開 PR 改 `deploy/envs/aks/hare-core.yaml`，例如加上 `log: {level: DEBUG}`，合併 |
+| 上新版本 | 改到映像輸入的 PR 合併後，Release workflow 會開（或更新）一個 `chore: deploy hare-core sha-... on AKS` 的 PR，合併它 |
+| 回滾 | revert 那個 PR 並合併。不要用 Argo CD UI 的 Rollback：它會關掉自動同步 |
+| 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線 |
+
+`make cloud-smoke` 只能在允許清單裡的機器上跑，token 讀 `~/.hare/token`（或 `TOKEN_FILE=<檔案>`）。它說 Pod 跑的不是 `main` 的 digest 時，多半是 Argo CD 還沒同步，等幾分鐘再試。
+
+### 建立開 PR 用的 GitHub App
+
+只做一次。用 `GITHUB_TOKEN` 開的 PR 不會觸發必要檢查，所以需要一個 App：
+
+1. GitHub → Settings → Developer settings → GitHub Apps → New GitHub App。名稱自訂，取消勾選 Webhook 的 Active，安裝範圍選 Only on this account。
+2. Repository permissions 只給兩項：Contents 與 Pull requests，都是 Read and write。
+3. 建立後產生一把 private key（下載 `.pem`），再到 Install App，只裝在 `hare_code`。
+4. 把 Client ID 和私鑰交給 Actions，然後刪掉下載的 `.pem`：
+
+   ```bash
+   gh variable set RELEASE_APP_CLIENT_ID --body <Client ID>
+   gh secret set RELEASE_APP_PRIVATE_KEY < <下載的 .pem>
+   ```
+
+5. 在 repo 的 Settings → Branches，讓 `main` 要求核准，否則拿到私鑰的人可以自己合併並部署（[ADR 0011](adr/0011-gitops-with-argo-cd.md)）。勾選 Require approvals（1 次），以及：
+   - Dismiss stale pull request approvals when new commits are pushed：核准之後再推的 commit 要重新核准。
+   - Require approval of the most recent reviewable push：App 不能推 commit 到別人的 PR，再自己核准。
+
+   你不能核准自己的 PR，所以合併自己的 PR 時要用管理員權限略過這條規則；App 開的 PR 照常核准。
+6. 執行一次 Release，確認它開出 PR，而且必要檢查有跑：`gh workflow run release.yml`。
+
+換私鑰時重做第 3、4 步，再到 App 的頁面刪掉舊的那把。
+
+懷疑私鑰外洩時，先到 App 的安裝頁面 Suspend，已經換出的 token 也會失效；只刪私鑰的話，它們最長還能用 1 小時。接著刪掉私鑰，檢查 `main` 最近的 commit 和 PR，再決定要不要更換 token 與 LLM 金鑰。
+
 ## 從遠端連線
 
 `hare-core` 對外只開 WebSocket，而且要 token（[ADR 0008](adr/0008-websocket-and-token-auth.md)）；沒有驗證的 TCP 仍然只聽 `127.0.0.1`。

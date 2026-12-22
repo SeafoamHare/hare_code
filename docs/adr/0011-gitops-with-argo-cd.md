@@ -48,7 +48,7 @@
 | registry 上既有 tag 被覆寫導致叢集拉到不同映像 | 擋得住 | AKS 部署固定使用不可變 `image.digest`（`repo@sha256:...`） |
 | 有人用 `kubectl` 手動改叢集導致環境漂移 | 擋得住 | Argo CD 開啟 `selfHeal: true` 與 `prune: true`，自動拉回 Git 狀態 |
 | bot 更新 digest 的 PR 繞過檢查或造成無限建置循環 | 擋得住 | GitHub App token 觸發全部必要檢查；`release.yml` 路徑過濾排除 `deploy/` |
-| 帶有寫入權限的 GitHub App 私鑰外洩 | **擋不住開 PR，但擋得住直接上線** | `main` 有 branch protection，PR 仍需通過必要檢查與合併；無法直接改叢集 |
+| 帶有寫入權限的 GitHub App 私鑰外洩 | **`main` 沒有要求核准時擋不住** | 必要檢查擋不了惡意的人：檢查跑的是 PR 裡的 `Makefile` 與測試，可以一起改掉。拿到私鑰的人能自己合併，由 Argo CD 部署，等於控制叢集，再經由叢集裡的身分讀到 Key Vault。`main` 要求一次核准之後，App 不能核准自己的 PR（設定見 [RUNBOOK](../RUNBOOK.md)）。另外的減緩方式：App 只裝在這個 repo、不能改 workflow，私鑰只給 `digest-pr` job；改動都留在 Git 裡 |
 | Argo CD 本身在叢集內的高權限被濫用 | **擋不住叢集內提權** | 減緩方式：Argo CD 不對外公開（僅 `port-forward`）、刪掉初始 admin 密碼，且只讀 Git、不寫回 |
 | 上游 Helm chart 或基礎映像供應鏈在未掃出 CVE 前就被下毒 | **擋不住** | 本階段先固定 chart 版本與 Action commit SHA；映像簽章驗證留作加分 |
 

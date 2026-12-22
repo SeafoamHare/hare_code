@@ -100,6 +100,8 @@
 - 推送成功後，`release.yml` 開一個 PR，只改 `deploy/envs/aks/hare-core.yaml` 的 `image.digest`。合併之後，Argo CD 就會部署新版本。
 - **避免無限循環**：這個 PR 合併後又是一次 push 到 `main`。`release.yml` 只在 `src/**`、`Dockerfile`、`pyproject.toml`、`uv.lock` 改變時執行，只改 `deploy/` 的 commit 不會再建一次映像。
 - **必要檢查要能跑**：用 `GITHUB_TOKEN` 開的 PR 不會觸發其他 workflow，必要檢查永遠不會出現，PR 也就合併不了（M23）。所以要改用 GitHub App 的 token 開 PR。App 的私鑰存在 repo 的 Actions secret 裡，這是 CI 唯一新增的秘密。
+  App 只裝在這個 repo，權限只有 Contents 和 Pull requests 的讀寫；拿到私鑰的 job（`digest-pr`）沒有其他任何權限。建立步驟在 [RUNBOOK](../RUNBOOK.md)。
+- **同時最多一個 digest PR**：`scripts/open-digest-pr.sh` 固定用 `bot/aks-digest` 分支，每次都從最新的 `main` 重寫。上一個還沒合併時，直接改成新的版本，不會堆積舊的 PR，也不會先合併新的、再合併舊的而退版。
 - **不用 Argo CD Image Updater**：它在叢集裡直接寫回 Git，跳過 PR 與檢查；而且叢集要握有 Git 的寫入權限，和 3.1「叢集只讀 Git」的方向相反。
 - **不讓 CI 直接 commit 到 `main`**：`main` 有 branch protection，替 bot 開例外等於替它開一條不經檢查的路。
 - 設定的修改（例如 `remote.bashMax`、log level）不經過映像，直接改 `deploy/envs/aks/hare-core.yaml` 開 PR 就好。這就是第 0 節「改一行設定」的路徑。
@@ -277,7 +279,8 @@ scripts/
   cloud-token.sh、cloud-llm-key.sh   make cloud-token、make cloud-llm-key
   cloud-allow-ip.sh              make cloud-allow-ip：套用不提交的來源 IP 清單（5.6）
   new_token.py                   產生 token 與雜湊，k8s-token.sh 與 cloud-token.sh 共用
-  smoke-cloud.sh                 5.7 的驗收
+  open-digest-pr.sh              release.yml 用它開或更新 digest 的 PR（5.7）
+  smoke-cloud.sh                 make cloud-smoke：5.7 的驗收
   check-platform-versions.sh     kind 與 Argo CD 的平台元件版本一致
 docs/adr/0011-gitops-with-argo-cd.md   pull 模式、digest、回滾就是 revert、CI 不 apply
 docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界：來源 IP、IMDS、身分、秘密
@@ -371,12 +374,14 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.7 版本推進與驗收
 
-- [ ] GitHub App 與更新 digest 的 PR（3.3）。
-- [ ] `scripts/smoke-cloud.sh`：對公開網域跑 `ping`、`chat --repo`、無 token 得到 401、IMDS 被擋、`rollout restart` 後 `--resume`，並確認 Pod 的 `imageID` 等於 Git 裡的 digest。
+- [x] `release.yml` 的 `digest-pr` job 與 `scripts/open-digest-pr.sh`（3.3）。
+      - 2026-12-22 用本機的 bare repo 和替身 `gh` 試過：第一次開 PR、再來一版就更新同一個 PR、digest 沒變就不開、輸入不對或 API 失敗就讓 job 失敗；改動只有一行，chart 用它渲染出新的 digest。沒有試到的是 GitHub App 本身，留給下一項。
+- [ ] 上線（需要開發者操作）：照 RUNBOOK 建立 GitHub App → 合併到 `main` → 手動執行一次 release（這次沒有改到映像的輸入，合併不會觸發），應該出現第一個更新 digest 的 PR。
+- [x] `scripts/smoke-cloud.sh`（`make cloud-smoke`）：對公開網域跑 `ping`、`chat --repo`、無 token 得到 401、IMDS 被擋、`rollout restart` 後 `--resume`，並確認 Pod 的 `imageID` 等於 `main` 上的 digest。（2026-12-22 在 AKS 上通過，46 秒；換成錯的 token 會失敗）
       - 驗收（第 0 節的主要目標）：開一個只改 `deploy/envs/aks/hare-core.yaml` 一行（例如 `log.level`）的 PR，合併之後，幾分鐘內線上的 Pod 換成新設定，期間沒有人下 `kubectl`。
       - 驗收：改 `src/` 的 PR 合併之後，自動出現更新 digest 的 PR，它的必要檢查都會執行；合併後新映像上線。
       - 驗收：`git revert` 那個更新 digest 的 commit，Argo CD 把舊 digest 部署回去。
-      - smoke 需要 Azure 和 token，所以**不放進 PR 的 CI**，在本機執行，或用 `workflow_dispatch` 手動觸發；結果記在 RUNBOOK。
+      - smoke **只在本機執行，不進 CI**，`workflow_dispatch` 也不行：它要叢集憑證，而 CI 不持有（3.1）；GitHub runner 的 IP 也不在允許清單裡（3.6）。
 
 ### 5.8 文件
 
