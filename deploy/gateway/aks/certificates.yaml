@@ -59,5 +59,6 @@ spec:
   issuerRef:
     group: cert-manager.io
     kind: ClusterIssuer
-    # To letsencrypt-prod once staging has worked (docs/design/cloud-native-phase4.md 5.6).
-    name: letsencrypt-staging
+    # Back to letsencrypt-staging while rebuilding the cluster over and over: see the limit
+    # above.
+    name: letsencrypt-prod
