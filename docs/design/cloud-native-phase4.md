@@ -107,13 +107,13 @@
 ### 3.4 Terraform：管 Azure，不管叢集內部
 
 - **目錄**：
-  - `infra/bootstrap/`：建 `make cloud-down` 之後仍要留著的東西：Terraform state 用的 resource group、Storage Account 與 container，以及訂閱層級的預算警示（3.8）。它自己的 state 只放在本機，不提交，因為很小，而且隨時可以 `terraform import` 回來。這是解決「state 要放在 Terraform 建的東西裡」的雞生蛋問題。
+  - `infra/bootstrap/`：建 `make cloud-down` 之後仍要留著的東西：Terraform state 用的 resource group、Storage Account 與 container，訂閱層級的預算警示（3.8），以及 External Secrets 的 user-assigned identity 與 Key Vault 名稱的隨機後綴（3.7）。它自己的 state 只放在本機，不提交，因為很小，而且隨時可以 `terraform import` 回來。這是解決「state 要放在 Terraform 建的東西裡」的雞生蛋問題。
   - `infra/aks/`：`backend "azurerm"`（`use_azuread_auth = true`，用 blob lease 鎖住 state），建立其他所有資源。
 - **state 的保護**：Storage Account 關掉匿名讀取與 shared key，只允許 Entra ID 驗證；開啟 blob 版本控制，state 被寫壞時可以回復。
   provider 要設 `storage_use_azuread = true`，否則它預設用 shared key 存取，關掉之後就會失敗。
   訂閱的 Owner 沒有資料層權限，所以 bootstrap 另外把 `Storage Blob Data Contributor` 指派給執行的人；指派要一段時間才生效，`cloud-up.sh` 會重試 `terraform init`。
   bootstrap 的本機 state 例外：`azurerm_storage_account` 一定會把 access key 寫進去。shared key 已關閉，實測用 key 存取會得到 `KeyBasedAuthenticationNotPermitted`，所以這把 key 沒有作用；但不要重新開啟 shared key，也不要提交這份 state。
-  **秘密的值不進 state**：Terraform 只建立 Key Vault 和權限，不建立 secret 的值（3.7）。`azurerm_kubernetes_cluster` 會把 kubeconfig 存進 state，所以要關掉本機帳戶（見下），state 裡就沒有 admin 憑證。
+  **秘密的值不進 state**（[ADR 0012](../adr/0012-hare-core-on-the-public-internet.md)）：Terraform 只建立 Key Vault 和權限，不建立 secret 的值（3.7）。`azurerm_kubernetes_cluster` 會把 kubeconfig 存進 state，所以要關掉本機帳戶（見下），state 裡就沒有 admin 憑證。
 - **AKS 的設定**：
   - `sku_tier = "Free"`：控制平面不收費，沒有 SLA。作品集 demo 不需要 SLA。
   - 一個 system node pool，1 個節點，固定於可用區 `1`（`zones = ["1"]`），VM 型號 `Standard_B2as_v2`（2 vCPU / 8 GiB RAM），OS 磁碟 `os_disk_size_gb = 32`（P4 LRS，取代預設 128 GiB P10，依 M16、M25）。
@@ -125,13 +125,13 @@
     `kubernetes_version` 因此只寫到次要版本 `"1.36"`：寫死 `"1.36.1"` 的話，AKS 自動升級之後，Terraform 會一直想改回舊版。
 - **provider 固定版本**，提交 `.terraform.lock.hcl`。`azurerm` 用 5.x；它預設不再自動註冊 resource provider（訂閱已在 M16～M26 註冊過，新訂閱要先手動註冊）。
 - **CI 只做靜態檢查**：`terraform fmt -check`、`terraform validate`（`-backend=false`），加上 `trivy config` 掃 IaC 的設定錯誤。這三項都不需要 Azure 的憑證。
-  `trivy config` 擋 HIGH 與 CRITICAL，略過兩條並在程式碼裡註明理由：AKS 的 API server（AZU-0041）和 state 的 Storage Account（AZU-0012）都沒有限制來源 IP。兩者都只接受 Entra ID 登入，而開發者的 IP 會變，鎖 IP 會把自己擋在外面。hare-core 的 443 仍然限制來源 IP（3.6）。
+  `trivy config` 擋 HIGH 與 CRITICAL，略過三條並在程式碼裡註明理由：AKS 的 API server（AZU-0041）、state 的 Storage Account（AZU-0012）和 Key Vault（AZU-0013，5.5 加上）都沒有限制來源 IP。三者都只接受 Entra ID 登入，而開發者的 IP 會變，鎖 IP 會把自己擋在外面（ADR 0012）。hare-core 的 443 仍然限制來源 IP（3.6）。
 - **不在 CI 裡 `apply`**：基礎設施很少改，每次 apply 都牽涉費用；要在 CI 裡 apply，就得給 CI 一個權限很大的 Azure 身分（建 AKS 需要訂閱層級的權限）。`make cloud-up`／`make cloud-down` 在本機執行，用開發者自己的 `az login`。
   PR 上跑 `terraform plan`（需要 OIDC 聯合身分）列為加分。
 
 ### 3.5 Argo CD：一次性的 bootstrap，之後全部交給 Git
 
-- `make cloud-up` 在 `terraform apply` 之後，用固定版本的 Helm chart（`10.20.12`，Argo CD `v3.6.6`）安裝 Argo CD，再套用一個根 Application（`deploy/argocd/root.yaml`）。**這是整個流程中唯一一次命令式的叢集操作**，之後的一切都從 Git 來。
+- `make cloud-up` 在 `terraform apply` 與上傳秘密（3.7）之後，用固定版本的 Helm chart（`10.20.12`，Argo CD `v3.6.6`）安裝 Argo CD，再套用一個根 Application（`deploy/argocd/root.yaml`）。**這是整個流程中唯一一次命令式的叢集操作**，之後的一切都從 Git 來。
   安裝步驟在 `scripts/argocd-install.sh`，只認 `CONTEXT`，所以也能在 kind 上試。`cloud-up.sh` 用暫時的 kubeconfig 呼叫它，不改動開發者目前的 context。
 - **Argo CD 用唯讀的 deploy key 讀 Git**：repo 是 private（M23）。私鑰放在不提交的 `infra/bootstrap/argocd-deploy-key`，用 `--from-file` 寫成 Secret `argocd/hare-code-repo`，不經過命令列參數。
   金鑰由開發者自己產生並登記到 GitHub；沒有這個檔案時，`cloud-up.sh` 在建立任何資源之前就停下來，並印出要執行的指令。repo 轉公開之後同一條路仍然能用。
@@ -141,7 +141,7 @@
   | wave | Application | 來源 |
   |---|---|---|
   | -3 | `envoy-gateway` | 上游的 Helm chart `v1.10.1`，也帶來 Gateway API 的 CRD |
-  | -2 | `cert-manager`、`external-secrets` | 上游的 Helm chart：cert-manager `v1.22.0`（開啟 `config.enableGatewayAPI: true`，M20）、External Secrets `3.0.0`（5.5 加上 `podLabels."azure.workload.identity/use": "true"`，M22） |
+  | -2 | `cert-manager`、`external-secrets` | 上游的 Helm chart：cert-manager `v1.22.0`（開啟 `config.enableGatewayAPI: true`，M20）、External Secrets `3.0.0`（5.5 加上 `podLabels."azure.workload.identity/use": "true"`（M22），以及 ServiceAccount 的 `azure.workload.identity/client-id` 註記，3.7） |
   | -1 | `platform` | `deploy/envs/aks/platform/`：namespace `hare`（5.4）、ClusterSecretStore 與 ExternalSecret（5.5）；`deploy/gateway/aks/`：GatewayClass、EnvoyProxy、Gateway、ClusterIssuer、Certificate（5.6） |
   | 0 | `hare-core` | `deploy/charts/hare-core`，加上 `deploy/envs/aks/hare-core.yaml` |
 
@@ -157,13 +157,14 @@
 
 ### 3.6 入口、憑證與對外暴露
 
-這一節和 3.7 的「秘密的值不經過哪些地方」一起構成上公網後的安全邊界，擋得住與擋不住的情況見 ADR 0012（5.5 動手前寫，寫好後補上連結）。
+這一節和 3.7 的「秘密的值不經過哪些地方」一起構成上公網後的安全邊界，擋得住與擋不住的情況見 [ADR 0012](../adr/0012-hare-core-on-the-public-internet.md)。
 
 - `deploy/gateway/aks/` 的 `EnvoyProxy` 把 Envoy 的 Service 設成 `LoadBalancer`、加上 `service.beta.kubernetes.io/azure-dns-label-name` 取得網域，並設 `externalTrafficPolicy: Local` 保留真實客戶端 IP。kind 的 `hostPort` 設定留在 `deploy/gateway/` 原地，不受影響。
 - **憑證**：`ClusterIssuer` 分成 `letsencrypt-staging` 和 `letsencrypt-prod`，用 Gateway API 的 HTTP-01 驗證（M20）。所以 Gateway 要多一個 port 80 的 listener 給 ACME 驗證用。先用 staging，確認流程正確後再換 prod，避免撞到速率限制。
   client 不再需要 `--ca-file`（M21 實測需由 client 以 `certifi` 補齊 CA 信任鏈）；`--ca-file` 照常保留給 kind 使用。
 - **只開給指定的來源 IP**：依 M19 實測，Azure LoadBalancer 的 `loadBalancerSourceRanges` 會在 L4 同時擋住 port 80 與 443，會讓 Let's Encrypt HTTP-01 初次簽發與自動續簽失敗。因此改在 Envoy Gateway 使用 **`SecurityPolicy`（`authorization.rules.principal.clientCIDRs`）** 綁定於 `hare-core` 的 `HTTPRoute`（port 443），預設只允許開發者自己的 IP，同時保持 port 80 僅接受 ACME 驗證請求；要給面試官 demo 時才放寬 `clientCIDRs`，demo 完就改回來。
-  hare-core 能執行 bash，bash 又還沒有沙箱。token 有 256 位元，是主要防線，但沒有理由讓整個網際網路都能碰到握手。
+  這是 HTTP 層的規則：清單以外的 IP 仍然能和 Envoy 完成 TLS，之後得到 **403**（`RBAC: access denied`），請求不會轉送到 hare-core。
+  hare-core 能執行 bash，bash 又還沒有沙箱。token 有 256 位元，是主要防線，但沒有理由讓整個網際網路都能碰到 hare-core 的握手。
 - **擋住 IMDS**：bash 跑在 hare-core 的 Pod 裡，模型下的指令能存取節點的網路。M26 已實證在 Azure 上，`169.254.169.254` 即使在 `automountServiceAccountToken: false` 與非 root 下仍可直接換到節點受控身分（kubelet identity）的 token。
   chart 的 NetworkPolicy 加上 egress 規則：允許 `kube-system` 的 `kube-dns`（UDP/TCP 53，M18），以及對外 `0.0.0.0/0` 但擋掉 `169.254.169.254/32` 與 `168.63.129.16/32`（M26）。
   hare-core 的 ServiceAccount 不綁任何 Workload Identity（已經是 `automountServiceAccountToken: false`），它本來就不需要存取 Azure。
@@ -171,17 +172,41 @@
 
 ### 3.7 秘密：Key Vault 加 External Secrets
 
-- Key Vault 用 RBAC 模式。External Secrets 的 ServiceAccount 透過 Workload Identity 對應到一個 user-assigned identity，這個身分只有 `Key Vault Secrets User` 權限。
+- Key Vault 用 RBAC 模式，讀與寫分成兩個身分，範圍都只限這個 Key Vault：
+
+  | 誰 | 角色 | 怎麼登入 |
+  |---|---|---|
+  | External Secrets（讀） | `Key Vault Secrets User` | ServiceAccount 透過 Workload Identity 對應到一個 user-assigned identity |
+  | 執行 `make cloud-up` 的開發者（寫） | `Key Vault Secrets Officer` | 自己的 `az login` |
+
+  開發者的角色要另外指派：訂閱的 Owner 能建立 Key Vault，但沒有資料層權限，寫入秘密會得到 403（和 3.4 的 state、AKS 相同）。指派要一段時間才生效，上傳的腳本遇到 403 要重試。
+- **會寫進 Git 的值，重建之後不能變。** Git 裡要寫 Key Vault 的網址（ClusterSecretStore）和 identity 的 client ID（`deploy/argocd/apps/external-secrets.yaml`）。
+  如果兩者都由 `infra/aks` 產生，每次 `cloud-down` 再 `cloud-up` 都會換新值，Git 裡的就失效，要再合併一個 PR 才會恢復。所以依生命週期分開：
+
+  | 放在哪裡 | 資源 | 為什麼 |
+  |---|---|---|
+  | `infra/bootstrap`（保留） | user-assigned identity、Key Vault 名稱的隨機後綴 | 值要固定；identity 不收費，單獨存在時沒有任何權限 |
+  | `infra/aks`（一起拆掉） | Key Vault、兩個角色指派、聯合身分（federated credential） | 聯合身分綁定叢集的 OIDC issuer，每次重建都不同 |
+
+  `cloud-lib.sh` 從 bootstrap 的輸出取得名稱，用 `TF_VAR_*` 交給 `infra/aks`。client ID、tenant ID 和 Key Vault 的網址都不是秘密，可以提交。
+- ClusterSecretStore 用 `conditions` 限制只有 namespace `hare` 能引用。
+  External Secrets 的文件通常建議改用 `serviceAccountRef`，讓 controller 自己沒有 Azure 權限；M22 測的是把身分掛在 controller 上，這裡沿用。它的風險是能建立 SecretStore 的人都能借用這個身分，而這個叢集裡只有管理者與 Argo CD 能建立。
 - `ExternalSecret` 同步出 `hare-auth`（`tokens`）和 `hare-llm`（`NVIDIA_API_KEY`）。名稱和第 3 階段相同，**所以 chart 完全不用改**，chart 只引用 Secret 的名稱。
 - **秘密的值不經過 Git、Terraform 或命令列參數**：
-  - `make cloud-token`：在同一個行程裡產生 token 與雜湊，雜湊寫進權限 600 的暫存檔，用 `az keyvault secret set --file` 上傳，token 只印一次。做法和 `scripts/k8s-token.sh` 相同。
-  - `make cloud-llm-key`：從 `.env` 讀 `NVIDIA_API_KEY`，同樣經過檔案上傳。
-- **輪替**：更新 Key Vault 之後，External Secrets 在 `refreshInterval` 內同步（M22）；hare-core 只在啟動時讀 token，所以還要重啟 Pod。
+  - `make cloud-token`：在同一個行程裡產生 token 與雜湊，雜湊寫進權限 600 的暫存檔，用 `az keyvault secret set --file` 上傳，token 只印一次（或寫進 `TOKEN_OUT`）。做法和 `scripts/k8s-token.sh` 相同。
+  - `make cloud-llm-key`：從 `.env` 讀 `NVIDIA_API_KEY`，同樣經過檔案上傳。檔案結尾不能有換行，否則換行會成為金鑰的一部分。
+  - 上傳都要加 `--output none`：`az keyvault secret set` 預設會把秘密的值印在輸出裡。
+  - Key Vault 的秘密名稱只能用英數字和 `-`，所以取名 `hare-auth-tokens`、`hare-llm-api-key`，由 ExternalSecret 對應到 `tokens`、`NVIDIA_API_KEY`。
+- **先上傳秘密，再安裝 Argo CD。** `cloud-up.sh` 的順序是 `terraform apply` → Key Vault 裡缺少的秘密自動上傳（已經有的不動） → `argocd-install.sh`。
+  Key Vault 是空的時，ExternalSecret 是 `Degraded`（Argo CD 內建的健康檢查），`platform` 就不健康，wave 0 的 `hare-core` 不會部署。Key Vault 會跟著 `cloud-down` 拆掉，所以每次重建都會遇到，不只第一次。
+  代價是每次重建都換一個新的 token，client 要跟著更新。`.env` 沒有 `NVIDIA_API_KEY` 時，和缺少 deploy key 一樣，在建立任何資源之前就停下來。
+- **輪替**：更新 Key Vault 之後，External Secrets 在 `refreshInterval` 內同步（M22）；hare-core 只在啟動時讀 token 與金鑰，所以還要重啟 Pod。
+  兩支腳本在 hare-core 已經部署時，會加上 `force-sync` 註記、確認 K8s Secret 已經是新的值，再重啟；順序反了，新的 Pod 會讀到舊的值。
   這一階段把「重啟」當成維運動作，寫進 RUNBOOK，不算部署。讓 hare-core 偵測檔案變更自動重讀，留到第 6 階段。
 - 選 External Secrets 的理由只記在這裡，不另寫 ADR：chart 只引用 Secret 名稱，換成別的機制只要改 `deploy/envs/aks/platform/`，反悔的成本很低。長期有效的規則（秘密的值不經過 Git、state、命令列參數）屬於安全邊界，記在 ADR 0012。
 - **為什麼不用 SOPS／Sealed Secrets**：加密後的秘密會進入 Git 歷史，解密金鑰又是另一把要管的秘密。
   **為什麼不用 AKS 的 Key Vault CSI driver**：它直接掛成檔案，很適合 `tokens`，但 LLM 金鑰是環境變數，還是得同步成 Secret；兩種機制並存不如只用一種。External Secrets 也不綁定 Azure。
-- Key Vault 的名稱加上隨機後綴，provider 設定 `purge_soft_delete_on_destroy`：避免 destroy 之後名稱被軟刪除佔住，下次無法建立。
+- Key Vault 的名稱全 Azure 唯一，所以加上隨機後綴。後綴固定之後，每次重建都用同一個名稱，因此 destroy 時必須 purge（`purge_soft_delete_on_destroy`），否則名稱會被軟刪除佔住；也因此不開 purge protection。
 
 ### 3.8 成本
 
@@ -208,11 +233,11 @@
 ```text
 infra/
   bootstrap/                     state 用的 resource group、Storage Account、container，訂閱的預算警示（本機 state）
+    identity.tf                  External Secrets 的 user-assigned identity、Key Vault 名稱的隨機後綴（5.5）
   aks/
     versions.tf                  provider 固定版本、backend "azurerm"
     main.tf                      resource group、AKS
-    keyvault.tf                  Key Vault、RBAC（5.5）
-    identity.tf                  External Secrets 的 user-assigned identity 與聯合身分（5.5）
+    keyvault.tf                  Key Vault、讀與寫的角色指派、聯合身分（5.5）
     variables.tf、outputs.tf、.terraform.lock.hcl
 deploy/
   argocd/
@@ -225,11 +250,11 @@ deploy/
     platform/                    namespace hare（5.4）、ClusterSecretStore、ExternalSecret ×2（5.5）
 .github/workflows/release.yml    main：build → Trivy → push GHCR → 開更新 digest 的 PR
 scripts/
-  cloud-up.sh                    bootstrap → terraform apply（5.3）→ argocd-install.sh（5.4）
+  cloud-up.sh                    bootstrap → terraform apply（5.3）→ 上傳缺少的秘密（5.5）→ argocd-install.sh（5.4）
   argocd-install.sh              安裝 Argo CD → 寫入 deploy key → 套用 root
   cloud-down.sh                  terraform destroy → 列出殘留的資源
   cloud-kubeconfig.sh、cloud-lib.sh   make cloud-kubeconfig；cloud-*.sh 共用的函式
-  cloud-token.sh                 make cloud-token、make cloud-llm-key
+  cloud-token.sh、cloud-llm-key.sh   make cloud-token、make cloud-llm-key
   smoke-cloud.sh                 5.7 的驗收
   check-platform-versions.sh     kind 與 Argo CD 的平台元件版本一致
 docs/adr/0011-gitops-with-argo-cd.md   pull 模式、digest、回滾就是 revert、CI 不 apply
@@ -288,10 +313,16 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.5 秘密
 
-- [ ] 先寫 ADR 0012（hare-core 放上網際網路後的安全邊界：來源 IP 允許清單、擋 IMDS 與 WireServer、Pod 不綁 Azure 身分、秘密的值不進 Git／state／命令列；擋不住的部分交給第 5 階段。沿用 0006、0007 的「擋得住／擋不住」表；選 AKS 的理由只在背景寫一句）。5.5 和 5.6 都在實作它。
-- [ ] Key Vault 與 identity（Terraform）、ClusterSecretStore 與 ExternalSecret（Git，放在 `deploy/envs/aks/platform/`）、External Secrets 的 Workload Identity 設定、`make cloud-token`、`make cloud-llm-key`。
-      - 驗收：`hare-auth`、`hare-llm` 由 External Secrets 建立；Git、Terraform state、Argo CD 的 Application 狀態、命令列歷史裡都找不到 token 或金鑰。
-      - 驗收：照 RUNBOOK 輪替 token 之後，舊 token 得到 401，新 token 可以連。
+線上的驗收要等 5.4 上線（合併到 `main`、有映像的 digest、`make cloud-up`）；程式與文件可以先寫。
+
+- [x] 先寫 [ADR 0012](../adr/0012-hare-core-on-the-public-internet.md)（hare-core 放上網際網路後的安全邊界）。5.5 和 5.6 都在實作它。
+- [ ] `infra/bootstrap`：identity 與 Key Vault 名稱的後綴；`infra/aks`：Key Vault、兩個角色指派、聯合身分（3.7）。Key Vault 略過 `AZU-0013` 並註明理由。
+- [ ] `deploy/envs/aks/platform/`：ClusterSecretStore 與兩個 ExternalSecret；`deploy/argocd/apps/external-secrets.yaml`：Workload Identity 的 label 與註記。
+- [ ] `make cloud-token`、`make cloud-llm-key`；`cloud-up.sh` 在安裝 Argo CD 之前上傳缺少的秘密。
+      - 驗收：從零開始 `make cloud-up`，中途不用補任何指令，`hare-auth`、`hare-llm` 就由 External Secrets 建立，`platform` 是 `Healthy`，hare-core 的 Pod 是 `Ready`。
+      - 驗收：Git、Terraform state、Argo CD 的 Application 狀態、命令列歷史與腳本的輸出裡都找不到金鑰；token 原文只出現在產生它的那一次輸出（或 `TOKEN_OUT`）。
+      - 驗收：`make cloud-down` 再 `make cloud-up`，不改 Git，秘密照樣同步。
+      - 驗收：照 RUNBOOK 輪替 token 之後，舊 token 得到 401，新 token 可以連。AKS 上的 Gateway 到 5.6 才有，這一步用 `kubectl port-forward pod/hare-core-0 7438:7438` 加 `ws://127.0.0.1:7438` 測：驗證 token 的是 hare-core，不是 Gateway。
 
 ### 5.6 入口、憑證與對外限制
 
@@ -300,7 +331,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 - [ ] chart 的 egress NetworkPolicy 允許 `kube-dns` 並擋掉 IMDS 與 WireServer（3.6、M18、M26）。
       - 驗收：五個 Application 都是 `Synced`／`Healthy`（從 5.4 移過來）。
       - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。
-      - 驗收：從不在允許清單裡的 IP 連 443 連不上。
+      - 驗收：從不在允許清單裡的 IP 連 443，即使帶正確的 token 也得到 403，hare-core 的 log 沒有這次連線。
       - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。
       - kind 上也套用同一條 egress 規則，在 smoke 加一項檢查（kind 沒有 IMDS，只驗證規則有被執行、對外連線沒被誤擋）。
 
@@ -325,8 +356,8 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 2. 回滾就是 `git revert`，而且實際演練過一次。
 3. 筆電用 `wss://<fqdn>` 和 token、不帶 `--ca-file` 完成一輪對話；Pod 重啟後用 `--resume` 接回。
 4. CI 沒有任何 Azure 或叢集的憑證；秘密的值不在 Git、Terraform state、Helm／Argo CD 的紀錄裡。
-5. hare-core 的 Pod 存取不到 IMDS；只有允許清單裡的 IP 連得到 443。
-6. `make cloud-down` 之後，Azure 上只剩 state 與不收費的 `NetworkWatcherRG`；每天的費用記在 RUNBOOK。
+5. hare-core 的 Pod 存取不到 IMDS；只有允許清單裡的 IP 能經 443 連到 hare-core，其他得到 403。
+6. `make cloud-down` 之後，Azure 上只剩 `infra/bootstrap` 的資源（state 與不收費的 identity）和不收費的 `NetworkWatcherRG`；再次 `make cloud-up` 不必改 Git；每天的費用記在 RUNBOOK。
 7. PR 上的檢查（含新的 `terraform`）都通過；ADR 0011、0012、RUNBOOK、README 都更新。
 
 ## 7. 風險
@@ -339,7 +370,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 | 更新 digest 的 PR 不觸發檢查，或觸發無限循環 | GitHub App token（M23）；release 的路徑過濾 |
 | kind 與 AKS 的平台元件版本漂移 | CI 的版本一致檢查 |
 | Let's Encrypt 速率限制 | 先用 staging；M20 確認 `cloudapp.azure.com` 的限制 |
-| Key Vault 名稱被軟刪除佔住 | 隨機後綴，destroy 時一併 purge |
+| Key Vault 名稱被軟刪除佔住 | 隨機後綴（固定在 bootstrap），destroy 時一併 purge；不開 purge protection |
 | Terraform state 外洩或被寫壞 | 只允許 Entra ID 存取、版本控制、lease 鎖；秘密不進 state；關掉本機帳戶 |
 | Azure Disk 掛不回重建的 Pod（可用區不同） | M24；單一可用區或 ZRS |
 | Argo CD 本身是高權限元件 | 不對外、刪掉初始密碼；它只讀 Git，不寫回；deploy key 是唯讀的，而且只限這個 repo |
