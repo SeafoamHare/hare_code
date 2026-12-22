@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke deploy-check infra-check cloud-up cloud-down cloud-kubeconfig cloud-argocd
+.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke deploy-check infra-check cloud-up cloud-down cloud-kubeconfig cloud-token cloud-llm-key cloud-argocd
 
 # Run quick local checks. Stops at the first failure.
 check: lint type test
@@ -164,6 +164,14 @@ cloud-down:
 # Adds the context $(CLOUD_CONTEXT) to ~/.kube/config and makes it the current one.
 cloud-kubeconfig:
 	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-kubeconfig.sh
+
+# A new token replaces the old one; it is printed once (or written to TOKEN_OUT).
+cloud-token:
+	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-token.sh
+
+# Upload NVIDIA_API_KEY from .env.
+cloud-llm-key:
+	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-llm-key.sh
 
 # Argo CD is not exposed; this is the way to its UI, https://localhost:8080, user admin.
 # The first password is in the Secret argocd-initial-admin-secret: change it, then delete

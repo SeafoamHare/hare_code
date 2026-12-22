@@ -34,3 +34,20 @@ variable "os_disk_size_gb" {
   type        = number
   default     = 32
 }
+
+# From infra/bootstrap's outputs; scripts/cloud-lib.sh sets them.
+
+variable "bootstrap_resource_group_name" {
+  description = "Resource group of infra/bootstrap, where the External Secrets identity is."
+  type        = string
+}
+
+variable "external_secrets_identity_name" {
+  description = "Identity External Secrets reads Key Vault with."
+  type        = string
+}
+
+variable "key_vault_name" {
+  description = "Name of the Key Vault, the same after every rebuild because Git refers to it."
+  type        = string
+}

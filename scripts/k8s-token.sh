@@ -16,17 +16,9 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/hare-token.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 chmod 700 "$tmp"
 
-# One process makes the token and its hash, so the token is never passed to another.
 token_file="${TOKEN_OUT:-$tmp/token}"
 [[ -z "${TOKEN_OUT:-}" ]] || mkdir -p "$(dirname "$TOKEN_OUT")"
-(umask 077 && uv run --frozen python -c '
-import sys
-from pathlib import Path
-from hare_code.core.auth import hash_token, new_token
-token = new_token()
-Path(sys.argv[1]).write_text(token + "\n")
-Path(sys.argv[2]).write_text(hash_token(token) + "\n")
-' "$token_file" "$tmp/tokens")
+(umask 077 && uv run --frozen python scripts/new_token.py "$token_file" "$tmp/tokens")
 
 kubectl --context "$CONTEXT" -n "$NAMESPACE" create secret generic "$SECRET" \
     --from-file=tokens="$tmp/tokens" --dry-run=client -o yaml \

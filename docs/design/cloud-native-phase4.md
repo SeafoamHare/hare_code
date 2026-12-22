@@ -147,6 +147,7 @@
 
 - **`envoy-gateway` 要比 `cert-manager` 早一個 wave**：cert-manager 只在啟動時檢查 Gateway API 的 CRD 在不在，晚到的話要重啟才會生效。
 - **sync wave 要等前一波健康，得自己設定**：Argo CD 從 1.8 起不再評估 `Application` 的健康狀態，沒有設定時，app-of-apps 的 wave 只決定建立的順序，不會等。`deploy/argocd/values.yaml` 用 `resource.customizations.health.argoproj.io_Application` 補回官方文件提供的檢查。
+  只有官方的檢查還不夠：`platform` 自己也有 wave，同步到一半、只有 namespace 存在時會短暫回報 `Healthy`，`hare-core` 就提早部署（5.5 在 kind 上實測）。所以再加一條：還沒 `Synced` 的 Application 一律算 `Progressing`。
 - **`hare` namespace 由 `platform` 管理**，帶著 kind 上由 Makefile 加的兩個 label：`pod-security.kubernetes.io/enforce=restricted`、`hare-code/gateway-routes=allowed`。
   它標上 `Prune=false`、`Delete=false`：刪掉 namespace 會連 PVC（session、記憶、workspace）一起刪掉，不能因為 Git 裡少了一個檔案就發生。
 - 用不到的 Argo CD 元件不裝：Dex（沒有 SSO）、notifications、ApplicationSet controller。單節點的 CPU 只剩約 0.7 核可以分配。
@@ -188,7 +189,8 @@
   | `infra/bootstrap`（保留） | user-assigned identity、Key Vault 名稱的隨機後綴 | 值要固定；identity 不收費，單獨存在時沒有任何權限 |
   | `infra/aks`（一起拆掉） | Key Vault、兩個角色指派、聯合身分（federated credential） | 聯合身分綁定叢集的 OIDC issuer，每次重建都不同 |
 
-  `cloud-lib.sh` 從 bootstrap 的輸出取得名稱，用 `TF_VAR_*` 交給 `infra/aks`。client ID、tenant ID 和 Key Vault 的網址都不是秘密，可以提交。
+  `cloud-lib.sh` 從 bootstrap 的輸出取得名稱，用 `TF_VAR_*` 交給 `infra/aks`。client ID 和 Key Vault 的網址都不是秘密，可以提交。
+  `cloud-up.sh` 在建立叢集之前比對 Git 與 bootstrap 的輸出，不一致就停下來，並印出要改的檔案和值；第一次建立時一定會停在這裡一次。
 - ClusterSecretStore 用 `conditions` 限制只有 namespace `hare` 能引用。
   External Secrets 的文件通常建議改用 `serviceAccountRef`，讓 controller 自己沒有 Azure 權限；M22 測的是把身分掛在 controller 上，這裡沿用。它的風險是能建立 SecretStore 的人都能借用這個身分，而這個叢集裡只有管理者與 Argo CD 能建立。
 - `ExternalSecret` 同步出 `hare-auth`（`tokens`）和 `hare-llm`（`NVIDIA_API_KEY`）。名稱和第 3 階段相同，**所以 chart 完全不用改**，chart 只引用 Secret 的名稱。
@@ -198,7 +200,7 @@
   - 上傳都要加 `--output none`：`az keyvault secret set` 預設會把秘密的值印在輸出裡。
   - Key Vault 的秘密名稱只能用英數字和 `-`，所以取名 `hare-auth-tokens`、`hare-llm-api-key`，由 ExternalSecret 對應到 `tokens`、`NVIDIA_API_KEY`。
 - **先上傳秘密，再安裝 Argo CD。** `cloud-up.sh` 的順序是 `terraform apply` → Key Vault 裡缺少的秘密自動上傳（已經有的不動） → `argocd-install.sh`。
-  Key Vault 是空的時，ExternalSecret 是 `Degraded`（Argo CD 內建的健康檢查），`platform` 就不健康，wave 0 的 `hare-core` 不會部署。Key Vault 會跟著 `cloud-down` 拆掉，所以每次重建都會遇到，不只第一次。
+  Key Vault 是空的時，ExternalSecret 是 `Degraded`（Argo CD 內建的健康檢查），`platform` 就不健康，wave 0 的 `hare-core` 不會部署（前提是 3.5 的健康檢查）；補上秘密之後會自動恢復。Key Vault 會跟著 `cloud-down` 拆掉，所以每次重建都會遇到，不只第一次。
   代價是每次重建都換一個新的 token，client 要跟著更新。`.env` 沒有 `NVIDIA_API_KEY` 時，和缺少 deploy key 一樣，在建立任何資源之前就停下來。
 - **輪替**：更新 Key Vault 之後，External Secrets 在 `refreshInterval` 內同步（M22）；hare-core 只在啟動時讀 token 與金鑰，所以還要重啟 Pod。
   兩支腳本在 hare-core 已經部署時，會加上 `force-sync` 註記、確認 K8s Secret 已經是新的值，再重啟；順序反了，新的 Pod 會讀到舊的值。
@@ -247,7 +249,7 @@ deploy/
   gateway/aks/                   EnvoyProxy（LoadBalancer、DNS label、來源 IP）、GatewayClass、Gateway、ClusterIssuer、Certificate
   envs/aks/
     hare-core.yaml               image.digest、hostname、storageClassName、remote 上限
-    platform/                    namespace hare（5.4）、ClusterSecretStore、ExternalSecret ×2（5.5）
+    platform/                    namespace.yaml（5.4）；secrets.yaml：ClusterSecretStore、ExternalSecret ×2（5.5）
 .github/workflows/release.yml    main：build → Trivy → push GHCR → 開更新 digest 的 PR
 scripts/
   cloud-up.sh                    bootstrap → terraform apply（5.3）→ 上傳缺少的秘密（5.5）→ argocd-install.sh（5.4）
@@ -255,6 +257,7 @@ scripts/
   cloud-down.sh                  terraform destroy → 列出殘留的資源
   cloud-kubeconfig.sh、cloud-lib.sh   make cloud-kubeconfig；cloud-*.sh 共用的函式
   cloud-token.sh、cloud-llm-key.sh   make cloud-token、make cloud-llm-key
+  new_token.py                   產生 token 與雜湊，k8s-token.sh 與 cloud-token.sh 共用
   smoke-cloud.sh                 5.7 的驗收
   check-platform-versions.sh     kind 與 Argo CD 的平台元件版本一致
 docs/adr/0011-gitops-with-argo-cd.md   pull 模式、digest、回滾就是 revert、CI 不 apply
@@ -316,9 +319,13 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 線上的驗收要等 5.4 上線（合併到 `main`、有映像的 digest、`make cloud-up`）；程式與文件可以先寫。
 
 - [x] 先寫 [ADR 0012](../adr/0012-hare-core-on-the-public-internet.md)（hare-core 放上網際網路後的安全邊界）。5.5 和 5.6 都在實作它。
-- [ ] `infra/bootstrap`：identity 與 Key Vault 名稱的後綴；`infra/aks`：Key Vault、兩個角色指派、聯合身分（3.7）。Key Vault 略過 `AZU-0013` 並註明理由。
-- [ ] `deploy/envs/aks/platform/`：ClusterSecretStore 與兩個 ExternalSecret；`deploy/argocd/apps/external-secrets.yaml`：Workload Identity 的 label 與註記。
-- [ ] `make cloud-token`、`make cloud-llm-key`；`cloud-up.sh` 在安裝 Argo CD 之前上傳缺少的秘密。
+- [x] `infra/bootstrap`：identity 與 Key Vault 名稱的後綴；`infra/aks`：Key Vault、兩個角色指派、聯合身分（3.7）。Key Vault 略過 `AZU-0013` 並註明理由。
+- [x] `deploy/envs/aks/platform/`：ClusterSecretStore 與兩個 ExternalSecret；`deploy/argocd/apps/external-secrets.yaml`：Workload Identity 的 label 與註記。
+- [x] `make cloud-token`、`make cloud-llm-key`；`cloud-up.sh` 在安裝 Argo CD 之前上傳缺少的秘密。
+      - 2026-12-22 在拋棄式 kind 叢集上試過：真的 Argo CD 與 External Secrets，Key Vault 換成 `fake` provider，`az` 與 `terraform` 換成替身。
+        空的 Key Vault 擋住 `hare-core`，補上秘密後 13 秒內全部 `Healthy`；輪替後舊 token 得到 401，新 token 得到 `pong`；token 與金鑰不在 Application 的狀態與 `az` 的參數裡；403 會重試。
+        沒有試到的是 Azure 本身（Key Vault、角色指派、Workload Identity），留給下一項。
+- [ ] 上線（需要開發者操作）：合併到 `main` → `make cloud-up`。（`infra/bootstrap` 已於 2026-12-22 套用，client ID 與 Key Vault 名稱已寫進 `deploy/`）
       - 驗收：從零開始 `make cloud-up`，中途不用補任何指令，`hare-auth`、`hare-llm` 就由 External Secrets 建立，`platform` 是 `Healthy`，hare-core 的 Pod 是 `Ready`。
       - 驗收：Git、Terraform state、Argo CD 的 Application 狀態、命令列歷史與腳本的輸出裡都找不到金鑰；token 原文只出現在產生它的那一次輸出（或 `TOKEN_OUT`）。
       - 驗收：`make cloud-down` 再 `make cloud-up`，不改 Git，秘密照樣同步。
