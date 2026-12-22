@@ -1184,13 +1184,15 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 - 帶錯：用下面的方法確認雜湊是否在 `hare-core` 的 `HARE_TOKENS_FILE` 裡；改了檔案要重啟 `hare-core`。
 - `hare-core` 的 log 會有一行 `refused a WebSocket handshake from ...: unknown token`，不會記 token 本身。
 
-### `... refused the connection (HTTP 403): Origin not allowed`
+### `... refused the connection (HTTP 403): this machine's IP address may not be on its allow list`
 
-握手帶了 `Origin` 而不在 `HARE_WS_ORIGINS` 上。`hare` 本身不送 `Origin`，所以這通常是瀏覽器或經過會加 `Origin` 的代理；確實需要時把那個 origin 加進 `HARE_WS_ORIGINS`。
+在 AKS 上，這是 Gateway 擋下的：你的對外 IP 不在允許清單裡，請求沒有到 `hare-core`。把 IP 加進 `infra/bootstrap/allowed-ips`，再執行 `make cloud-allow-ip`。
+
+其他環境，或是用別的 client 時，403 可能來自 `hare-core`（log 會有 `refused a WebSocket handshake`）：握手帶了 `Origin` 而不在 `HARE_WS_ORIGINS` 上。`hare` 本身不送 `Origin`，所以這通常是瀏覽器或經過會加 `Origin` 的代理；確實需要時把那個 origin 加進 `HARE_WS_ORIGINS`。
 
 ### `hare: ping failed: cannot trust the agent at wss://...: certificate verify failed ...`
 
-`hare-core` 前面那層（Gateway）的憑證不是系統信任的 CA 簽的。kind 上是叢集自己的自簽 CA：用 `--ca-file <CA 憑證>` 指定。沒有跳過驗證的選項。
+`hare-core` 前面那層（Gateway）的憑證不是系統或 `certifi` 信任的 CA 簽的；設了 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 時，只看它們指定的 CA。kind 上是叢集自己的自簽 CA：用 `--ca-file <CA 憑證>` 指定。沒有跳過驗證的選項。
 
 ### `hare: ping failed: cannot reach the agent at 127.0.0.1:7437 (is hare-core running?)`
 

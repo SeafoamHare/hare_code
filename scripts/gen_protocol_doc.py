@@ -143,7 +143,7 @@ def render() -> str:
         "client 從 `HARE_TOKEN` 或 `--token-file` 讀取。",
         "  - `HARE_WS_HOST` 不是 loopback 卻沒有 token 雜湊時，agent 拒絕啟動。",
         "- client 的 `ws://`（明文）只能連 loopback；`wss://` 一律驗證憑證，"
-        "用系統的 CA 或 `--ca-file` 指定的 CA，沒有跳過驗證的選項。",
+        "用系統與 `certifi` 的 CA，或 `--ca-file` 指定的 CA，沒有跳過驗證的選項。",
         "- 雙方每 20 秒送一次 WebSocket ping，讓連線撐過代理的閒置逾時（例如 Envoy 的 300 秒）。",
         "- 經 WebSocket 的連線是**遠端連線**，能要求的比 TCP 少：`session.create` 不接受 `workspace`，"
         "只能用 `repo`；`bash`、`write` 不超過 agent 的 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`；"
