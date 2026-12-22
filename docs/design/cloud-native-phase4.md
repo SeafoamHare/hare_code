@@ -179,7 +179,7 @@
 
   綁在 `HTTPRoute` 的規則會覆蓋綁在 Gateway 的規則，所以 `allowed-ips` 自己也要寫 `defaultAction: Deny`。port 80 的 listener 不受影響，仍然能回應 ACME 驗證。
   2026-12-22 在拋棄式 kind 叢集（Envoy Gateway `v1.10.1`、443 用 TLS、兩個不同 IP 的 client）實測：只有第一條時兩個 client 都是 403；加上第二條後，清單內 200、清單外 403；刪掉第二條後都回到 403；先有規則、後有路由也正確；格式錯誤的 CIDR 會被 API server 拒絕，原本的規則不變；port 80 全程是 200。
-  Argo CD 不會動到 `allowed-ips`：它不在 Git 裡，也沒有 Argo CD 的追蹤標記，強制同步並 prune 之後還在（5.6 實測）。AKS 上看到的是不是真實的客戶端 IP，要上線才能確認。
+  Argo CD 不會動到 `allowed-ips`：它不在 Git 裡，也沒有 Argo CD 的追蹤標記，強制同步並 prune 之後還在（5.6 實測）。AKS 上看到的是真實的客戶端 IP：只放行筆電的公開 IP，筆電就連得到（5.6 上線時確認）。
   `allowed-ips` 需要 Envoy Gateway 的 CRD（wave -3）和 namespace `hare`（wave -1），所以 `cloud-up.sh` 最後才呼叫 `cloud-allow-ip.sh`，由它等這兩樣出現。檔案不存在時，和缺少 deploy key 一樣，在建立任何資源之前就停下來。
   IP 變了、或是要給面試官 demo 時，改檔案再執行一次 `make cloud-allow-ip`；demo 完要改回來。
   這是 HTTP 層的規則：清單以外的 IP 仍然能和 Envoy 完成 TLS，之後得到 **403**（`RBAC: access denied`），請求不會轉送到 hare-core。
@@ -361,12 +361,12 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
         `platform` 先拿到憑證才輪到 `hare-core`，全部 `Synced`／`Healthy`；清單內的 IP 得到 `pong`，清單外的 IP 帶正確的 token 仍是 403，偽造 `X-Forwarded-For` 等標頭也一樣，hare-core 的 log 只有前者；
         強制同步（含 prune）之後 `allowed-ips` 還在；刪掉它、或清單是空的，所有人都是 403。
         沒有試到的是 Azure 的 Load Balancer（DNS label、真實的客戶端 IP）、Let's Encrypt 本身，以及真的 IMDS，留給下一項。
-- [ ] 上線（需要開發者操作）：建立 `infra/bootstrap/allowed-ips` → 合併到 `main`，等 `platform` 健康 → `make cloud-allow-ip` → 確認 staging 憑證簽出來 → 用一個 PR 把 `Certificate` 的 `issuerRef` 改成 `letsencrypt-prod`。
-      - 驗收：五個 Application 都是 `Synced`／`Healthy`（從 5.4 移過來）。
-      - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。
-      - 驗收：從不在允許清單裡的 IP 連 443，即使帶正確的 token 也得到 403，hare-core 的 log 沒有這次連線。
-      - 驗收：Git 裡找不到放行的 IP；刪掉 `allowed-ips` 之後，原本能連的 IP 也得到 403；Argo CD 同步之後，`allowed-ips` 還在。
-      - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。
+- [x] 上線（需要開發者操作）：建立 `infra/bootstrap/allowed-ips` → 合併到 `main`，等 `platform` 健康 → `make cloud-allow-ip` → 確認 staging 憑證簽出來 → 用一個 PR 把 `Certificate` 的 `issuerRef` 改成 `letsencrypt-prod`。（2026-12-22 完成，PR 25、26；staging 憑證不到 2 分鐘、正式憑證不到 30 秒簽發）
+      - 驗收：五個 Application 都是 `Synced`／`Healthy`（從 5.4 移過來）。（通過）
+      - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。（通過：用沒有任何系統 CA 的 python.org Python 3.12.8，加 `--llm nim` 由真的模型呼叫 `list_dir`）
+      - 驗收：從不在允許清單裡的 IP 連 443，即使帶正確的 token 也得到 403，hare-core 的 log 沒有這次連線。（通過：把清單暫時換成別的位址，讓筆電變成清單外；還原後得到 `pong`，log 也看得到連線）
+      - 驗收：Git 裡找不到放行的 IP；刪掉 `allowed-ips` 之後，原本能連的 IP 也得到 403；Argo CD 同步之後，`allowed-ips` 還在。（通過：含 Git 的所有歷史，以及帶 prune 的強制同步）
+      - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。（通過：IMDS 與 WireServer 都逾時；用 `kubectl exec` 在同一個 Pod 裡測，沒有經過模型的 bash）
       - 驗收：kind 上也套用同一條 egress 規則，smoke 有一項檢查。（通過：第 12 項在節點上放了兩個同位址的假目標，沒有規則的 Pod 連得到，hare-core 的 Pod 逾時；第 8 項的 `git clone` 確認對外連線沒被誤擋）
 
 ### 5.7 版本推進與驗收
