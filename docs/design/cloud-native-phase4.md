@@ -1,6 +1,6 @@
 # 雲原生第 4 階段：GitOps 與上雲（AKS）
 
-狀態：進行中（分支 `feat/C4-gitops`，進度見第 5 節）。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C4-1-gitops`，進度見第 5 節）。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，經 Envoy Gateway 以 `wss://` 加 token 對外（[ADR 0008](../adr/0008-websocket-and-token-auth.md)），憑證由 cert-manager 的自簽 CA 簽發，client 要帶 `--ca-file`。
@@ -273,7 +273,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.0 收尾第 3 階段
 
-- [x] 合併 `feat/C3-remote`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)），從 `main` 開 `feat/C4-gitops`。
+- [x] 合併 `feat/C3-remote`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)），從 `main` 開 `feat/C4-1-gitops`。
 - [x] `cloud-native-phase3.md` 與總計畫的狀態改為已合併。
 
 ### 5.1 實測

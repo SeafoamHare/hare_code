@@ -1,6 +1,6 @@
 # 雲原生改造計畫：把 hare-core 變成可以部署的服務
 
-狀態：第 1 階段（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)）與第 2 階段（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）皆已合併至 `main`，並已設定 `main` 的九個 branch protection 必要檢查；第 3 階段（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）也已合併；第 4 階段（[計畫](cloud-native-phase4.md)，AKS）規劃中，分支 `feat/C4-gitops`。目的：求職作品集。重點不在用了多少工具，而在每一步都能說清楚「為什麼需要」。
+狀態：第 1 階段（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)）與第 2 階段（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）皆已合併至 `main`，並已設定 `main` 的九個 branch protection 必要檢查；第 3 階段（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）也已合併；第 4 階段（[計畫](cloud-native-phase4.md)，AKS）規劃中，分支 `feat/C4-1-gitops`。目的：求職作品集。重點不在用了多少工具，而在每一步都能說清楚「為什麼需要」。
 
 ## 0. 定位：作品集要講的故事
 
