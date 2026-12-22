@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke
+.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke infra-check cloud-up cloud-down cloud-kubeconfig
 
 # Run quick local checks. Stops at the first failure.
 check: lint type test
@@ -133,3 +133,27 @@ k8s-down:
 
 k8s-smoke:
 	bash scripts/smoke-k8s.sh
+
+# Azure lifecycle (docs/design/cloud-native-phase4.md). Terraform runs with your own
+# `az login`, never in CI, and asks before it changes anything.
+CLOUD_CONTEXT ?= hare-aks
+
+# Static checks only: no Azure credentials, no backend. CI also runs `trivy config`.
+infra-check:
+	terraform fmt -check -recursive infra
+	@set -eu; for dir in infra/bootstrap infra/aks; do \
+		echo "== $$dir"; \
+		terraform -chdir=$$dir init -backend=false -input=false -lockfile=readonly >/dev/null; \
+		terraform -chdir=$$dir validate; \
+	done
+
+# Costs money until `make cloud-down`.
+cloud-up:
+	@bash scripts/cloud-up.sh
+
+cloud-down:
+	@bash scripts/cloud-down.sh
+
+# Adds the context $(CLOUD_CONTEXT) to ~/.kube/config and makes it the current one.
+cloud-kubeconfig:
+	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-kubeconfig.sh

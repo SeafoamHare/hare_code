@@ -1,6 +1,6 @@
 # 雲原生第 4 階段：GitOps 與上雲（AKS）
 
-狀態：計畫中（分支 `feat/C4-gitops`，尚未動手）。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中（分支 `feat/C4-gitops`，進度見第 5 節）。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，經 Envoy Gateway 以 `wss://` 加 token 對外（[ADR 0008](../adr/0008-websocket-and-token-auth.md)），憑證由 cert-manager 的自簽 CA 簽發，client 要帶 `--ca-file`。
@@ -34,7 +34,7 @@
 | # | 測什麼 | 結果 | 對設計的影響 |
 |---|---|---|---|
 | M16 | 離台灣近的區域（例如 `japaneast`、`eastasia`）中，AKS 與候選 VM 型號是否可用、訂閱配額是否足夠 | 訂閱有系統 Policy `sys.regionrestriction`，僅開放 `eastasia`、`japaneast`、`koreacentral`、`indonesiacentral`、`australiaeast`；區域總 vCPU 配額 **6**（`Bsv2`/`Basv2` 10、`DSv3/v4` 4、**`DSv5` 為 0**）。`eastasia`（香港）無可用區限制，`Standard_B2as_v2`（2 vCPU / 8 GiB，\$0.114/hr）與 `Standard_B2s_v2`（\$0.126/hr）三區皆可用；`japaneast` 無 `B2as_v2` 且 `B2s_v2` 限 1、2 區。`B2ls_v2`（4 GiB）雖較省，但單節點跑齊平台元件 + Argo CD + hare-core 偏緊 | 定為 `location = "eastasia"`、`node_vm_size = "Standard_B2as_v2"`（2 vCPU / 8 GiB）、`node_count = 1`；另 AKS 預設 OS 磁碟為 128 GiB `Premium_LRS`（P10，\$21.68/月），Terraform 改設 `os_disk_size_gb = 32`（P4，\$5.81/月）省成本 |
-| M17 | `az aks get-versions` 列出的 Kubernetes 版本，和 kind 目前用的 `v1.36.1` 差多少 | `eastasia` 與 `japaneast` 的 AKS 預設 GA 版本即為 **`1.36`**（`1.36.0`～`1.36.6`，另支援 `1.37.0`～`1.37.2`）；本次以 `1.36.1` 建立與運作皆正常 | `kubernetes_version` 固定 `"1.36.1"`，與 kind `v1.36.1` 完全一致，**kind 不必換版本** |
+| M17 | `az aks get-versions` 列出的 Kubernetes 版本，和 kind 目前用的 `v1.36.1` 差多少 | `eastasia` 與 `japaneast` 的 AKS 預設 GA 版本即為 **`1.36`**（`1.36.0`～`1.36.6`，另支援 `1.37.0`～`1.37.2`）；本次以 `1.36.1` 建立與運作皆正常 | `kubernetes_version` 固定次要版本 `"1.36"`，修補版交給 AKS 的 `patch` 自動升級（3.4）；與 kind `v1.36.1` 次要版本一致，**kind 不必換版本** |
 | M18 | Azure CNI Overlay 加 Cilium 是否真的執行第 3 階段的 ingress NetworkPolicy（smoke 第 10 項），以及 3.6 的 egress 規則 | **支援**：套用 Ingress（僅允許 `envoy-gateway-system` 連 `7438`）+ Egress（允許 `kube-system/kube-dns:53` 與 `0.0.0.0/0` 排除 IMDS/WireServer）後，`hare-other` namespace Pod 直連 `7438` 逾時被擋，經 Envoy Gateway 連 `wss://` 通過，Pod 內 DNS 與 GitHub HTTPS 正常（HTTP 200） | 確認採 `azure` + `overlay` + `cilium`；chart 的 `networkpolicy.yaml` 開啟 `Egress` 時**必須補上 `kube-system` 的 `kube-dns`（UDP/TCP 53）規則** |
 | M19 | Envoy Gateway 的 `LoadBalancer` Service 加上 `service.beta.kubernetes.io/azure-dns-label-name` 後，能不能拿到 `<label>.<region>.cloudapp.azure.com`；`loadBalancerSourceRanges` 是否生效；WebSocket 經過 Azure LB 時的閒置逾時（Azure LB 預設 4 分鐘） | ① 加上註記後成功取得 `hare-p4-exp2612.eastasia.cloudapp.azure.com`（`20.239.44.129`）；② 加上 `loadBalancerSourceRanges` 後，清單內 IP 可 `hare ping`（`pong`），非清單 IP 連 **443 與 80 皆逾時被擋**；③ WebSocket 以預設 20 秒 ping 閒置 **270.4 秒**（> 4 分鐘）後送 `core.ping` 仍回 `pong` | 不必調 Azure LB idle timeout。但發現 **`loadBalancerSourceRanges` 會同時擋掉 port 80，導致 Let's Encrypt HTTP-01 初次簽發與 60 天自動續簽失敗**；改以 Envoy Gateway `SecurityPolicy`（`clientCIDRs`）搭 `externalTrafficPolicy: Local` 僅限制 443 的 `HTTPRoute`，保留 port 80 給 ACME（3.6） |
 | M20 | cert-manager 透過 Gateway API 的 HTTP-01 向 Let's Encrypt（先用 staging）簽出 `cloudapp.azure.com` 子網域的憑證；這個網域會不會撞到速率限制 | **成功**：`cert-manager v1.22.0` 開啟 `config.enableGatewayAPI=true` 後，`letsencrypt-staging`（< 54s）與 `letsencrypt-prod`（30s，簽發者 `Let's Encrypt / CN=YR1`）皆順利簽發，未撞速率限制（`cloudapp.azure.com` 已在 Public Suffix List） | 沿用 HTTP-01 + `*.eastasia.cloudapp.azure.com`，不必買網域；Argo CD 的 cert-manager 必須開啟 `config.enableGatewayAPI: true` |
@@ -107,9 +107,11 @@
 ### 3.4 Terraform：管 Azure，不管叢集內部
 
 - **目錄**：
-  - `infra/bootstrap/`：只建 Terraform state 用的 resource group、Storage Account 與 container。它自己的 state 只放在本機，不提交，因為很小，而且隨時可以 `terraform import` 回來。這是解決「state 要放在 Terraform 建的東西裡」的雞生蛋問題。
+  - `infra/bootstrap/`：建 `make cloud-down` 之後仍要留著的東西：Terraform state 用的 resource group、Storage Account 與 container，以及訂閱層級的預算警示（3.8）。它自己的 state 只放在本機，不提交，因為很小，而且隨時可以 `terraform import` 回來。這是解決「state 要放在 Terraform 建的東西裡」的雞生蛋問題。
   - `infra/aks/`：`backend "azurerm"`（`use_azuread_auth = true`，用 blob lease 鎖住 state），建立其他所有資源。
-- **state 的保護**：Storage Account 關掉公開存取與 shared key，只允許 Entra ID 驗證；開啟 blob 版本控制，state 被寫壞時可以回復。
+- **state 的保護**：Storage Account 關掉匿名讀取與 shared key，只允許 Entra ID 驗證；開啟 blob 版本控制，state 被寫壞時可以回復。
+  provider 要設 `storage_use_azuread = true`，否則它預設用 shared key 存取，關掉之後就會失敗。
+  訂閱的 Owner 沒有資料層權限，所以 bootstrap 另外把 `Storage Blob Data Contributor` 指派給執行的人；指派要一段時間才生效，`cloud-up.sh` 會重試 `terraform init`。
   **秘密的值不進 state**：Terraform 只建立 Key Vault 和權限，不建立 secret 的值（3.7）。`azurerm_kubernetes_cluster` 會把 kubeconfig 存進 state，所以要關掉本機帳戶（見下），state 裡就沒有 admin 憑證。
 - **AKS 的設定**：
   - `sku_tier = "Free"`：控制平面不收費，沒有 SLA。作品集 demo 不需要 SLA。
@@ -117,9 +119,12 @@
   - `oidc_issuer_enabled`、`workload_identity_enabled`：External Secrets 用 Workload Identity 存取 Key Vault，不保存任何 client secret。
   - `network_plugin = "azure"`、`network_plugin_mode = "overlay"`、`network_data_plane = "cilium"`、`network_policy = "cilium"`（M18）。
   - `local_account_disabled = true` 加上 Entra ID 整合與 Azure RBAC：`kubectl` 用 `az aks get-credentials` 加 `kubelogin` 登入，叢集上不存在長期有效的 admin 憑證。
+    開啟 Azure RBAC 之後，訂閱的 Owner 也不能操作叢集內的物件，所以 Terraform 另外把 `Azure Kubernetes Service RBAC Cluster Admin` 指派給執行的人，範圍只有這個叢集。
   - `automatic_upgrade_channel = "patch"`、節點 OS 映像自動更新，並設定維護時段。
-- **provider 固定版本**，提交 `.terraform.lock.hcl`。
+    `kubernetes_version` 因此只寫到次要版本 `"1.36"`：寫死 `"1.36.1"` 的話，AKS 自動升級之後，Terraform 會一直想改回舊版。
+- **provider 固定版本**，提交 `.terraform.lock.hcl`。`azurerm` 用 5.x；它預設不再自動註冊 resource provider（訂閱已在 M16～M26 註冊過，新訂閱要先手動註冊）。
 - **CI 只做靜態檢查**：`terraform fmt -check`、`terraform validate`（`-backend=false`），加上 `trivy config` 掃 IaC 的設定錯誤。這三項都不需要 Azure 的憑證。
+  `trivy config` 擋 HIGH 與 CRITICAL，略過兩條並在程式碼裡註明理由：AKS 的 API server（AZU-0041）和 state 的 Storage Account（AZU-0012）都沒有限制來源 IP。兩者都只接受 Entra ID 登入，而開發者的 IP 會變，鎖 IP 會把自己擋在外面。hare-core 的 443 仍然限制來源 IP（3.6）。
 - **不在 CI 裡 `apply`**：基礎設施很少改，每次 apply 都牽涉費用；要在 CI 裡 apply，就得給 CI 一個權限很大的 Azure 身分（建 AKS 需要訂閱層級的權限）。`make cloud-up`／`make cloud-down` 在本機執行，用開發者自己的 `az login`。
   PR 上跑 `terraform plan`（需要 OIDC 聯合身分）列為加分。
 
@@ -169,9 +174,11 @@
 
 ### 3.8 成本
 
-- 控制平面 Free tier；1 個節點；預算用 `azurerm_consumption_budget_resource_group` 設警示，收信地址放在不提交的 `terraform.tfvars`。
+- 控制平面 Free tier；1 個節點；預算用 `azurerm_consumption_budget_subscription` 設警示，收信地址放在不提交的 `infra/bootstrap/terraform.tfvars`。
+  **預算設在訂閱層級，而且放在 `infra/bootstrap`**：節點、磁碟、LB 和公開 IP 都在 AKS 自動建立的 `MC_*` resource group，只看 `infra/aks` 自己的 resource group 會漏掉幾乎所有費用；放在 bootstrap，`cloud-down` 之後警示還在，才抓得到忘了刪的殘留資源。
 - `make cloud-stop`／`cloud-start`（`az aks stop`／`start`）：不用時把節點停掉（省 \$2.74/天 VM 費），但 Standard LB（\$0.60/天）、2 個公開 IP（\$0.24/天）與磁碟（約 \$0.22/天）仍然計費，停機狀態約剩 \$1.06/天（M25）；因此只適合隔夜暫停，多日不用直接 `make cloud-down`。
-- `make cloud-down`：`terraform destroy`，只保留 state 的 resource group。完成後用 `az resource list` 確認沒有殘留，包括 AKS 自動建立的 `MC_*` resource group 裡的磁碟與 IP。
+- `make cloud-down`：`terraform destroy`，只保留 `infra/bootstrap` 的資源。完成後用 `az resource list` 確認沒有殘留，包括 AKS 自動建立的 `MC_*` resource group 裡的磁碟與 IP。
+  例外是 `NetworkWatcherRG`：訂閱第一次建 VNet 時由 Azure 自動建立，不收費，檢查時略過。
 - 每天的實際花費記在 RUNBOOK。
 
 ### 3.9 設定（Terraform 變數，名稱為暫定）
@@ -179,9 +186,9 @@
 | 變數 | 預設 | 意義 |
 |---|---|---|
 | `location` | `"eastasia"`（M16） | 區域（訂閱 Policy 允許且三區皆無機型限制） |
-| `kubernetes_version` | `"1.36.1"`（M17） | 固定版本，與 kind 一致，升級時改這裡 |
+| `kubernetes_version` | `"1.36"`（M17） | 固定次要版本，與 kind 一致，升級時改這裡；修補版由 AKS 自動升級 |
 | `node_vm_size`、`node_count`、`os_disk_size_gb` | `"Standard_B2as_v2"`、`1`、`32`（M16、M25） | 單節點 2 vCPU / 8 GiB，P4 OS 磁碟省成本 |
-| `budget_amount`、`alert_email` | 無（必填，建議 `30` USD/月） | 放在不提交的 `terraform.tfvars` |
+| `budget_amount`、`alert_email` | 無（必填，建議 `30` USD/月） | 放在不提交的 `infra/bootstrap/terraform.tfvars` |
 
 網域的 DNS label 與來源 IP 允許清單寫在 K8s 物件（`deploy/gateway/aks/`）裡，由 Argo CD 管理，**不在 Terraform 再寫一份**。兩邊各寫一份，就會有兩個真相。
 
@@ -189,14 +196,13 @@
 
 ```text
 infra/
-  bootstrap/                     state 用的 resource group、Storage Account、container（本機 state）
+  bootstrap/                     state 用的 resource group、Storage Account、container，訂閱的預算警示（本機 state）
   aks/
     versions.tf                  provider 固定版本、backend "azurerm"
     main.tf                      resource group、AKS
-    keyvault.tf                  Key Vault、RBAC
-    identity.tf                  External Secrets 的 user-assigned identity 與聯合身分
-    budget.tf
-    variables.tf、outputs.tf、terraform.tfvars.example、.terraform.lock.hcl
+    keyvault.tf                  Key Vault、RBAC（5.5）
+    identity.tf                  External Secrets 的 user-assigned identity 與聯合身分（5.5）
+    variables.tf、outputs.tf、.terraform.lock.hcl
 deploy/
   argocd/
     root.yaml                    app-of-apps
@@ -207,7 +213,9 @@ deploy/
     secrets/                     ClusterSecretStore、ExternalSecret ×2
 .github/workflows/release.yml    main：build → Trivy → push GHCR → 開更新 digest 的 PR
 scripts/
-  cloud-up.sh                    terraform apply → 安裝 Argo CD → 套用 root
+  cloud-up.sh                    bootstrap → terraform apply（5.3）→ 安裝 Argo CD → 套用 root（5.4）
+  cloud-down.sh                  terraform destroy → 列出殘留的資源
+  cloud-kubeconfig.sh、cloud-lib.sh   make cloud-kubeconfig；cloud-*.sh 共用的函式
   cloud-token.sh                 make cloud-token、make cloud-llm-key
   smoke-cloud.sh                 5.7 的驗收
   check-platform-versions.sh     kind 與 Argo CD 的平台元件版本一致
@@ -243,10 +251,11 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.3 Terraform
 
-- [ ] `infra/bootstrap`、`infra/aks`；`make cloud-up`（到 AKS 建好為止）、`make cloud-down`、`make cloud-kubeconfig`。
-- [ ] CI 加 `terraform` job（`fmt -check`、`validate`、`trivy config`），並加進 branch protection 的必要檢查。
+- [ ] `infra/bootstrap`、`infra/aks`；`make cloud-up`（到 AKS 建好為止）、`make cloud-down`、`make cloud-kubeconfig`。Key Vault 與 identity 留到 5.5。（程式已實作，`terraform plan` 對真實訂閱通過；尚未 `apply`，待完成下方驗收）
+- [ ] CI 加 `terraform` job（`fmt -check`、`validate`、`trivy config`），並加進 branch protection 的必要檢查。（job 已實作；等它在 PR 上跑過、合併到 `main` 之後，再設為必要檢查）
       - 驗收：從零開始 `make cloud-up` 建出叢集；馬上再 apply 一次，顯示沒有變更。
-      - 驗收：`make cloud-down` 之後，`az resource list` 只剩 state 的 resource group。
+      - 驗收：`make cloud-down` 之後，`az resource list` 只剩 `infra/bootstrap` 的資源（`NetworkWatcherRG` 除外，3.8）。
+      - 驗收：`kubectl` 用 Entra ID 登入可以列出節點；訂閱層級的預算建立成功（`Azure for Students` 是否支援要在這時確認）。
       - 驗收：state 裡找不到 admin kubeconfig，也找不到任何秘密的值。
 
 ### 5.4 Argo CD 與平台元件
@@ -294,14 +303,14 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 3. 筆電用 `wss://<fqdn>` 和 token、不帶 `--ca-file` 完成一輪對話；Pod 重啟後用 `--resume` 接回。
 4. CI 沒有任何 Azure 或叢集的憑證；秘密的值不在 Git、Terraform state、Helm／Argo CD 的紀錄裡。
 5. hare-core 的 Pod 存取不到 IMDS；只有允許清單裡的 IP 連得到 443。
-6. `make cloud-down` 之後，Azure 上只剩 state；每天的費用記在 RUNBOOK。
+6. `make cloud-down` 之後，Azure 上只剩 state 與不收費的 `NetworkWatcherRG`；每天的費用記在 RUNBOOK。
 7. PR 上的檢查（含新的 `terraform`）都通過；ADR 0011、0012、RUNBOOK、README 都更新。
 
 ## 7. 風險
 
 | 風險 | 怎麼處理 |
 |---|---|
-| 帳單失控（忘了 destroy、殘留磁碟或 IP） | 預算警示；`cloud-down` 後用 `az resource list` 確認；完成的定義第 6 項 |
+| 帳單失控（忘了 destroy、殘留磁碟或 IP） | 訂閱層級的預算警示，`cloud-down` 後仍在；`cloud-down` 後用 `az resource list` 確認；完成的定義第 6 項 |
 | 能執行 bash 的服務放上網際網路 | token 是主要防線；來源 IP 允許清單；遠端權限上限預設 `ask`；不用時就 `cloud-stop` 或 `cloud-down` |
 | 模型的指令經 IMDS 拿到節點身分 | egress NetworkPolicy（M26）；hare-core 不綁任何 Azure 身分；第 5 階段的沙箱是根本解法 |
 | 更新 digest 的 PR 不觸發檢查，或觸發無限循環 | GitHub App token（M23）；release 的路徑過濾 |

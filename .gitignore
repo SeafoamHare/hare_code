@@ -234,3 +234,10 @@ compose.override.yaml
 
 # The local Gateway CA (make k8s-ca)
 hare-ca.crt
+
+# Terraform (infra/). The .terraform.lock.hcl files are committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars

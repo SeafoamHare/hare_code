@@ -1,0 +1,3 @@
+# Copy to terraform.tfvars (not committed) and fill in.
+budget_amount = 30
+alert_email   = "you@example.com"
