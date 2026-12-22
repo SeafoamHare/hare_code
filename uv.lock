@@ -124,6 +124,7 @@ name = "hare-code"
 version = "0.0.1"
 source = { editable = "." }
 dependencies = [
+    { name = "certifi" },
     { name = "httpx" },
     { name = "prompt-toolkit" },
     { name = "pydantic" },
@@ -141,6 +142,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "certifi", specifier = ">=2024.7.4" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "prompt-toolkit", specifier = ">=3.0" },
     { name = "pydantic", specifier = ">=2.0" },

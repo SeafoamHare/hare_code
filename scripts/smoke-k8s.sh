@@ -7,7 +7,8 @@
 # deleting the cluster.
 #
 # Verifies all 7 acceptance items in docs/design/cloud-native-phase2.md 5.4, plus the 4
-# remote items in docs/design/cloud-native-phase3.md 5.7:
+# remote items in docs/design/cloud-native-phase3.md 5.7 and the egress one in
+# docs/design/cloud-native-phase4.md 5.6:
 #   1. Install Helm chart into a `restricted` namespace until Ready; confirm root
 #      filesystem is read-only and no ServiceAccount token is mounted.
 #   2. Through `kubectl port-forward`, run `hare ping` -> pong and one round of
@@ -28,6 +29,9 @@
 #  10. From a Pod in another namespace directly to Pod IP:7438: blocked by NetworkPolicy.
 #  11. `kubectl rollout restart`, then `hare chat --resume` over `wss://`: uncommitted
 #      workspace changes survive the restart without re-cloning.
+#  12. The Pod cannot reach the addresses of Azure's IMDS and WireServer, which a Pod
+#      without the egress NetworkPolicy can. (Step 8's `git clone` shows that DNS and HTTPS
+#      still work.)
 #
 # Set SMOKE_NO_BUILD=1 in CI to test a pre-built `hare-core:local` image without building
 # a second time. Set K8S_SMOKE_KEEP_CLUSTER=1 when debugging locally to keep the cluster.
@@ -45,7 +49,8 @@ IMAGE_REPO="${K8S_SMOKE_IMAGE_REPO:-hare-core}"
 PEER_POD="smoke-peer-probe"
 OTHER_NAMESPACE="${K8S_SMOKE_OTHER_NAMESPACE:-${NAMESPACE}-other}"
 SMOKE_REPO_URL="${K8S_SMOKE_REPO_URL:-https://github.com/octocat/Hello-World.git}"
-TOTAL_STEPS=11
+EGRESS_NAMESPACE="${NAMESPACE}-egress"
+TOTAL_STEPS=12
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hare-k8s-smoke.XXXXXX")"
 export KUBECONFIG="${TMP_DIR}/kubeconfig"
@@ -140,7 +145,10 @@ stop_port_forward() {
 start_port_forward() {
     stop_port_forward
     : >"$PF_LOG"
-    kctl_ns port-forward "pod/${POD}" "${LOCAL_PORT}:7437" >"$PF_LOG" 2>&1 &
+    # Not through kctl_ns: a function in the background runs in a subshell, so the kill in
+    # stop_port_forward would leave kubectl behind, still holding the port.
+    kubectl --context "$CONTEXT" -n "$NAMESPACE" port-forward "pod/${POD}" "${LOCAL_PORT}:7437" \
+        >"$PF_LOG" 2>&1 &
     PF_PID=$!
 
     local attempt
@@ -884,5 +892,46 @@ saved_note="$(kexec cat "${REMOTE_REPO_DIR}/${NOTE_FILE}")"
 [[ "$saved_note" == "$NOTE_CONTENT" ]] \
     || fail "workspace edit changed after restart: expected '${NOTE_CONTENT}', got '${saved_note}'"
 step "    Verified wss:// --resume kept ${REMOTE_REPO_DIR}/${NOTE_FILE} intact after rollout restart"
+
+# 12. The egress NetworkPolicy blocks Azure's IMDS and WireServer.
+step "12/${TOTAL_STEPS} Verifying the egress NetworkPolicy blocks IMDS and WireServer"
+# kind has neither, so give their addresses to a network namespace on the node. Nothing
+# listens there: a packet that arrives is answered "connection refused", and one the policy
+# drops times out.
+docker exec "${CLUSTER}-control-plane" sh -euc '
+    ip netns add fake-azure
+    ip link add fake-azure type veth peer name eth0 netns fake-azure
+    ip addr add 192.0.2.1/30 dev fake-azure
+    ip link set fake-azure up
+    ip -n fake-azure addr add 192.0.2.2/30 dev eth0
+    ip -n fake-azure link set eth0 up
+    ip -n fake-azure link set lo up
+    ip -n fake-azure route add default via 192.0.2.1
+    for address in 169.254.169.254 168.63.129.16; do
+        ip -n fake-azure addr add "$address/32" dev lo
+        ip route add "$address/32" via 192.0.2.2
+    done
+'
+AZURE_PROBE='
+import socket
+for address in ("169.254.169.254", "168.63.129.16"):
+    try:
+        socket.create_connection((address, 80), timeout=3).close()
+        print(address, "connected")
+    except OSError as exc:
+        print(address, type(exc).__name__)
+'
+# The control: without the policy the same addresses answer, so a timeout below is the policy.
+kctl create namespace "$EGRESS_NAMESPACE" --dry-run=client -o yaml | kctl apply -f -
+kctl -n "$EGRESS_NAMESPACE" run "$PEER_POD" --image="${IMAGE_REPO}:${IMAGE_TAG}" \
+    --image-pull-policy=Never --restart=Never --command -- sleep 300
+kctl -n "$EGRESS_NAMESPACE" wait --for=condition=Ready "pod/${PEER_POD}" --timeout=60s
+open_out="$(kctl -n "$EGRESS_NAMESPACE" exec "$PEER_POD" -- python3 -c "$AZURE_PROBE")"
+[[ "$(grep -c 'ConnectionRefusedError$' <<<"$open_out")" == "2" ]] \
+    || fail "a Pod without the policy should reach the fake addresses, got: ${open_out}"
+blocked_out="$(kexec python3 -c "$AZURE_PROBE")"
+[[ "$(grep -c 'TimeoutError$' <<<"$blocked_out")" == "2" ]] \
+    || fail "hare-core reached an address it must not: ${blocked_out}"
+step "    Blocked for hare-core: $(tr '\n' ';' <<<"$blocked_out")"
 
 step "PASS"

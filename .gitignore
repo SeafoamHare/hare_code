@@ -244,3 +244,6 @@ terraform.tfvars
 
 # The key Argo CD reads this repo with (make cloud-up)
 infra/bootstrap/argocd-deploy-key*
+
+# The source IPs allowed to reach hare-core on AKS: this repo is public (ADR 0012)
+infra/bootstrap/allowed-ips

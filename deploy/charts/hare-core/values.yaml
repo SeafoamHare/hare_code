@@ -64,10 +64,15 @@ gateway:
   sectionName: https
   hostname: hare.local
 
-# Only the Envoy proxy's namespace may reach websocket.port.
+# Only the Envoy proxy's namespace may reach websocket.port. The Pod may reach everything but
+# blockedCIDRs: Azure's metadata service (IMDS), which hands out the node's identity, and
+# WireServer (docs/design/cloud-native-phase4.md 3.6).
 networkPolicy:
   enabled: true
   proxyNamespace: envoy-gateway-system
+  blockedCIDRs:
+    - 169.254.169.254/32
+    - 168.63.129.16/32
 
 # The most a WebSocket connection gets for bash and write_file (ADR 0010): off, ask or allow.
 remote:

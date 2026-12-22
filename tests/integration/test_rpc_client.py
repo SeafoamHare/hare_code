@@ -25,6 +25,7 @@ from hare_code.protocol.envelope import METHOD_NOT_FOUND
 from hare_code.protocol.events import EventNotification, EventParams, TurnStartedEvent
 from hare_code.protocol.transport import MAX_LINE_BYTES, WsEndpoint
 from hare_code.rpc_client import (
+    AccessDenied,
     AgentTimeout,
     AgentUnavailable,
     ProtocolError,
@@ -456,4 +457,44 @@ async def test_wss_without_a_ca_file_checks_the_system_cas(git_host: Any) -> Non
     async with tls_agent(git_host.ca_file) as port:
         ws = WsEndpoint(f"wss://127.0.0.1:{port}")
         with pytest.raises(AgentUnavailable, match="--ca-file"):
+            await RpcClient.connect("", 0, ws=ws)
+
+
+async def test_wss_also_trusts_certifis_cas(git_host: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Some Pythons come with no CAs at all (python.org's on macOS, slim containers)."""
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setattr("certifi.where", lambda: str(git_host.ca_file))
+    async with tls_agent(git_host.ca_file) as port:
+        ws = WsEndpoint(f"wss://127.0.0.1:{port}")
+        async with await RpcClient.connect("", 0, ws=ws) as client:
+            assert (await call_ping(client)).server_version == "x"
+
+
+@pytest.mark.parametrize("variable", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
+async def test_cas_chosen_in_the_environment_are_the_only_ones(
+    git_host: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.setenv(variable, str(tmp_path))
+    monkeypatch.setattr("certifi.where", lambda: str(git_host.ca_file))
+    async with tls_agent(git_host.ca_file) as port:
+        ws = WsEndpoint(f"wss://127.0.0.1:{port}")
+        with pytest.raises(AgentUnavailable, match="cannot trust"):
+            await RpcClient.connect("", 0, ws=ws)
+
+
+async def test_a_403_points_at_the_ip_allow_list() -> None:
+    """This client sends no Origin, so a 403 is the Gateway's (ADR 0012), not hare-core's."""
+    from websockets.asyncio.server import ServerConnection, serve
+    from websockets.http11 import Request, Response
+
+    async def never(connection: ServerConnection) -> None:
+        raise AssertionError("the handshake should have been refused")
+
+    def refuse(connection: ServerConnection, request: Request) -> Response:
+        return connection.respond(403, "RBAC: access denied")
+
+    async with serve(never, "127.0.0.1", 0, process_request=refuse) as server:
+        ws = WsEndpoint(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", token="t")
+        with pytest.raises(AccessDenied, match=r"HTTP 403.*IP address"):
             await RpcClient.connect("", 0, ws=ws)

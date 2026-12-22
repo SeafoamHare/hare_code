@@ -1,0 +1,63 @@
+# The certificate of the Gateway on AKS, from Let's Encrypt
+# (docs/design/cloud-native-phase4.md 3.6, M20). cert-manager proves the domain is ours by
+# answering on the Gateway's port 80, and renews the certificate by itself.
+#
+# staging: no client trusts its certificates, but its rate limits are far higher. prod gives
+# at most 5 certificates a week for the same domain, and every rebuild of the cluster asks
+# for a new one.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-staging
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: Gateway
+                name: hare
+                namespace: gateway
+                sectionName: http
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-prod
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs:
+              - group: gateway.networking.k8s.io
+                kind: Gateway
+                name: hare
+                namespace: gateway
+                sectionName: http
+---
+# In the Gateway's namespace, so the listener needs no ReferenceGrant to use it.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hare-tls
+  namespace: gateway
+spec:
+  secretName: hare-tls
+  dnsNames:
+    - hare-ncnv7khy.eastasia.cloudapp.azure.com
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    # To letsencrypt-prod once staging has worked (docs/design/cloud-native-phase4.md 5.6).
+    name: letsencrypt-staging

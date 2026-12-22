@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Build the cloud environment (docs/design/cloud-native-phase4.md 3.4, 3.5), run by
 # `make cloud-up`: the state storage and budget alert, the AKS cluster and Key Vault, the
-# secrets, then Argo CD, which deploys the rest from main. Safe to run again.
+# secrets, then Argo CD, which deploys the rest from main, and last the addresses that may
+# reach hare-core. Safe to run again.
 #
 # Terraform shows each plan and asks before it changes anything. The cluster costs money
 # until `make cloud-down`.
 #
 # A new Key Vault is empty, so this makes a new token, printed once or written to TOKEN_OUT.
 #
-# Needs: `az login`, kubelogin, helm, infra/bootstrap/terraform.tfvars, a deploy key, and
-# NVIDIA_API_KEY in .env.
+# Needs: `az login`, kubelogin, helm, infra/bootstrap/terraform.tfvars, a deploy key,
+# infra/bootstrap/allowed-ips, and NVIDIA_API_KEY in .env.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -21,7 +22,7 @@ if [[ ! -f "$BOOTSTRAP/terraform.tfvars" ]]; then
     exit 1
 fi
 
-# Checked before anything is built: without it Argo CD cannot read the private repo.
+# Checked before anything is built: without it Argo CD cannot read the repo.
 deploy_key="$BOOTSTRAP/argocd-deploy-key"
 if [[ ! -f "$deploy_key" ]]; then
     cat >&2 <<MSG
@@ -34,6 +35,7 @@ MSG
 fi
 
 write_llm_key /dev/null
+allowed_cidrs >/dev/null
 
 use_subscription
 
@@ -73,3 +75,6 @@ grep -qx hare-llm-api-key <<<"$secrets" || bash scripts/cloud-llm-key.sh
 grep -qx hare-auth-tokens <<<"$secrets" || bash scripts/cloud-token.sh
 
 DEPLOY_KEY="$deploy_key" bash scripts/argocd-install.sh
+
+# Last, because Argo CD has to bring what it needs. Until then everyone is refused (3.6).
+bash scripts/cloud-allow-ip.sh

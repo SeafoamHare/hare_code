@@ -19,7 +19,7 @@ queued behind it wait too. A slow consumer puts the event on its own queue.
 Each way a call can fail raises its own ClientError subclass:
 
     connect fails / connection drops   AgentUnavailable
-    handshake refused (401, 403)       AccessDenied    (WebSocket: the token or Origin)
+    handshake refused (401, 403)       AccessDenied    (WebSocket: the token or IP address)
     connect or reply times out         AgentTimeout
     reply breaks the protocol          ProtocolError   (bad line, unknown id, result shape)
     agent answered with an error       RpcCallError    (carries the JSON-RPC ErrorObject)
@@ -35,10 +35,12 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import os
 import ssl
 import urllib.parse
 from collections.abc import Callable
 from http import HTTPStatus
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -82,7 +84,12 @@ class AgentTimeout(ClientError):
 
 
 class AccessDenied(ClientError):
-    """hare-core refused the WebSocket handshake: HTTP 401 (the token) or 403 (Origin)."""
+    """The WebSocket handshake was refused.
+
+    HTTP 401 is hare-core's: the token. 403 is most likely the Gateway's: this IP address is
+    not on its allow list (docs/adr/0012-hare-core-on-the-public-internet.md). hare-core
+    answers 403 for an Origin it does not allow, but this client sends none.
+    """
 
 
 class ProtocolError(ClientError):
@@ -110,11 +117,26 @@ def _refused(url: str, status: int, sent_token: bool) -> ClientError:
         return AccessDenied(f"the agent at {url} refused the connection (HTTP 401): {hint}")
     if status == HTTPStatus.FORBIDDEN:
         return AccessDenied(
-            f"the agent at {url} refused the connection (HTTP 403): Origin not allowed"
+            f"the agent at {url} refused the connection (HTTP 403): "
+            "this machine's IP address may not be on its allow list"
         )
     return AgentUnavailable(
         f"cannot reach the agent at {url}: it answered HTTP {status}, not a WebSocket"
     )
+
+
+def _tls_context(ca_file: Path | None) -> ssl.SSLContext:
+    """Trust only ca_file's CA, or without one the system's CAs and certifi's.
+
+    Some Pythons find no CAs on the system (python.org's on macOS, slim containers). CAs
+    chosen with SSL_CERT_FILE or SSL_CERT_DIR are taken as they are, with none added.
+    """
+    context = ssl.create_default_context(cafile=ca_file)
+    if ca_file is None and not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        import certifi  # only a wss:// connection needs it
+
+        context.load_verify_locations(certifi.where())
+    return context
 
 
 class RpcClient:
@@ -181,10 +203,9 @@ class RpcClient:
         from hare_code.protocol.transport_ws import CLIENT_LOG, WsLineReader, WsLineWriter
 
         headers = {"Authorization": f"Bearer {ws.token}"} if ws.token else None
-        # wss:// always gets a context (websockets refuses ssl=None for it): the system's CAs,
-        # or only ca_file's. ws:// must get none.
+        # wss:// always gets a context (websockets refuses ssl=None for it); ws:// must get none.
         secure = urllib.parse.urlsplit(url).scheme == "wss"
-        tls = ssl.create_default_context(cafile=ws.ca_file) if secure else None
+        tls = _tls_context(ws.ca_file) if secure else None
         try:
             async with asyncio.timeout(timeout):
                 # open_timeout=None: ours covers the TCP connect and the handshake together.

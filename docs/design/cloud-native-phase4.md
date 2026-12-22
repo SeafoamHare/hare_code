@@ -72,7 +72,7 @@
   client：hare chat --url wss://<label>.<region>.cloudapp.azure.com --repo ...
 ```
 
-**Terraform 與 Argo CD 的分界**：Terraform 只管 Azure 的資源（resource group、AKS、Key Vault、身分、預算）；叢集裡的所有 K8s 物件都由 Argo CD 從 Git 同步。唯一的例外是第一次安裝 Argo CD 本身（3.5）。
+**Terraform 與 Argo CD 的分界**：Terraform 只管 Azure 的資源（resource group、AKS、Key Vault、身分、預算）；叢集裡的所有 K8s 物件都由 Argo CD 從 Git 同步。例外是第一次安裝 Argo CD 本身（3.5），以及放行的來源 IP（3.6）。
 
 ## 3. 設計決定
 
@@ -131,9 +131,9 @@
 
 ### 3.5 Argo CD：一次性的 bootstrap，之後全部交給 Git
 
-- `make cloud-up` 在 `terraform apply` 與上傳秘密（3.7）之後，用固定版本的 Helm chart（`10.20.12`，Argo CD `v3.6.6`）安裝 Argo CD，再套用一個根 Application（`deploy/argocd/root.yaml`）。**這是整個流程中唯一一次命令式的叢集操作**，之後的一切都從 Git 來。
+- `make cloud-up` 在 `terraform apply` 與上傳秘密（3.7）之後，用固定版本的 Helm chart（`10.20.12`，Argo CD `v3.6.6`）安裝 Argo CD，再套用一個根 Application（`deploy/argocd/root.yaml`）。**除了放行的來源 IP（3.6），這是整個流程中唯一一次命令式的叢集操作**，之後的一切都從 Git 來。
   安裝步驟在 `scripts/argocd-install.sh`，只認 `CONTEXT`，所以也能在 kind 上試。`cloud-up.sh` 用暫時的 kubeconfig 呼叫它，不改動開發者目前的 context。
-- **Argo CD 用唯讀的 deploy key 讀 Git**：repo 是 private（M23）。私鑰放在不提交的 `infra/bootstrap/argocd-deploy-key`，用 `--from-file` 寫成 Secret `argocd/hare-code-repo`，不經過命令列參數。
+- **Argo CD 用唯讀的 deploy key 讀 Git**：M23 實測時 repo 是 private，現在已經公開，做法不變。私鑰放在不提交的 `infra/bootstrap/argocd-deploy-key`，用 `--from-file` 寫成 Secret `argocd/hare-code-repo`，不經過命令列參數。
   金鑰由開發者自己產生並登記到 GitHub；沒有這個檔案時，`cloud-up.sh` 在建立任何資源之前就停下來，並印出要執行的指令。repo 轉公開之後同一條路仍然能用。
 - **Argo CD 監看 `main`**，所以 `deploy/argocd/` 合併之前，根 Application 找不到東西可以同步。順序是先合併，再執行 `make cloud-up`。
 - 根 Application 指向 `deploy/argocd/apps/`（app-of-apps），每個檔案是一個 Application，用 sync wave 排出順序：
@@ -166,9 +166,22 @@
 這一節和 3.7 的「秘密的值不經過哪些地方」一起構成上公網後的安全邊界，擋得住與擋不住的情況見 [ADR 0012](../adr/0012-hare-core-on-the-public-internet.md)。
 
 - `deploy/gateway/aks/` 的 `EnvoyProxy` 把 Envoy 的 Service 設成 `LoadBalancer`、加上 `service.beta.kubernetes.io/azure-dns-label-name` 取得網域，並設 `externalTrafficPolicy: Local` 保留真實客戶端 IP。kind 的 `hostPort` 設定留在 `deploy/gateway/` 原地，不受影響。
-- **憑證**：`ClusterIssuer` 分成 `letsencrypt-staging` 和 `letsencrypt-prod`，用 Gateway API 的 HTTP-01 驗證（M20）。所以 Gateway 要多一個 port 80 的 listener 給 ACME 驗證用。先用 staging，確認流程正確後再換 prod，避免撞到速率限制。
+- **憑證**：`ClusterIssuer` 分成 `letsencrypt-staging` 和 `letsencrypt-prod`，用 Gateway API 的 HTTP-01 驗證（M20）。所以 Gateway 要多一個 port 80 的 listener 給 ACME 驗證用。先用 staging，確認流程正確後再換 prod（只改 `Certificate` 的 `issuerRef` 一行），避免撞到速率限制。
+  兩個 issuer 都不填 email：Let's Encrypt 不要求，也就不必把信箱寫進公開的 repo。
+  網域固定為 `hare-ncnv7khy.eastasia.cloudapp.azure.com`，沿用 Key Vault 的隨機後綴，重建之後不變。
   client 不再需要 `--ca-file`（M21 實測需由 client 以 `certifi` 補齊 CA 信任鏈）；`--ca-file` 照常保留給 kind 使用。
-- **只開給指定的來源 IP**：依 M19 實測，Azure LoadBalancer 的 `loadBalancerSourceRanges` 會在 L4 同時擋住 port 80 與 443，會讓 Let's Encrypt HTTP-01 初次簽發與自動續簽失敗。因此改在 Envoy Gateway 使用 **`SecurityPolicy`（`authorization.rules.principal.clientCIDRs`）** 綁定於 `hare-core` 的 `HTTPRoute`（port 443），預設只允許開發者自己的 IP，同時保持 port 80 僅接受 ACME 驗證請求；要給面試官 demo 時才放寬 `clientCIDRs`，demo 完就改回來。
+- **只開給指定的來源 IP**：依 M19 實測，Azure LoadBalancer 的 `loadBalancerSourceRanges` 會在 L4 同時擋住 port 80 與 443，會讓 Let's Encrypt HTTP-01 初次簽發與自動續簽失敗。因此改在 Envoy Gateway 使用 **`SecurityPolicy`（`authorization`）**，分成兩條，只有第一條在 Git 裡（ADR 0012）：
+
+  | 規則 | 綁在哪裡 | 內容 | 從哪裡來 |
+  |---|---|---|---|
+  | `deny-by-default` | Gateway 的 443 listener（`sectionName: https`） | `defaultAction: Deny` | `deploy/gateway/aks/`，Argo CD 同步 |
+  | `allowed-ips` | namespace `hare` 的 `HTTPRoute` `hare-core` | `defaultAction: Deny`，放行 `clientCIDRs` | 不提交的 `infra/bootstrap/allowed-ips`，`make cloud-allow-ip` 套用 |
+
+  綁在 `HTTPRoute` 的規則會覆蓋綁在 Gateway 的規則，所以 `allowed-ips` 自己也要寫 `defaultAction: Deny`。port 80 的 listener 不受影響，仍然能回應 ACME 驗證。
+  2026-12-22 在拋棄式 kind 叢集（Envoy Gateway `v1.10.1`、443 用 TLS、兩個不同 IP 的 client）實測：只有第一條時兩個 client 都是 403；加上第二條後，清單內 200、清單外 403；刪掉第二條後都回到 403；先有規則、後有路由也正確；格式錯誤的 CIDR 會被 API server 拒絕，原本的規則不變；port 80 全程是 200。
+  Argo CD 不會動到 `allowed-ips`：它不在 Git 裡，也沒有 Argo CD 的追蹤標記，強制同步並 prune 之後還在（5.6 實測）。AKS 上看到的是不是真實的客戶端 IP，要上線才能確認。
+  `allowed-ips` 需要 Envoy Gateway 的 CRD（wave -3）和 namespace `hare`（wave -1），所以 `cloud-up.sh` 最後才呼叫 `cloud-allow-ip.sh`，由它等這兩樣出現。檔案不存在時，和缺少 deploy key 一樣，在建立任何資源之前就停下來。
+  IP 變了、或是要給面試官 demo 時，改檔案再執行一次 `make cloud-allow-ip`；demo 完要改回來。
   這是 HTTP 層的規則：清單以外的 IP 仍然能和 Envoy 完成 TLS，之後得到 **403**（`RBAC: access denied`），請求不會轉送到 hare-core。
   hare-core 能執行 bash，bash 又還沒有沙箱。token 有 256 位元，是主要防線，但沒有理由讓整個網際網路都能碰到 hare-core 的握手。
 - **擋住 IMDS**：bash 跑在 hare-core 的 Pod 裡，模型下的指令能存取節點的網路。M26 已實證在 Azure 上，`169.254.169.254` 即使在 `automountServiceAccountToken: false` 與非 root 下仍可直接換到節點受控身分（kubelet identity）的 token。
@@ -233,7 +246,7 @@
 | `node_vm_size`、`node_count`、`os_disk_size_gb` | `"Standard_B2as_v2"`、`1`、`32`（M16、M25） | 單節點 2 vCPU / 8 GiB，P4 OS 磁碟省成本 |
 | `budget_amount`、`alert_email` | 無（必填，建議約 30 USD/月；金額以訂閱的計費幣別計算，本訂閱是 TWD，填 `1000`） | 放在不提交的 `infra/bootstrap/terraform.tfvars` |
 
-網域的 DNS label 與來源 IP 允許清單寫在 K8s 物件（`deploy/gateway/aks/`）裡，由 Argo CD 管理，**不在 Terraform 再寫一份**。兩邊各寫一份，就會有兩個真相。
+網域的 DNS label 寫在 K8s 物件（`deploy/gateway/aks/`）裡，由 Argo CD 管理；放行的來源 IP 只在不提交的 `infra/bootstrap/allowed-ips`（3.6）。**兩者都不在 Terraform 再寫一份**。兩邊各寫一份，就會有兩個真相。
 
 ## 4. 要新增和修改的檔案
 
@@ -251,7 +264,7 @@ deploy/
     values.yaml                  Argo CD 自己的 Helm values（Application 健康檢查、關掉用不到的元件）
     root.yaml                    app-of-apps
     apps/                        cert-manager、envoy-gateway、external-secrets、platform、hare-core
-  gateway/aks/                   EnvoyProxy（LoadBalancer、DNS label、來源 IP）、GatewayClass、Gateway、ClusterIssuer、Certificate
+  gateway/aks/                   EnvoyProxy（LoadBalancer、DNS label）、預設拒絕的 SecurityPolicy、GatewayClass、Gateway、ClusterIssuer、Certificate
   envs/aks/
     hare-core.yaml               image.digest、hostname、storageClassName、remote 上限
     platform/                    namespace.yaml（5.4）；secrets.yaml：ClusterSecretStore、ExternalSecret ×2（5.5）
@@ -262,6 +275,7 @@ scripts/
   cloud-down.sh                  terraform destroy → 列出殘留的資源
   cloud-kubeconfig.sh、cloud-lib.sh   make cloud-kubeconfig；cloud-*.sh 共用的函式
   cloud-token.sh、cloud-llm-key.sh   make cloud-token、make cloud-llm-key
+  cloud-allow-ip.sh              make cloud-allow-ip：套用不提交的來源 IP 清單（5.6）
   new_token.py                   產生 token 與雜湊，k8s-token.sh 與 cloud-token.sh 共用
   smoke-cloud.sh                 5.7 的驗收
   check-platform-versions.sh     kind 與 Argo CD 的平台元件版本一致
@@ -269,7 +283,7 @@ docs/adr/0011-gitops-with-argo-cd.md   pull 模式、digest、回滾就是 rever
 docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界：來源 IP、IMDS、身分、秘密
 ```
 
-修改：chart 的 `values.yaml`、`statefulset.yaml`（`image.digest`）、`networkpolicy.yaml`（egress，含 `kube-dns`）；`src/hare_code/rpc_client.py`、`pyproject.toml`、`uv.lock`（M21：`certifi` CA 信任鏈）；`.github/workflows/ci.yml`（`terraform` job、版本一致檢查）；`Makefile`（`cloud-*`）；`.gitignore`（`*.tfstate`、`terraform.tfvars`、`.terraform/`）；
+修改：chart 的 `values.yaml`、`statefulset.yaml`（`image.digest`）、`networkpolicy.yaml`（egress，含 `kube-dns`）；`src/hare_code/rpc_client.py`、`pyproject.toml`、`uv.lock`（M21：`certifi` CA 信任鏈）；`.github/workflows/ci.yml`（`terraform` job、版本一致檢查）；`Makefile`（`cloud-*`）；`.gitignore`（`*.tfstate`、`terraform.tfvars`、`.terraform/`、`infra/bootstrap/allowed-ips`）；
 `docs/RUNBOOK.md`、`README.md`、`docs/design/cloud-native.md`；ADR 0007 補一段修訂（映像來自 registry、平台元件由 Argo CD 管理）。
 
 ## 5. 工作清單
@@ -338,14 +352,22 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ### 5.6 入口、憑證與對外限制
 
-- [ ] `deploy/gateway/aks/`：LoadBalancer（`externalTrafficPolicy: Local`）、DNS label、port 80 的 ACME listener、Let's Encrypt（先 staging 再 prod）、Envoy `SecurityPolicy` 限制 443 `HTTPRoute` 的來源 IP（M19）。`platform` 加上這個來源，`hare-core.yaml` 打開 `gateway.enabled` 並設定 hostname。
-- [ ] client TLS 補齊 `certifi` 信任鏈（M21：`src/hare_code/rpc_client.py`、`pyproject.toml`、`uv.lock` + 單元測試）。
-- [ ] chart 的 egress NetworkPolicy 允許 `kube-dns` 並擋掉 IMDS 與 WireServer（3.6、M18、M26）。
+- [x] `deploy/gateway/aks/`：LoadBalancer（`externalTrafficPolicy: Local`）、DNS label、port 80 的 ACME listener、Let's Encrypt（先 staging 再 prod）、預設拒絕 443 的 `SecurityPolicy`（3.6）。`platform` 加上這個來源，`hare-core.yaml` 打開 `gateway.enabled` 並設定 hostname。
+- [x] `make cloud-allow-ip`：從不提交的 `infra/bootstrap/allowed-ips` 套用放行的來源 IP，由 `cloud-up.sh` 最後呼叫（3.6）。
+- [x] client 收到 403 時不再一律說是 `Origin not allowed`：也可能是來源 IP 不在清單裡（`src/hare_code/rpc_client.py`）。
+- [x] client TLS 補齊 `certifi` 信任鏈（M21：`src/hare_code/rpc_client.py`、`pyproject.toml`、`uv.lock` + 單元測試）。
+- [x] chart 的 egress NetworkPolicy 允許 `kube-dns` 並擋掉 IMDS 與 WireServer（3.6、M18、M26）。
+      - 2026-12-22 在拋棄式 kind 叢集上用真的 Argo CD、同一組 Application 試過（Git 來源換成本機副本，Let's Encrypt 換成它的測試伺服器 Pebble，沒有 Key Vault）：
+        `platform` 先拿到憑證才輪到 `hare-core`，全部 `Synced`／`Healthy`；清單內的 IP 得到 `pong`，清單外的 IP 帶正確的 token 仍是 403，偽造 `X-Forwarded-For` 等標頭也一樣，hare-core 的 log 只有前者；
+        強制同步（含 prune）之後 `allowed-ips` 還在；刪掉它、或清單是空的，所有人都是 403。
+        沒有試到的是 Azure 的 Load Balancer（DNS label、真實的客戶端 IP）、Let's Encrypt 本身，以及真的 IMDS，留給下一項。
+- [ ] 上線（需要開發者操作）：建立 `infra/bootstrap/allowed-ips` → 合併到 `main`，等 `platform` 健康 → `make cloud-allow-ip` → 確認 staging 憑證簽出來 → 用一個 PR 把 `Certificate` 的 `issuerRef` 改成 `letsencrypt-prod`。
       - 驗收：五個 Application 都是 `Synced`／`Healthy`（從 5.4 移過來）。
       - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。
       - 驗收：從不在允許清單裡的 IP 連 443，即使帶正確的 token 也得到 403，hare-core 的 log 沒有這次連線。
+      - 驗收：Git 裡找不到放行的 IP；刪掉 `allowed-ips` 之後，原本能連的 IP 也得到 403；Argo CD 同步之後，`allowed-ips` 還在。
       - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。
-      - kind 上也套用同一條 egress 規則，在 smoke 加一項檢查（kind 沒有 IMDS，只驗證規則有被執行、對外連線沒被誤擋）。
+      - 驗收：kind 上也套用同一條 egress 規則，smoke 有一項檢查。（通過：第 12 項在節點上放了兩個同位址的假目標，沒有規則的 Pod 連得到，hare-core 的 Pod 逾時；第 8 項的 `git clone` 確認對外連線沒被誤擋）
 
 ### 5.7 版本推進與驗收
 
@@ -381,7 +403,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 | 模型的指令經 IMDS 拿到節點身分 | egress NetworkPolicy（M26）；hare-core 不綁任何 Azure 身分；第 5 階段的沙箱是根本解法 |
 | 更新 digest 的 PR 不觸發檢查，或觸發無限循環 | GitHub App token（M23）；release 的路徑過濾 |
 | kind 與 AKS 的平台元件版本漂移 | CI 的版本一致檢查 |
-| Let's Encrypt 速率限制 | 先用 staging；M20 確認 `cloudapp.azure.com` 的限制 |
+| Let's Encrypt 速率限制 | 先用 staging；M20 確認 `cloudapp.azure.com` 的限制。同一個網域每週最多簽 5 張相同的憑證，而每次 `cloud-down` 再 `cloud-up` 都會重簽；簽不出來時 `platform` 不健康，`hare-core` 也不會部署。反覆重建時把 `issuerRef` 改回 staging |
 | Key Vault 名稱被軟刪除佔住 | 隨機後綴（固定在 bootstrap），destroy 時一併 purge；不開 purge protection |
 | Terraform state 外洩或被寫壞 | 只允許 Entra ID 存取、版本控制、lease 鎖；秘密不進 state；關掉本機帳戶 |
 | Azure Disk 掛不回重建的 Pod（可用區不同） | M24；單一可用區或 ZRS |

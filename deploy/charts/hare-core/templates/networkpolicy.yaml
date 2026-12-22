@@ -1,8 +1,12 @@
-{{- if and .Values.websocket.enabled .Values.networkPolicy.enabled }}
-# The second line of defence (docs/design/cloud-native-phase3.md 3.1): only the Envoy
-# proxy's namespace may open the WebSocket port; the token check is the first. Every
+{{- if .Values.networkPolicy.enabled }}
+# Ingress, the second line of defence (docs/design/cloud-native-phase3.md 3.1): only the
+# Envoy proxy's namespace may open the WebSocket port; the token check is the first. Every
 # other ingress to the Pod is dropped too. Probes and port-forward are unaffected: they
 # reach 127.0.0.1 inside the Pod.
+#
+# Egress (ADR 0012): DNS, and any IPv4 address but blockedCIDRs, because the model's
+# commands run in this Pod and the cloud's metadata service would give them the node's
+# identity.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -15,6 +19,8 @@ spec:
       {{- include "hare-core.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
+    - Egress
+  {{- if .Values.websocket.enabled }}
   ingress:
     - from:
         - namespaceSelector:
@@ -23,4 +29,25 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.websocket.port }}
+  {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with .Values.networkPolicy.blockedCIDRs }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
 {{- end }}
