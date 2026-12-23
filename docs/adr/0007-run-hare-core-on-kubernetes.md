@@ -61,3 +61,16 @@
 | 多副本與 session 狀態外部化 | 需要水平擴展與無縫重啟時（第 6 階段） |
 
 操作方式見 [RUNBOOK](../RUNBOOK.md#在-k8s-裡執行)。
+
+## 修訂：遠端連線與上雲（2026-12-23）
+
+第 3、4 階段之後，這份 ADR 有幾點不再是全貌。StatefulSet、兩個 PVC 和最小權限的決定不變。
+
+| 原本 | 現在 | 依據 |
+|---|---|---|
+| 只能透過 `port-forward` 連線 | 沒有驗證的 TCP 仍然只聽 `127.0.0.1:7437`，給探針和 `port-forward` 用；另外開了要 token 的 WebSocket（`7438`），經 Envoy Gateway 對外 | [ADR 0008](0008-websocket-and-token-auth.md) |
+| 映像在本機建置，用 `kind load` 放進節點 | kind 不變；AKS 從 GHCR 拉映像，用 digest 指定 | [ADR 0011](0011-gitops-with-argo-cd.md) |
+| 用 `helm upgrade` 部署 | kind 不變；AKS 上 hare-core 和平台元件（cert-manager、Envoy Gateway、External Secrets）都由 Argo CD 從 Git 同步，手動修改會被改回來 | [ADR 0011](0011-gitops-with-argo-cd.md) |
+| 對外網路沒有限制 | egress NetworkPolicy 擋掉雲端的 IMDS 與 WireServer，其他對外連線仍然開放，所以「對外傳送資料」依舊**擋不住** | [ADR 0012](0012-hare-core-on-the-public-internet.md) |
+
+模型的指令仍然和 hare-core 在同一個 Pod、同一個 UID，連得到 `127.0.0.1:7437`，也讀得到金鑰。這一點要等第 5 階段的沙箱。

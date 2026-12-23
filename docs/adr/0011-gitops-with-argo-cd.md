@@ -1,6 +1,6 @@
 # ADR 0011：以 Argo CD 實作 GitOps（Pull 模式），以 digest 部署，CI 不持有雲端或叢集憑證
 
-- 狀態：提議中（第 4 階段計畫 5.2、5.4、5.7 實作）
+- 狀態：已採用（第 4 階段計畫 5.2、5.4、5.7 實作）
 - 日期：2026-12-22
 
 ## 背景
@@ -21,7 +21,7 @@
    - 唯一的命令式步驟是初次建置叢集時安裝 Argo CD、寫入讀取 Git 的唯讀 deploy key，並套用根 Application（`deploy/argocd/root.yaml`）；之後所有 K8s 物件的變更都只走 Git。例外是放行的來源 IP：repo 是公開的，所以由 `make cloud-allow-ip` 從本機套用（[ADR 0012](0012-hare-core-on-the-public-internet.md)）。
 
 2. **映像推送至 GHCR，部署一律以不可變 digest 指定，版本推進由 CI 開 PR。**
-   - 只有合併到 `main` 且異動映像輸入（`src/**`、`Dockerfile`、`pyproject.toml`、`uv.lock`）時，`.github/workflows/release.yml` 才會建置 `linux/amd64` 映像、以 Trivy 掃描（`CRITICAL`、`ignore-unfixed`，同時掃 `secret`），**掃描通過才推到 `ghcr.io/seafoamhare/hare-core:sha-<短 commit>`** 並輸出不可變 digest（`sha256:...`）。
+   - 發佈的映像只從 `main` 建置（`.github/workflows/release.yml`），**掃描通過才推到 `ghcr.io/seafoamhare/hare-core`**，並輸出不可變 digest（`sha256:...`）。
    - `release.yml` 獨享 `packages: write` 權限；既有 `ci.yml` 維持 `contents: read`，PR 仍只建置與掃描、不推送。
    - GHCR package 設為公開，讓 AKS 拉映像不必管理 `imagePullSecret`（前提是映像內不含秘密：`.dockerignore` 排除 `.env` 且 Trivy 掃 `secret`）。
    - 版本推進由 CI 以 **`GITHUB_TOKEN`** 開 PR 更新 `deploy/envs/aks/hare-core.yaml` 的 `image.digest`，必要檢查由人按「Approve workflows to run」啟動（M23）；因路徑過濾排除 `deploy/`，合併該 PR 不會再觸發映像重建，避免無限循環。
@@ -34,10 +34,6 @@
    - Terraform 負責 Azure 資源（resource group、AKS、Key Vault、Workload Identity、預算警示）；叢集內部的 K8s 物件全歸 Argo CD 管理，不讓 Terraform 與 Argo CD 重複管理同一份設定。
    - CI 對 Terraform 只執行靜態檢查（`terraform fmt -check`、`terraform validate -backend=false`、`trivy config`），不需要任何 Azure 憑證。
    - 基礎設施異動頻率低且直接涉及費用，建置與銷毀（`make cloud-up`／`make cloud-down`）留在本機以開發者自己的 `az login` 執行，避免在 CI 放置訂閱層級的高權限憑證。
-
-5. **本機 kind 與 AKS 共用同一份 Helm chart。**
-   - `deploy/charts/hare-core` 新增 `image.digest`：有值時渲染成不可變的 `repository@sha256:...`（忽略 `image.tag`），留空時沿用 `repository:tag`，讓本機 `make k8s-up` 與 CI 的 `k8s` smoke 路徑完全不受影響。
-   - kind 不安裝 Argo CD，以維持 PR CI 的速度；kind 腳本與 Argo CD Application 兩處的平台元件版本以 CI 檢查確保一致。
 
 ## 擋得住什麼、擋不住什麼
 
@@ -60,12 +56,14 @@
 - **用 GitHub App 的 token 開 digest PR**：必要檢查會自動開始，不必有人核准；但要在 Actions secret 裡保存一把長期有效、能寫入 repo 的私鑰，外洩時拿到的人能自己合併並部署，`main` 還得多要求一次核准才擋得住。這個 PR 本來就由人合併，省下一次按鈕不值得。上版頻繁或要自動合併時再考慮。
 - **讓 CI 直接 push commit 到 `main`**：必須替 bot 在 branch protection 開例外，等於在主幹上開出一條不經檢查的路。
 - **在 CI 自動 `terraform apply`**：需要把能建置 AKS 與指派 RBAC 的高權限 Azure 身分暴露給 CI，且單人作品集專案的基礎設施幾乎不動、每次 apply 都牽涉費用，收益遠低於風險。
+- **設 webhook 讓 GitHub 主動通知 Argo CD**：合併後不必等下一次輪詢，能省一兩分鐘；但要把 Argo CD 對外公開，不值得。
 
 ## 影響
 
 - **權限最小化切分**：`ci.yml` 維持 `contents: read`；`release.yml` 僅多 `packages: write`，另外只有 `digest-pr` job 有 `contents: write` 與 `pull-requests: write`（開 PR 用），CI 不保存任何長期憑證；叢集與 Azure 憑證完全不進 CI。
 - **版本推進延遲**：合併程式碼到實際上線多了一道「合併 digest PR + Argo CD 輪詢同步」的步驟，換取完整的稽核紀錄、必要檢查與一致的 `git revert` 回滾流程。
-- **雙環境維護成本**：kind 維持命令式 `make k8s-up`、AKS 走 Argo CD，平台元件版本寫在兩處，需以 CI 版本一致檢查守住不漂移。
+- **每次部署約中斷 20 秒**：單副本的 StatefulSet 先停舊的 Pod 才建新的（[ADR 0007](0007-run-hare-core-on-kubernetes.md)）。
+- **雙環境維護成本**：kind 與 AKS 共用同一份 chart，但 kind 不裝 Argo CD，維持命令式 `make k8s-up`，讓 PR 的 CI 保持快速；平台元件版本因此寫在兩處，需以 CI 版本一致檢查守住不漂移。
 - **公開映像與私有 repo 互動**：GHCR package 設為公開以省去 `imagePullSecret`；Argo CD 用只限這個 repo 的唯讀 deploy key 讀取 Git（決定時 repo 是 private，後來轉為公開，做法不變）；選它而不選 GitHub App，是因為少一個 App 要管，而且叢集只需要讀一個 repo。
 
 刻意延後：
