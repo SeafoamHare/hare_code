@@ -144,6 +144,10 @@ deploy-check:
 # Azure lifecycle (docs/design/cloud-native-phase4.md). Terraform runs with your own
 # `az login`, never in CI, and asks before it changes anything.
 CLOUD_CONTEXT ?= hare-aks
+# Where cloud-up and cloud-token write a new token, over the old one. `make cloud-smoke`
+# reads it from there. Empty (`TOKEN_OUT= make cloud-token`) prints it instead. The k8s-*
+# targets do not use this default.
+TOKEN_OUT ?= $(HOME)/.hare/token
 
 # Static checks only: no Azure credentials, no backend. CI also runs `trivy config`.
 infra-check:
@@ -154,9 +158,9 @@ infra-check:
 		terraform -chdir=$$dir validate; \
 	done
 
-# Costs money until `make cloud-down`.
+# Costs money until `make cloud-down`. A new Key Vault means a new token, in TOKEN_OUT.
 cloud-up:
-	@bash scripts/cloud-up.sh
+	@TOKEN_OUT="$(TOKEN_OUT)" bash scripts/cloud-up.sh
 
 cloud-down:
 	@bash scripts/cloud-down.sh
@@ -165,9 +169,9 @@ cloud-down:
 cloud-kubeconfig:
 	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-kubeconfig.sh
 
-# A new token replaces the old one; it is printed once (or written to TOKEN_OUT).
+# A new token replaces the old one, in the cluster and in TOKEN_OUT.
 cloud-token:
-	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-token.sh
+	@CONTEXT=$(CLOUD_CONTEXT) TOKEN_OUT="$(TOKEN_OUT)" bash scripts/cloud-token.sh
 
 # Upload NVIDIA_API_KEY from .env.
 cloud-llm-key:

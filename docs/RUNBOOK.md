@@ -1020,11 +1020,12 @@ token 雜湊與 LLM 金鑰放在 Azure Key Vault，由 External Secrets 同步�
 
 | 指令 | 做什麼 |
 |---|---|
-| `make cloud-token` | 產生新的 token（只印這一次，或設 `TOKEN_OUT=<檔案>` 寫進檔案），上傳雜湊、等它同步、重啟 hare-core。舊的 token 隨即失效，client 換上新 token 後用 `--resume` 接回 |
+| `make cloud-token` | 產生新的 token，寫進 `~/.hare/token`（蓋掉舊的，不印出來；用 `TOKEN_OUT=<檔案>` 換位置，`TOKEN_OUT=` 留空則只印一次），上傳雜湊、等它同步、重啟 hare-core。舊的 token 隨即失效，client 換上新 token 後用 `--resume` 接回 |
 | `make cloud-llm-key` | 上傳 `.env` 的 `NVIDIA_API_KEY`，同樣等它同步再重啟 |
 
 兩者都需要 `az login` 和 `make cloud-kubeconfig`。`make cloud-up` 發現 Key Vault 缺少哪一個，就自動執行對應的指令；
-`make cloud-down` 會連 Key Vault 一起刪掉，所以重建後 token 一定是新的。
+`make cloud-down` 會連 Key Vault 一起刪掉，所以重建後 token 一定是新的，同樣寫進 `~/.hare/token`。
+kind 的 token 若也存在這個檔案（`TOKEN_OUT=~/.hare/token make k8s-up`），會被蓋掉；要兩邊並用，就替其中一邊指定別的檔案。
 
 - **`make cloud-up` 說 `deploy/ does not match infra/bootstrap`**：照它印出的值修改那兩個檔案、合併到 `main`，再執行一次。第一次建立，或 `infra/bootstrap` 重建過才會發生。
 - **一直印 `Waiting for access to the Key Vault`**：剛指派的角色要幾分鐘才生效，最多等 5 分鐘。

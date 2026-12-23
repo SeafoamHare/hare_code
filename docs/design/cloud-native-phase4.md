@@ -216,7 +216,8 @@
   External Secrets 的文件通常建議改用 `serviceAccountRef`，讓 controller 自己沒有 Azure 權限；M22 測的是把身分掛在 controller 上，這裡沿用。它的風險是能建立 SecretStore 的人都能借用這個身分，而這個叢集裡只有管理者與 Argo CD 能建立。
 - `ExternalSecret` 同步出 `hare-auth`（`tokens`）和 `hare-llm`（`NVIDIA_API_KEY`）。名稱和第 3 階段相同，**所以 chart 完全不用改**，chart 只引用 Secret 的名稱。
 - **秘密的值不經過 Git、Terraform 或命令列參數**：
-  - `make cloud-token`：在同一個行程裡產生 token 與雜湊，雜湊寫進權限 600 的暫存檔，用 `az keyvault secret set --file` 上傳，token 只印一次（或寫進 `TOKEN_OUT`）。做法和 `scripts/k8s-token.sh` 相同。
+  - `make cloud-token`：在同一個行程裡產生 token 與雜湊，雜湊寫進權限 600 的暫存檔，用 `az keyvault secret set --file` 上傳，token 寫進 `TOKEN_OUT`。做法和 `scripts/k8s-token.sh` 相同。
+    `make cloud-up` 和 `make cloud-token` 預設寫進 `~/.hare/token`，`make cloud-smoke` 也從這裡讀：每次重建都換 token，印在終端機上容易忘了存，也會留在捲動紀錄裡。
   - `make cloud-llm-key`：從 `.env` 讀 `NVIDIA_API_KEY`，同樣經過檔案上傳。檔案結尾不能有換行，否則換行會成為金鑰的一部分。
   - 上傳都要加 `--output none`：`az keyvault secret set` 預設會把秘密的值印在輸出裡。
   - Key Vault 的秘密名稱只能用英數字和 `-`，所以取名 `hare-auth-tokens`、`hare-llm-api-key`，由 ExternalSecret 對應到 `tokens`、`NVIDIA_API_KEY`。
