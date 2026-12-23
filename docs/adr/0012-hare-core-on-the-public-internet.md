@@ -1,11 +1,12 @@
-# ADR 0012：hare-core 放上網際網路後的安全邊界
+# ADR 0012：hare-core 上公網：來源 IP 預設拒絕，Pod 不帶雲端身分，秘密不進 Git
 
-- 狀態：提議中（第 4 階段計畫 5.5、5.6 實作）
+- 狀態：已採用（第 4 階段計畫 5.5、5.6 實作）
 - 日期：2026-12-22
 
 ## 背景
 
-第 4 階段把 hare-core 部署到 Azure 的 AKS（[計畫](../design/cloud-native-phase4.md)；選 AKS 的依據見[總計畫](../design/cloud-native.md)），第一次有公開的網域。
+第 4 階段把 hare-core 部署到 Azure 的 AKS（[計畫](../design/cloud-native-phase4.md)），第一次有公開的網域。
+選 AKS 而不是 GKE 或 EKS，依據是目標職缺最常列哪一個（[總計畫](../design/cloud-native.md)）。
 在這之前，能連到它的只有本機、區網和同一個 kind 叢集。上雲之後，有三件事不同：
 
 - **誰都碰得到入口。** hare-core 能執行 `bash`，而 bash 還沒有沙箱（第 5 階段）。token（[ADR 0008](0008-websocket-and-token-auth.md)）和遠端權限上限（[ADR 0010](0010-remote-connections-have-a-permission-cap.md)）仍然有效，但不該是僅有的防線。
@@ -27,10 +28,12 @@
    - egress NetworkPolicy 擋掉 IMDS（`169.254.169.254`）與 WireServer（`168.63.129.16`）。
    - 這條規則是上線的前提：規則沒有生效，就不開放對外的路由。
 
-3. **秘密的值只存在 Key Vault 與叢集的 Secret 裡，不經過 Git、Terraform state、Argo CD 的設定或命令列參數。**
+3. **hare-core 的秘密（token 雜湊與 LLM 金鑰）在雲端只存在 Key Vault 與叢集的 Secret 裡，不經過 Git、Terraform state、Argo CD 的設定或命令列參數。**
+   - 來源在開發者的本機：LLM 金鑰來自不提交的 `.env`，token 在本機產生。
    - Terraform 只建立 Key Vault 和權限，不建立秘密的值，因為它管理的值都會進 state。
    - 值由開發者在本機以檔案上傳，指令的輸出也不能印出它。
    - token 只存雜湊，原文只交給使用者（ADR 0008）。
+   - Argo CD 讀 Git 的 deploy key 不經過 Key Vault：它在本機產生，安裝 Argo CD 時從檔案直接寫成叢集的 Secret（ADR 0011）。
 
 4. **讀與寫 Key Vault 是兩個身分，範圍都只限這一個 Key Vault。**
    - 叢集裡只有 External Secrets 能讀，用 Workload Identity 換取短期憑證，不保存 client secret；它不能寫。
@@ -40,7 +43,9 @@
 5. **管理用的入口只認身分，不限制來源 IP。**
    適用於 AKS 的 API server、存放 Terraform state 的 Storage Account 和 Key Vault：三者都只接受 Entra ID 登入，並由 Azure RBAC 決定能做什麼。
    開發者的 IP 會變，鎖 IP 會把自己擋在外面。和第 1 點的差別是：這些入口背後是 Azure 的驗證與權限控管，hare-core 背後是一個能執行指令的行程。
-   `trivy config` 對應的規則（`AZU-0041`、`AZU-0012`、`AZU-0013`）在程式碼裡逐一略過並註明理由，不整批關掉。
+   `trivy config` 對應的規則在程式碼裡逐一略過並註明理由，不整批關掉。
+
+第 1、2 點都已在 AKS 上實測，紀錄見[計畫](../design/cloud-native-phase4.md#56-入口憑證與對外限制) 5.6。
 
 ## 擋得住什麼、擋不住什麼
 
