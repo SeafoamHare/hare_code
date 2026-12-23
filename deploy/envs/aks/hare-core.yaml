@@ -7,6 +7,8 @@ image:
   # roll back, revert that PR.
   digest: sha256:2b1edee9722936fe75546c4f539d0d5b9882d230419d2439d5e15b21d5aa2c70 # sha-da305a5
 
+log: {level: DEBUG}
+
 storage:
   data:
     storageClassName: managed-csi
