@@ -1,6 +1,6 @@
 # 雲原生第 4 階段：GitOps 與上雲（AKS）
 
-狀態：已完成（2026-12-23，從 PR 21 開始），還沒驗證的幾項列在[第 6 節](#6-完成的定義)。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：已完成（2026-12-23，從 PR 21 開始），還沒驗證的幾項列在[第 6 節](#6-完成的定義)。下一階段見[第 5 階段計畫](cloud-native-phase5.md)。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，經 Envoy Gateway 以 `wss://` 加 token 對外（[ADR 0008](../adr/0008-websocket-and-token-auth.md)），憑證由 cert-manager 的自簽 CA 簽發，client 要帶 `--ca-file`。
@@ -317,7 +317,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 ### 5.3 Terraform
 
 - [x] `infra/bootstrap`、`infra/aks`；`make cloud-up`（到 AKS 建好為止）、`make cloud-down`、`make cloud-kubeconfig`。Key Vault 與 identity 留到 5.5。（2026-12-22 已 `apply`，AKS `1.36.6`，建立約 6 分鐘，拆除約 5 分鐘）
-- [ ] CI 加 `terraform` job（`fmt -check`、`validate`、`trivy config`），並加進 branch protection 的必要檢查。（job 在每個 PR 上都有跑；**還沒設為必要檢查**，目前的必要檢查仍是第 3 階段的九項）
+- [x] CI 加 `terraform` job（`fmt -check`、`validate`、`trivy config`），並加進 branch protection 的必要檢查。（2026-12-23 在第 5 階段 5.0 設定，連同原有的九項共十項）
       - 驗收：從零開始 `make cloud-up` 建出叢集；馬上再 apply 一次，顯示沒有變更。（通過：兩份設定的 `plan -detailed-exitcode` 都是 0）
       - 驗收：`make cloud-down` 之後，`az resource list` 只剩 `infra/bootstrap` 的資源（`NetworkWatcherRG` 除外，3.8）。（通過：2026-12-23 只剩 state 的 Storage Account、External Secrets 的身分和 `NetworkWatcherRG`；沒有殘留的磁碟、公開 IP，也沒有軟刪除的 Key Vault）
       - 驗收：`kubectl` 用 Entra ID 登入可以列出節點；訂閱層級的預算建立成功（`Azure for Students` 是否支援要在這時確認）。（通過：節點 `Ready`、kubeconfig 只有 `kubelogin` 的 `exec`；`Azure for Students` 支援訂閱層級的預算）
@@ -406,7 +406,6 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 - 改 `src/` 到 digest PR 出現，只分兩段驗證過（5.7）。下次改 `src/` 時順便確認。
 - 用真的 CRITICAL 弱點確認 Trivy 會擋下推送（5.2）。
-- 把 `terraform` 設為 `main` 的必要檢查（5.3）。
 
 ## 7. 風險
 
