@@ -81,6 +81,8 @@
 - clone（沙箱還沒建立）。
 - session 開始或恢復時讀 `HARE.md` 與專案 skill 的索引。恢復之前，先確認這個 session 沒有殘留的沙箱，有就刪掉並等它消失。
 
+**專案 skill 有兩條讀取的路，兩條都要移到沙箱。** 一條是模型呼叫 `skill` 工具；另一條是使用者輸入 `/<skill 名稱>`，由 `AgentRunner.start_turn` 直接讀 `SKILL.md`，不經過 `ToolRegistry`。只移工具的話，第二條仍然由 hare-core 在沙箱存在時讀 workspace。
+
 ### 3.2 執行介面與 runner
 
 - **先抽出介面，再加沙箱**，和第 3 階段抽傳輸層的順序相同。介面有兩個實作：在本行程執行（現在的行為），以及送到沙箱。由 `HARE_SANDBOX` 選擇，預設是前者。
@@ -217,7 +219,7 @@ docs/adr/0014-sessions-have-an-owner.md
 ```
 
 修改：
-- 程式：`agent/tools/`（`base.py`、`registry.py`、`bash.py`、`skills.py` 與檔案工具）、`agent/skills.py`、`agent/events.py`、`agent_setup.py`、`config.py`、`core/app.py`、`core/auth.py`、`core/server.py`、`core/dispatch.py`、`core/forwarder.py`、`core/sessions.py`、`pyproject.toml`（`hare-sandbox` 指令）。
+- 程式：`agent/tools/`（`base.py`、`registry.py`、`bash.py`、`skills.py` 與檔案工具）、`agent/skills.py`、`agent/runner.py`、`agent/events.py`、`agent_setup.py`、`config.py`、`core/app.py`、`core/auth.py`、`core/server.py`、`core/dispatch.py`、`core/forwarder.py`、`core/sessions.py`、`cli/commands/chat.py`、`pyproject.toml`（`hare-sandbox` 指令）。
 - 部署：chart 的 `statefulset.yaml`、`networkpolicy.yaml`、`values.yaml`，`deploy/kind/cluster.yaml`、`cluster-smoke.yaml`，`deploy/envs/aks/hare-core.yaml`，`infra/aks/main.tf`。
 - 腳本與文件：`scripts/smoke-k8s.sh`、`smoke-cloud.sh`、`new_token.py`、`k8s-token.sh`、`cloud-token.sh`、`WIRE_PROTOCOL`、RUNBOOK、README、[總計畫](cloud-native.md)，以及 ADR 0006 到 0010、0012 的修訂。
 
@@ -248,8 +250,9 @@ docs/adr/0014-sessions-have-an-owner.md
 
 - [ ] 先寫 ADR 0013：為什麼一個 session 一個 Pod、為什麼檔案工具也要移、為什麼不用 `exec` API、hare-core 的 K8s 權限、擋得住什麼和擋不住什麼。
 - [ ] 工具呼叫改經執行介面，只有本機的實作；`subject` 改成非同步。
-      - 驗收：`make verify` 全部通過。除了直接呼叫 `subject` 的單元測試，既有測試不用改。
+      - 驗收：`make verify` 全部通過。既有測試只改和 `subject` 有關的：直接呼叫它的單元測試，以及 `test_approval.py` 裡假工具的 `subject`（改成 `async def`）。
       - 驗收：這是第一個改到 `src/` 的 PR，合併之後要自動出現 digest PR。行為沒變，適合先走一次這條路；合併 digest PR、走到新映像上線需要 AKS 開著，最晚在 5.7 完成。
+      - 使用者輸入 `/<skill 名稱>` 的路徑（3.1）這一節不動，5.3 處理。
 
 ### 5.3 runner（`feat/C5-3-runner`）
 
@@ -260,6 +263,9 @@ docs/adr/0014-sessions-have-an-owner.md
       - 驗收：探測的位址一直連得到時，runner 不接受指令；沒有設定位址時也一樣（3.7）。
       - 驗收：runner 回傳格式錯誤或超過上限的訊息時，工具回錯誤，hare-core 與 session 照常運作。
       - 驗收：核准之後、寫入之前檔案變了，`write_file` 仍然拒絕寫入。
+- [ ] 使用者輸入 `/<skill 名稱>` 時，專案的 skill 也經執行介面讀取（3.1）。`AgentRunner.start_turn` 現在是同步函式，讀取沙箱要等待，所以它和呼叫它的地方都要調整。
+      - 驗收：使用 runner 時，輸入 `/<skill 名稱>` 不會讓 hare-core 的行程讀專案的 `SKILL.md`；全域的 skill 仍由 hare-core 讀取。
+      - 驗收：skill 讀不到時，仍然回錯誤而且不開始新的 turn。
 
 ### 5.4 沙箱的生命週期（`feat/C5-4-lifecycle`）
 
