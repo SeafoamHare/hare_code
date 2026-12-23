@@ -130,7 +130,7 @@ async def describe(args: BashInput, _: ToolContext) -> Shown:
     return Shown(args.command, args.description, warnings(args.command))
 
 
-def subject(args: BashInput, _: ToolContext) -> Subject:
+async def subject(args: BashInput, _: ToolContext) -> Subject:
     return Subject(args.command, "command")
 
 

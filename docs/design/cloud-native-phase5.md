@@ -83,10 +83,20 @@
 
 **專案 skill 有兩條讀取的路，兩條都要移到沙箱。** 一條是模型呼叫 `skill` 工具；另一條是使用者輸入 `/<skill 名稱>`，由 `AgentRunner.start_turn` 直接讀 `SKILL.md`，不經過 `ToolRegistry`。只移工具的話，第二條仍然由 hare-core 在沙箱存在時讀 workspace。
 
+**打開沙箱時，hare-core 只留工具的聲明，在沙箱執行的實作一律停用。** 上面的規則不只靠程式每次都走對路，而是讓 hare-core 沒有能執行的東西：
+
+- 每個工具聲明自己在哪裡執行，沒有聲明的就拒絕執行，和 `effect` 沒聲明就當成最危險是同一個原則（[ADR 0004](../adr/0004-tool-permission-model.md)）。`skill` 依讀的是專案還是全域的 skill 決定。
+- 名稱、說明、參數格式與 `effect` 留在 hare-core：模型要在沙箱建立之前就看到工具清單，而要不要核准不能由不可信的沙箱決定。
+- 在沙箱執行的函式換成一呼叫就報錯的版本，hare-core 也不啟動 `bash` 的守護行程（`bash_guard.py`）。
+- `bash` 的 `subject` 與 `describe` 只看指令文字，不讀 workspace，所以留在 hare-core；交給沙箱的話，被干擾的沙箱可以謊報指令，繞過規則。
+- 沒有打開沙箱時（本機、`--local`、compose）不變，實作仍在自己的行程裡執行。
+
+這不能防止 prompt injection：模型仍然可能被 repo 的內容說服去呼叫 `bash`，只是指令在沙箱裡執行。攔下它的是核准，限制損害的是沙箱。
+
 ### 3.2 執行介面與 runner
 
 - **先抽出介面，再加沙箱**，和第 3 階段抽傳輸層的順序相同。介面有兩個實作：在本行程執行（現在的行為），以及送到沙箱。由 `HARE_SANDBOX` 選擇，預設是前者。
-- **介面以「一個工具呼叫」為單位，不是一行指令。** 檔案工具除了執行，還有兩個步驟要讀 workspace，都要在沙箱裡做：
+- **介面以「一個工具呼叫」為單位，不是一行指令。** 檔案工具除了執行，還有兩個步驟要讀 workspace，都要在沙箱裡做（`bash` 的這兩步不讀，留在 hare-core，見 3.1）：
   - `subject`：把路徑解成實際位置，權限規則靠它判斷。它現在是同步函式，要改成非同步。
   - `describe`：算出核准畫面的 diff，以及 `write_file` 在寫入前用來確認「核准之後檔案沒變」的雜湊（`base`）。
 - **權限規則、核准與稽核 log 留在 hare-core。** runner 不知道什麼是核准，收到就執行。log 裡的指令內容由 hare-core 自己記，不採信 runner 回報的版本。
@@ -219,13 +229,13 @@ docs/adr/0014-sessions-have-an-owner.md
 ```
 
 修改：
-- 程式：`agent/tools/`（`base.py`、`registry.py`、`bash.py`、`skills.py` 與檔案工具）、`agent/skills.py`、`agent/runner.py`、`agent/events.py`、`agent_setup.py`、`config.py`、`core/app.py`、`core/auth.py`、`core/server.py`、`core/dispatch.py`、`core/forwarder.py`、`core/sessions.py`、`cli/commands/chat.py`、`pyproject.toml`（`hare-sandbox` 指令）。
+- 程式：`agent/tools/`（`base.py`、`registry.py` 與每個工具）、`agent/mcp/adapter.py`、`agent/skills.py`、`agent/runner.py`、`agent/events.py`、`agent_setup.py`、`config.py`、`core/app.py`、`core/auth.py`、`core/server.py`、`core/dispatch.py`、`core/forwarder.py`、`core/sessions.py`、`cli/commands/chat.py`、`pyproject.toml`（`hare-sandbox` 指令）。
 - 部署：chart 的 `statefulset.yaml`、`networkpolicy.yaml`、`values.yaml`，`deploy/kind/cluster.yaml`、`cluster-smoke.yaml`，`deploy/envs/aks/hare-core.yaml`，`infra/aks/main.tf`。
 - 腳本與文件：`scripts/smoke-k8s.sh`、`smoke-cloud.sh`、`new_token.py`、`k8s-token.sh`、`cloud-token.sh`、`WIRE_PROTOCOL`、RUNBOOK、README、[總計畫](cloud-native.md)，以及 ADR 0006 到 0010、0012 的修訂。
 
 ## 5. 工作清單
 
-依序做。每一節一個分支與一個 PR，分支名稱標在標題後面，看分支就知道對應哪一節。5.2、5.3、5.5 在本機就能測，不需要叢集。
+依序做。每一節一個分支與一個 PR，分支名稱標在標題後面。分支的編號連續，因為 5.0 和 5.1 共用 `C5-0`，所以從 5.2 起比節的編號少 1。5.2、5.3、5.5 在本機就能測，不需要叢集。
 
 幾個分法的理由：
 - **5.0 與 5.1 共用一個分支**：兩節都只改這份計畫，實測完再合併，`main` 上的計畫就是驗證過的版本。
@@ -246,15 +256,15 @@ docs/adr/0014-sessions-have-an-owner.md
 - [x] AKS：M27 到 M32（2026-12-23）。改了三處：沙箱的 CPU request（3.6）、探測的位址依環境設定（3.7）、接受沙箱連得到 AKS 的 K8s API（3.7）。
       - 任何一項不成立時，先改這份文件，再動手。
 
-### 5.2 抽出執行介面（`refactor/C5-2-executor`，不改行為）
+### 5.2 抽出執行介面（`refactor/C5-1-executor`，不改行為）
 
-- [ ] 先寫 ADR 0013：為什麼一個 session 一個 Pod、為什麼檔案工具也要移、為什麼不用 `exec` API、hare-core 的 K8s 權限、擋得住什麼和擋不住什麼。
+- [x] 先寫 [ADR 0013](../adr/0013-run-commands-in-a-sandbox-pod.md)：為什麼一個 session 一個 Pod、為什麼檔案工具也要移、為什麼不用 `exec` API、hare-core 的 K8s 權限、擋得住什麼和擋不住什麼。
 - [ ] 工具呼叫改經執行介面，只有本機的實作；`subject` 改成非同步。
       - 驗收：`make verify` 全部通過。既有測試只改和 `subject` 有關的：直接呼叫它的單元測試，以及 `test_approval.py` 裡假工具的 `subject`（改成 `async def`）。
       - 驗收：這是第一個改到 `src/` 的 PR，合併之後要自動出現 digest PR。行為沒變，適合先走一次這條路；合併 digest PR、走到新映像上線需要 AKS 開著，最晚在 5.7 完成。
       - 使用者輸入 `/<skill 名稱>` 的路徑（3.1）這一節不動，5.3 處理。
 
-### 5.3 runner（`feat/C5-3-runner`）
+### 5.3 runner（`feat/C5-2-runner`）
 
 - [ ] `hare-sandbox` 與把呼叫送過去的實作。測試把 runner 當成本機的子行程，不需要叢集。
       - 驗收：既有的 bash 與檔案工具整合測試，對本機與 runner 兩種實作各跑一次，結果相同。
@@ -263,11 +273,16 @@ docs/adr/0014-sessions-have-an-owner.md
       - 驗收：探測的位址一直連得到時，runner 不接受指令；沒有設定位址時也一樣（3.7）。
       - 驗收：runner 回傳格式錯誤或超過上限的訊息時，工具回錯誤，hare-core 與 session 照常運作。
       - 驗收：核准之後、寫入之前檔案變了，`write_file` 仍然拒絕寫入。
+- [ ] 每個工具聲明在哪裡執行；使用 runner 時，hare-core 停用在沙箱執行的實作（3.1）。
+      - 驗收：使用 runner 時，在 hare-core 的行程裡直接呼叫 `bash` 或檔案工具的實作會報錯，也沒有 `bash_guard` 行程。
+      - 驗收：沒有聲明在哪裡執行的工具，使用 runner 時回錯誤，不會執行。
+      - 驗收：runner 回報假的指令內容時，`bash` 的拒絕規則與核准畫面不受影響。
+      - 驗收：沒有使用 runner 時，既有的測試照常通過。
 - [ ] 使用者輸入 `/<skill 名稱>` 時，專案的 skill 也經執行介面讀取（3.1）。`AgentRunner.start_turn` 現在是同步函式，讀取沙箱要等待，所以它和呼叫它的地方都要調整。
       - 驗收：使用 runner 時，輸入 `/<skill 名稱>` 不會讓 hare-core 的行程讀專案的 `SKILL.md`；全域的 skill 仍由 hare-core 讀取。
       - 驗收：skill 讀不到時，仍然回錯誤而且不開始新的 turn。
 
-### 5.4 沙箱的生命週期（`feat/C5-4-lifecycle`）
+### 5.4 沙箱的生命週期（`feat/C5-3-lifecycle`）
 
 - [ ] 呼叫 K8s API、建立與回收、數量上限、孤兒清理（3.4、3.5）。單元測試用假的 K8s API。
       - 驗收：只聊天的 session 不建立 Pod；連續兩次呼叫用同一個 Pod。
@@ -275,7 +290,7 @@ docs/adr/0014-sessions-have-an-owner.md
       - 驗收：K8s API 連不上時工具回錯誤，指令沒有在 hare-core 裡執行。
       - 驗收：`HARE_SANDBOX=k8s` 時，`workspace` 路徑經 TCP 也被拒絕。
 
-### 5.5 session 的擁有者（`feat/C5-5-owner`）
+### 5.5 session 的擁有者（`feat/C5-4-owner`）
 
 - [ ] 先寫 ADR 0014：為什麼綁名字而不是 `principal`、為什麼記憶要分開、為什麼 OIDC 延後。
 - [ ] 雜湊檔加上名字、session 記下擁有者、記憶分開（3.8）；`make k8s-token`、`make cloud-token` 可以指定名字。
@@ -284,7 +299,7 @@ docs/adr/0014-sessions-have-an-owner.md
       - 驗收：舊格式的雜湊檔照常可用。
       - 驗收：一個人存的全域記憶，不會出現在另一個人的 system prompt。
 
-### 5.6 Chart、網路、節點與驗收腳本（`feat/C5-6-isolation`）
+### 5.6 Chart、網路、節點與驗收腳本（`feat/C5-5-isolation`）
 
 - [ ] RBAC、Pod 範本、`PriorityClass`、`ResourceQuota`、NetworkPolicy，以 `sandbox.enabled` 開關，預設關閉（3.9）。
 - [ ] kind 與 AKS 的行程數上限。
@@ -302,7 +317,7 @@ docs/adr/0014-sessions-have-an-owner.md
 - [ ] `scripts/smoke-cloud.sh` 加上沙箱的隔離檢查，5.7 上線時才在 AKS 上執行。
       - 驗收：這個 PR 的 `k8s` 檢查通過，包含新增的五項。
 
-### 5.7 上線（`chore/C5-7-enable-sandbox`，只打開 `sandbox.enabled`）
+### 5.7 上線（`chore/C5-6-enable-sandbox`，只打開 `sandbox.enabled`）
 
 需要開發者操作，依 3.9 的順序：
 
@@ -314,7 +329,7 @@ docs/adr/0014-sessions-have-an-owner.md
       - 驗收：revert 打開沙箱的 PR，指令回到 hare-core 的 Pod 裡執行，再重新打開。
 - [ ] 用 `make cloud-token` 產生帶名字的 token（新映像上線之後才能做，3.9）。
 
-### 5.8 文件（`docs/C5-8-phase5`）
+### 5.8 文件（`docs/C5-7-phase5`）
 
 - [ ] ADR 0013、0014 改為「已採用」，補上實作時決定的細節；修訂 ADR 0006 到 0010、0012 裡「等第 5 階段」的說法。
 - [ ] RUNBOOK：查看與刪除沙箱、調整上限、替使用者產生 token、沙箱起不來時怎麼查。
@@ -322,7 +337,7 @@ docs/adr/0014-sessions-have-an-owner.md
 
 ## 6. 完成的定義
 
-1. 模型的 `bash` 與檔案工具都在 session 自己的沙箱 Pod 執行；沙箱起不來時回錯誤，不會退回 hare-core 裡執行。
+1. 模型的 `bash` 與檔案工具都在 session 自己的沙箱 Pod 執行；hare-core 裡的實作已停用，沙箱起不來時回錯誤，不會退回 hare-core 裡執行。
 2. 兩個 session 互相看不到檔案，也連不到對方的沙箱。
 3. 沙箱裡讀不到 hare-core 的任何金鑰，連不到 hare-core 與 IMDS，也沒有能操作 K8s API 的憑證。
 4. 一個沙箱跑 fork bomb 或用光記憶體時，hare-core 與其他 session 照常運作。

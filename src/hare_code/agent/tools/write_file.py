@@ -222,7 +222,7 @@ def _done(args: WriteFileInput, plan: _Plan) -> str:
     return f"appended {added} lines to {plan.shown}: now {lines} lines"
 
 
-def subject(args: WriteFileInput, ctx: ToolContext) -> Subject:
+async def subject(args: WriteFileInput, ctx: ToolContext) -> Subject:
     return ctx.path_subject(args.path)
 
 

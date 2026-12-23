@@ -119,9 +119,9 @@ async def test_the_input_takes_a_name_and_nothing_else(workspace: Path, skills_d
     assert (await call(reg, name="pdf-report", file="x")).is_error
 
 
-def test_the_subject_is_the_skills_name(workspace: Path) -> None:
+async def test_the_subject_is_the_skills_name(workspace: Path) -> None:
     ctx = ToolContext(workspace)
-    found = subject(SkillInput(name=" pdf-report "), ctx)
+    found = await subject(SkillInput(name=" pdf-report "), ctx)
     assert (found.text, found.kind) == ("pdf-report", "skill")
 
 

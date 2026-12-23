@@ -99,7 +99,7 @@ def _number(number: int, line: str) -> str:
     return f"{number:>6}\t{text}"
 
 
-def subject(args: ReadFileInput, ctx: ToolContext) -> Subject:
+async def subject(args: ReadFileInput, ctx: ToolContext) -> Subject:
     return ctx.path_subject(args.path)
 
 
