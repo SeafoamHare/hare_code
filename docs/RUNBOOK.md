@@ -1035,6 +1035,40 @@ token 雜湊與 LLM 金鑰放在 Azure Key Vault，由 External Secrets 同步�
   kubectl --context hare-aks describe clustersecretstore key-vault
   ```
 
+## AKS 上的版本推進與回滾
+
+`main` 上的 `deploy/envs/aks/hare-core.yaml` 就是線上的版本與設定，Argo CD 最多約 3 分鐘同步一次（[設計](design/cloud-native-phase4.md) 3.3）。
+
+| 要做什麼 | 怎麼做 |
+|---|---|
+| 換設定 | 開 PR 改 `deploy/envs/aks/hare-core.yaml`，例如加上 `log: {level: DEBUG}`，合併 |
+| 上新版本 | 改到映像輸入的 PR 合併後，Release workflow 會開（或更新）一個 `chore: deploy hare-core sha-... on AKS` 的 PR。確認它只改一行 digest，按 **Approve workflows to run**，檢查通過後合併 |
+| 回滾 | revert 那個 PR 並合併。不要用 Argo CD UI 的 Rollback：它會關掉自動同步 |
+| 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線 |
+
+`make cloud-smoke` 只能在允許清單裡的機器上跑，token 讀 `~/.hare/token`（或 `TOKEN_FILE=<檔案>`）。它說 Pod 跑的不是 `main` 的 digest 時，多半是 Argo CD 還沒同步，等幾分鐘再試。
+
+### 允許 Release 開 PR
+
+只做一次。Release 用內建的 `GITHUB_TOKEN` 開 PR，不需要另外的金鑰，但 repo 預設不允許 Actions 開 PR。
+到 Settings → Actions → General → Workflow permissions，勾選 Allow GitHub Actions to create and approve pull requests，或執行：
+
+```bash
+gh api -X PUT repos/SeafoamHare/hare_code/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
+```
+
+上面那個預設權限維持 `read`：需要寫入的只有 `digest-pr` job，它自己在 `release.yml` 裡宣告。
+這個設定也讓 Actions 能核准 PR，所以不要把「`main` 要求一次核准」當成擋住 workflow 的防線。
+
+再執行一次 Release，確認它開出 PR，而且按下 Approve workflows to run 之後，必要檢查都有跑：
+
+```bash
+gh workflow run release.yml
+```
+
+- **`digest-pr` 失敗，說 `GitHub Actions is not permitted to create or approve pull requests`**：上面的設定沒有打開。映像已經推上去了，打開後重跑失敗的 job 就好。
+- **PR 的必要檢查一直沒有開始**：還沒有人按 Approve workflows to run。PR 每次換成新的版本，都要再按一次。
+
 ## 從遠端連線
 
 `hare-core` 對外只開 WebSocket，而且要 token（[ADR 0008](adr/0008-websocket-and-token-auth.md)）；沒有驗證的 TCP 仍然只聽 `127.0.0.1`。

@@ -1,8 +1,9 @@
 name: Release
 
 # Build, scan, and push hare-core to GHCR on merges to main that change the image inputs.
-# Path filtering ensures deploy-only commits (including digest bump PRs in 5.7) never
-# re-trigger an image build loop (docs/design/cloud-native-phase4.md 3.2, 3.3).
+# Then open a PR that deploys the image on AKS. Path filtering ensures deploy-only commits,
+# that PR included, never re-trigger an image build loop
+# (docs/design/cloud-native-phase4.md 3.2, 3.3).
 on:
   push:
     branches: [main]
@@ -112,3 +113,32 @@ jobs:
             echo "- Tag: \`${IMAGE}:${TAG}\`"
             echo "- Digest: \`${IMAGE}@${digest}\`"
           } >>"$GITHUB_STEP_SUMMARY"
+
+  # The only job that may write to the repo, and it may do nothing else: no packages, no Azure,
+  # no cluster (ADR 0011). The checks of a PR opened with GITHUB_TOKEN wait for someone to
+  # press "Approve workflows to run", so this job cannot get its own PR merged.
+  digest-pr:
+    name: digest-pr
+    needs: release-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      # The newest main, not the commit that was built: the PR has to be up to date to merge.
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+
+      - name: Open or update the PR
+        # Named, because only then is pipefail on, and `tee` would hide a failure.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.release-image.outputs.image }}
+          TAG: ${{ needs.release-image.outputs.tag }}
+          DIGEST: ${{ needs.release-image.outputs.digest }}
+        run: bash scripts/open-digest-pr.sh | tee -a "$GITHUB_STEP_SUMMARY"

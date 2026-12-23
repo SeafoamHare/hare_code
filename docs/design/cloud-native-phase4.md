@@ -40,7 +40,7 @@
 | M20 | cert-manager 透過 Gateway API 的 HTTP-01 向 Let's Encrypt（先用 staging）簽出 `cloudapp.azure.com` 子網域的憑證；這個網域會不會撞到速率限制 | **成功**：`cert-manager v1.22.0` 開啟 `config.enableGatewayAPI=true` 後，`letsencrypt-staging`（< 54s）與 `letsencrypt-prod`（30s，簽發者 `Let's Encrypt / CN=YR1`）皆順利簽發，未撞速率限制（`cloudapp.azure.com` 已在 Public Suffix List） | 沿用 HTTP-01 + `*.eastasia.cloudapp.azure.com`，不必買網域；Argo CD 的 cert-manager 必須開啟 `config.enableGatewayAPI: true` |
 | M21 | 用 uv 裝的 Python 3.12（macOS 與 Linux），client 不帶 `--ca-file` 能不能驗證 Let's Encrypt 的憑證 | **部分失敗**：`uv` 託管 Python 3.12（macOS `3.12.10` 讀 `/private/etc/ssl/cert.pem` 128 張 CA；有裝 `ca-certificates` 的 Linux `3.12.16` 讀 `/etc/ssl/certs`）免 `--ca-file` 可過；但本機 `.venv` 所連的 **python.org macOS Python 3.12.8**（預設 0 張 CA）與**未裝 `ca-certificates` 的精簡 Linux 容器**皆失敗（`unable to get local issuer certificate`），改以 `certifi` 後回 `pong` | 屬於第 0 節預留的唯一 `src/` 修改：`rpc_client.py` 未帶 `--ca-file` 且環境未設 `SSL_CERT_FILE` 時，以 `certifi.where()` 補齊信任鏈（並在 `pyproject.toml` 顯式宣告 `certifi`） |
 | M22 | External Secrets Operator 透過 Workload Identity 讀 Key Vault，同步成 `hare-auth`、`hare-llm`；改了 Key Vault 之後多久會同步過去 | **成功**：ESO `3.0.0` 透過 AKS OIDC 聯合身分 + `Key Vault Secrets User` RBAC 成功建立 `hare-auth` 與 `hare-llm`（使用 `external-secrets.io/v1` API）；`refreshInterval: 15s` 下更新 Key Vault 秘密值後 **17 秒**同步到 K8s Secret。註：安裝時 `podLabels."azure.workload.identity/use"` 必須是字串 `"true"`，否則 Helm `--set` 轉布林會讓 SSA 報錯 | 固定 ESO chart 版本 `3.0.0`（Argo CD values 中 `"true"` 加引號）；`refreshInterval` 設 `1m`，輪替時於 RUNBOOK 記錄以 `force-sync` annotation 立即觸發同步再重啟 Pod（3.7） |
-| M23 | CI 在 `main` 上開出的「更新映像 digest」PR 會不會觸發必要檢查（用 `GITHUB_TOKEN` 開的 PR 不會觸發 workflow） | **確認會卡住**：`main` branch protection 設 `strict: true` 及 9 項必要檢查；目前 repo Actions 設定 `can_approve_pull_request_reviews: false`、`default_workflow_permissions: read`，且 GitHub 規範 `GITHUB_TOKEN` 開的 PR 不會觸發 `pull_request` workflow。另確認 repo 目前為 `private: true` | 維持 3.3 採用 **GitHub App token** 開 PR（5.7 建立）。另留意：若上雲前 repo 尚未轉公開，Argo CD 需設定唯讀 deploy key 或 GitHub App 拉取 Git |
+| M23 | CI 在 `main` 上開出的「更新映像 digest」PR 會不會觸發必要檢查 | **會建立，但要有人核准才開始跑**（2026-12-23 依 [GitHub 文件](https://docs.github.com/en/actions/concepts/security/github_token)更正；原本記錄為「不會觸發，會卡住」，是查舊的規範，沒有實測）：`main` branch protection 設 `strict: true` 及 9 項必要檢查；目前 repo Actions 設定 `can_approve_pull_request_reviews: false`、`default_workflow_permissions: read`，而 `GITHUB_TOKEN` 開啟或更新 PR 時，`pull_request` workflow 會停在等待核准，有寫入權限的人按「Approve workflows to run」才執行。另確認 repo 目前為 `private: true` | 3.3 用 **`GITHUB_TOKEN`** 開 PR，不必建立 GitHub App；repo 要打開「Allow GitHub Actions to create and approve pull requests」（5.7）。另留意：若上雲前 repo 尚未轉公開，Argo CD 需設定唯讀 deploy key 或 GitHub App 拉取 Git |
 | M24 | Azure Disk（`managed-csi`）在 Pod 重建後能不能掛回；`rollout restart` 之後用 `--resume` 接回 | **成功**：`eastasia` 內建 `managed-csi` 預設即為 **`StandardSSD_ZRS`**（區域備援、`WaitForFirstConsumer`）。node pool 固定區 `1`，`rollout restart` 後新 Pod **9 秒**就緒並掛回 `/data` 與 `/workspace`，經 `wss://` 執行 `hare chat --resume` 成功接回原 session | 直接沿用內建 `managed-csi`（已是 ZRS，不必自建 StorageClass），node pool 仍固定單一可用區 `1` |
 | M25 | 一天的實際花費（node、LB、公開 IP、磁碟），以及 `az aks stop` 之後還剩下多少 | 依 `eastasia` Azure Retail Prices 與實測 `MC_*` 資源清單（1× `Standard_B2as_v2` \$2.52/天、Standard LB \$0.60/天、2× Standard Public IP \$0.24/天、2× E1 ZRS PVC \$0.03/天、OS 磁碟：預設 128 GiB P10 \$0.72/天或 32 GiB P4 \$0.19/天）：**執行中約 \$3.58/天**（P4；預設 P10 為 \$4.11/天）。實測 `az aks stop` 耗時 1m38s 進入 `Stopped`，LB、2 個 Public IP 與所有磁碟皆保留，**停機後仍計費約 \$1.06/天**（P4；預設 P10 為 \$1.59/天） | Terraform 將 `os_disk_size_gb` 設為 `32`（月省 \$15.87）；預算警示可設 \$30/月；`az aks stop` 只適合隔夜暫停，多日不用應直接 `make cloud-down`（\$0/天） |
 | M26 | 在 hare-core 的 Pod 裡用 bash 存取 IMDS（`169.254.169.254`）與 Azure WireServer（`168.63.129.16`），在套用 3.6 的 egress 規則前後各試一次 | **套用前**：即使 `automountServiceAccountToken: false` 與非 root，`169.254.169.254` 的 metadata（HTTP 200，4976B）與 **kubelet identity token 端點（HTTP 200，2761B）皆可直接取得**，`168.63.129.16:53` 可連通（`:80` 預設逾時）。**套用後**：IMDS 與 WireServer（`:80`、`:53`）**全部逾時被擋**，DNS 與 GitHub HTTPS 仍為 HTTP 200 | 實證 IMDS 風險真實存在且 Cilium egress NetworkPolicy 確實攔截成功，滿足對外開放前提 |
@@ -99,7 +99,10 @@
 
 - 推送成功後，`release.yml` 開一個 PR，只改 `deploy/envs/aks/hare-core.yaml` 的 `image.digest`。合併之後，Argo CD 就會部署新版本。
 - **避免無限循環**：這個 PR 合併後又是一次 push 到 `main`。`release.yml` 只在 `src/**`、`Dockerfile`、`pyproject.toml`、`uv.lock` 改變時執行，只改 `deploy/` 的 commit 不會再建一次映像。
-- **必要檢查要能跑**：用 `GITHUB_TOKEN` 開的 PR 不會觸發其他 workflow，必要檢查永遠不會出現，PR 也就合併不了（M23）。所以要改用 GitHub App 的 token 開 PR。App 的私鑰存在 repo 的 Actions secret 裡，這是 CI 唯一新增的秘密。
+- **用 `GITHUB_TOKEN` 開 PR，不用 GitHub App**：`GITHUB_TOKEN` 開的 PR，必要檢查要等人按「Approve workflows to run」才開始跑（M23），PR 每次更新後也要再按一次。這個 PR 本來就由人合併，多按一次的成本很低。
+  換來的是 CI 不必新增任何秘密：GitHub App 的檢查會自動開始，但要保存一把長期有效、能寫入 repo 的私鑰。上版變得頻繁，或想讓這個 PR 自動合併時，再考慮 App。
+  寫入權限（`contents`、`pull-requests`）只給 `digest-pr` 這個 job，token 在 job 結束時失效。repo 的設定步驟在 [RUNBOOK](../RUNBOOK.md)。
+- **同時最多一個 digest PR**：`scripts/open-digest-pr.sh` 固定用 `bot/aks-digest` 分支，每次都從最新的 `main` 重寫。上一個還沒合併時，直接改成新的版本，不會堆積舊的 PR，也不會先合併新的、再合併舊的而退版。
 - **不用 Argo CD Image Updater**：它在叢集裡直接寫回 Git，跳過 PR 與檢查；而且叢集要握有 Git 的寫入權限，和 3.1「叢集只讀 Git」的方向相反。
 - **不讓 CI 直接 commit 到 `main`**：`main` 有 branch protection，替 bot 開例外等於替它開一條不經檢查的路。
 - 設定的修改（例如 `remote.bashMax`、log level）不經過映像，直接改 `deploy/envs/aks/hare-core.yaml` 開 PR 就好。這就是第 0 節「改一行設定」的路徑。
@@ -179,7 +182,7 @@
 
   綁在 `HTTPRoute` 的規則會覆蓋綁在 Gateway 的規則，所以 `allowed-ips` 自己也要寫 `defaultAction: Deny`。port 80 的 listener 不受影響，仍然能回應 ACME 驗證。
   2026-12-22 在拋棄式 kind 叢集（Envoy Gateway `v1.10.1`、443 用 TLS、兩個不同 IP 的 client）實測：只有第一條時兩個 client 都是 403；加上第二條後，清單內 200、清單外 403；刪掉第二條後都回到 403；先有規則、後有路由也正確；格式錯誤的 CIDR 會被 API server 拒絕，原本的規則不變；port 80 全程是 200。
-  Argo CD 不會動到 `allowed-ips`：它不在 Git 裡，也沒有 Argo CD 的追蹤標記，強制同步並 prune 之後還在（5.6 實測）。AKS 上看到的是不是真實的客戶端 IP，要上線才能確認。
+  Argo CD 不會動到 `allowed-ips`：它不在 Git 裡，也沒有 Argo CD 的追蹤標記，強制同步並 prune 之後還在（5.6 實測）。AKS 上看到的是真實的客戶端 IP：只放行筆電的公開 IP，筆電就連得到（5.6 上線時確認）。
   `allowed-ips` 需要 Envoy Gateway 的 CRD（wave -3）和 namespace `hare`（wave -1），所以 `cloud-up.sh` 最後才呼叫 `cloud-allow-ip.sh`，由它等這兩樣出現。檔案不存在時，和缺少 deploy key 一樣，在建立任何資源之前就停下來。
   IP 變了、或是要給面試官 demo 時，改檔案再執行一次 `make cloud-allow-ip`；demo 完要改回來。
   這是 HTTP 層的規則：清單以外的 IP 仍然能和 Envoy 完成 TLS，之後得到 **403**（`RBAC: access denied`），請求不會轉送到 hare-core。
@@ -277,7 +280,8 @@ scripts/
   cloud-token.sh、cloud-llm-key.sh   make cloud-token、make cloud-llm-key
   cloud-allow-ip.sh              make cloud-allow-ip：套用不提交的來源 IP 清單（5.6）
   new_token.py                   產生 token 與雜湊，k8s-token.sh 與 cloud-token.sh 共用
-  smoke-cloud.sh                 5.7 的驗收
+  open-digest-pr.sh              release.yml 用它開或更新 digest 的 PR（5.7）
+  smoke-cloud.sh                 make cloud-smoke：5.7 的驗收
   check-platform-versions.sh     kind 與 Argo CD 的平台元件版本一致
 docs/adr/0011-gitops-with-argo-cd.md   pull 模式、digest、回滾就是 revert、CI 不 apply
 docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界：來源 IP、IMDS、身分、秘密
@@ -361,22 +365,25 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
         `platform` 先拿到憑證才輪到 `hare-core`，全部 `Synced`／`Healthy`；清單內的 IP 得到 `pong`，清單外的 IP 帶正確的 token 仍是 403，偽造 `X-Forwarded-For` 等標頭也一樣，hare-core 的 log 只有前者；
         強制同步（含 prune）之後 `allowed-ips` 還在；刪掉它、或清單是空的，所有人都是 403。
         沒有試到的是 Azure 的 Load Balancer（DNS label、真實的客戶端 IP）、Let's Encrypt 本身，以及真的 IMDS，留給下一項。
-- [ ] 上線（需要開發者操作）：建立 `infra/bootstrap/allowed-ips` → 合併到 `main`，等 `platform` 健康 → `make cloud-allow-ip` → 確認 staging 憑證簽出來 → 用一個 PR 把 `Certificate` 的 `issuerRef` 改成 `letsencrypt-prod`。
-      - 驗收：五個 Application 都是 `Synced`／`Healthy`（從 5.4 移過來）。
-      - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。
-      - 驗收：從不在允許清單裡的 IP 連 443，即使帶正確的 token 也得到 403，hare-core 的 log 沒有這次連線。
-      - 驗收：Git 裡找不到放行的 IP；刪掉 `allowed-ips` 之後，原本能連的 IP 也得到 403；Argo CD 同步之後，`allowed-ips` 還在。
-      - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。
+- [x] 上線（需要開發者操作）：建立 `infra/bootstrap/allowed-ips` → 合併到 `main`，等 `platform` 健康 → `make cloud-allow-ip` → 確認 staging 憑證簽出來 → 用一個 PR 把 `Certificate` 的 `issuerRef` 改成 `letsencrypt-prod`。（2026-12-22 完成，PR 25、26；staging 憑證不到 2 分鐘、正式憑證不到 30 秒簽發）
+      - 驗收：五個 Application 都是 `Synced`／`Healthy`（從 5.4 移過來）。（通過）
+      - 驗收：從筆電執行 `hare chat --url wss://<fqdn> --repo https://github.com/octocat/Hello-World.git`，不帶 `--ca-file` 完成一輪。（通過：用沒有任何系統 CA 的 python.org Python 3.12.8，加 `--llm nim` 由真的模型呼叫 `list_dir`）
+      - 驗收：從不在允許清單裡的 IP 連 443，即使帶正確的 token 也得到 403，hare-core 的 log 沒有這次連線。（通過：把清單暫時換成別的位址，讓筆電變成清單外；還原後得到 `pong`，log 也看得到連線）
+      - 驗收：Git 裡找不到放行的 IP；刪掉 `allowed-ips` 之後，原本能連的 IP 也得到 403；Argo CD 同步之後，`allowed-ips` 還在。（通過：含 Git 的所有歷史，以及帶 prune 的強制同步）
+      - 驗收：在 Pod 裡用 bash 存取 `169.254.169.254` 失敗；`git clone` 和 LLM API 仍然正常。（通過：IMDS 與 WireServer 都逾時；用 `kubectl exec` 在同一個 Pod 裡測，沒有經過模型的 bash）
       - 驗收：kind 上也套用同一條 egress 規則，smoke 有一項檢查。（通過：第 12 項在節點上放了兩個同位址的假目標，沒有規則的 Pod 連得到，hare-core 的 Pod 逾時；第 8 項的 `git clone` 確認對外連線沒被誤擋）
 
 ### 5.7 版本推進與驗收
 
-- [ ] GitHub App 與更新 digest 的 PR（3.3）。
-- [ ] `scripts/smoke-cloud.sh`：對公開網域跑 `ping`、`chat --repo`、無 token 得到 401、IMDS 被擋、`rollout restart` 後 `--resume`，並確認 Pod 的 `imageID` 等於 Git 裡的 digest。
+- [x] `release.yml` 的 `digest-pr` job 與 `scripts/open-digest-pr.sh`（3.3）。
+      - 2026-12-22 用本機的 bare repo 和替身 `gh` 試過：第一次開 PR、再來一版就更新同一個 PR、digest 沒變就不開、輸入不對或 API 失敗就讓 job 失敗；改動只有一行，chart 用它渲染出新的 digest。沒有試到的是在 GitHub 上真的開 PR，留給下一項。
+      - 2026-12-23 從 GitHub App 改成 `GITHUB_TOKEN`（3.3），同樣用 bare repo 和替身 `gh` 重新試過。
+- [ ] 上線（需要開發者操作）：照 RUNBOOK 允許 Actions 開 PR → 合併到 `main` → 手動執行一次 release（這次沒有改到映像的輸入，合併不會觸發），應該出現第一個更新 digest 的 PR；按「Approve workflows to run」之後，確認必要檢查全部執行。
+- [x] `scripts/smoke-cloud.sh`（`make cloud-smoke`）：對公開網域跑 `ping`、`chat --repo`、無 token 得到 401、IMDS 被擋、`rollout restart` 後 `--resume`，並確認 Pod 的 `imageID` 等於 `main` 上的 digest。（2026-12-22 在 AKS 上通過，46 秒；換成錯的 token 會失敗）
       - 驗收（第 0 節的主要目標）：開一個只改 `deploy/envs/aks/hare-core.yaml` 一行（例如 `log.level`）的 PR，合併之後，幾分鐘內線上的 Pod 換成新設定，期間沒有人下 `kubectl`。
-      - 驗收：改 `src/` 的 PR 合併之後，自動出現更新 digest 的 PR，它的必要檢查都會執行；合併後新映像上線。
+      - 驗收：改 `src/` 的 PR 合併之後，自動出現更新 digest 的 PR，核准之後它的必要檢查都會執行；合併後新映像上線。
       - 驗收：`git revert` 那個更新 digest 的 commit，Argo CD 把舊 digest 部署回去。
-      - smoke 需要 Azure 和 token，所以**不放進 PR 的 CI**，在本機執行，或用 `workflow_dispatch` 手動觸發；結果記在 RUNBOOK。
+      - smoke **只在本機執行，不進 CI**，`workflow_dispatch` 也不行：它要叢集憑證，而 CI 不持有（3.1）；GitHub runner 的 IP 也不在允許清單裡（3.6）。
 
 ### 5.8 文件
 
@@ -386,7 +393,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 ## 6. 完成的定義
 
-1. 合併一行設定的 PR 之後，AKS 上的 hare-core 自動換成新設定；改 `src/` 時，從映像建置到上線，除了合併 PR 之外沒有任何手動步驟。
+1. 合併一行設定的 PR 之後，AKS 上的 hare-core 自動換成新設定；改 `src/` 時，從映像建置到上線，除了核准檢查與合併 PR 之外沒有任何手動步驟。
 2. 回滾就是 `git revert`，而且實際演練過一次。
 3. 筆電用 `wss://<fqdn>` 和 token、不帶 `--ca-file` 完成一輪對話；Pod 重啟後用 `--resume` 接回。
 4. CI 沒有任何 Azure 或叢集的憑證；秘密的值不在 Git、Terraform state、Helm／Argo CD 的紀錄裡。
@@ -401,7 +408,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 | 帳單失控（忘了 destroy、殘留磁碟或 IP） | 訂閱層級的預算警示，`cloud-down` 後仍在；`cloud-down` 後用 `az resource list` 確認；完成的定義第 6 項 |
 | 能執行 bash 的服務放上網際網路 | token 是主要防線；來源 IP 允許清單；遠端權限上限預設 `ask`；不用時就 `cloud-stop` 或 `cloud-down` |
 | 模型的指令經 IMDS 拿到節點身分 | egress NetworkPolicy（M26）；hare-core 不綁任何 Azure 身分；第 5 階段的沙箱是根本解法 |
-| 更新 digest 的 PR 不觸發檢查，或觸發無限循環 | GitHub App token（M23）；release 的路徑過濾 |
+| 更新 digest 的 PR 不觸發檢查，或觸發無限循環 | 由人按「Approve workflows to run」啟動檢查（M23）；release 的路徑過濾 |
 | kind 與 AKS 的平台元件版本漂移 | CI 的版本一致檢查 |
 | Let's Encrypt 速率限制 | 先用 staging；M20 確認 `cloudapp.azure.com` 的限制。同一個網域每週最多簽 5 張相同的憑證，而每次 `cloud-down` 再 `cloud-up` 都會重簽；簽不出來時 `platform` 不健康，`hare-core` 也不會部署。反覆重建時把 `issuerRef` 改回 staging |
 | Key Vault 名稱被軟刪除佔住 | 隨機後綴（固定在 bootstrap），destroy 時一併 purge；不開 purge protection |
@@ -414,7 +421,7 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 
 - push 與 pull 兩種部署模型：為什麼 CI 不該持有叢集憑證，以及「Git 就是部署紀錄」帶來什麼好處。
 - 用 digest 部署、回滾就是 `git revert`；為什麼不用 Argo CD UI 的 Rollback。
-- 版本推進的兩個坑：`GITHUB_TOKEN` 開的 PR 不觸發 workflow，以及 bot 的 commit 造成無限循環。
+- 版本推進的兩個坑：`GITHUB_TOKEN` 開的 PR，檢查要等人核准才會跑（為什麼寧可多按一次，也不保存 GitHub App 的私鑰），以及 bot 的 commit 造成無限循環。
 - Terraform state：遠端儲存、鎖、bootstrap 的雞生蛋問題、為什麼秘密不能進 state、為什麼不在 CI 裡 apply。
 - Terraform 與 Argo CD 的分界：Azure 資源和 K8s 物件分別由誰管。
 - Workload Identity 取代保存起來的金鑰；而一個會執行不可信指令的 Pod，在雲上多了 IMDS 這個攻擊面。

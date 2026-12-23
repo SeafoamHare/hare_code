@@ -1,4 +1,4 @@
-.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke deploy-check infra-check cloud-up cloud-down cloud-kubeconfig cloud-token cloud-llm-key cloud-allow-ip cloud-argocd
+.PHONY: check lint fmt type test test-unit test-integration test-e2e live docs docs-check verify image up down smoke k8s-up k8s-token k8s-ca k8s-forward k8s-down k8s-smoke deploy-check infra-check cloud-up cloud-down cloud-kubeconfig cloud-token cloud-llm-key cloud-allow-ip cloud-argocd cloud-smoke
 
 # Run quick local checks. Stops at the first failure.
 check: lint type test
@@ -176,6 +176,10 @@ cloud-llm-key:
 # Let the addresses in infra/bootstrap/allowed-ips, and no others, reach hare-core.
 cloud-allow-ip:
 	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-allow-ip.sh
+
+# Checks the live hare-core over its public domain, and restarts it once. Not for CI.
+cloud-smoke:
+	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/smoke-cloud.sh
 
 # Argo CD is not exposed; this is the way to its UI, https://localhost:8080, user admin.
 # The first password is in the Secret argocd-initial-admin-secret: change it, then delete

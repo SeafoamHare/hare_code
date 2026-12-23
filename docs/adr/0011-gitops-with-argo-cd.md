@@ -24,7 +24,7 @@
    - 只有合併到 `main` 且異動映像輸入（`src/**`、`Dockerfile`、`pyproject.toml`、`uv.lock`）時，`.github/workflows/release.yml` 才會建置 `linux/amd64` 映像、以 Trivy 掃描（`CRITICAL`、`ignore-unfixed`，同時掃 `secret`），**掃描通過才推到 `ghcr.io/seafoamhare/hare-core:sha-<短 commit>`** 並輸出不可變 digest（`sha256:...`）。
    - `release.yml` 獨享 `packages: write` 權限；既有 `ci.yml` 維持 `contents: read`，PR 仍只建置與掃描、不推送。
    - GHCR package 設為公開，讓 AKS 拉映像不必管理 `imagePullSecret`（前提是映像內不含秘密：`.dockerignore` 排除 `.env` 且 Trivy 掃 `secret`）。
-   - 版本推進由 CI 以 **GitHub App token** 開 PR 更新 `deploy/envs/aks/hare-core.yaml` 的 `image.digest`（M23 確認 `GITHUB_TOKEN` 開的 PR 不會觸發 `main` branch protection 的必要檢查）；因路徑過濾排除 `deploy/`，合併該 PR 不會再觸發映像重建，避免無限循環。
+   - 版本推進由 CI 以 **`GITHUB_TOKEN`** 開 PR 更新 `deploy/envs/aks/hare-core.yaml` 的 `image.digest`，必要檢查由人按「Approve workflows to run」啟動（M23）；因路徑過濾排除 `deploy/`，合併該 PR 不會再觸發映像重建，避免無限循環。
 
 3. **回滾就是 `git revert`，不使用 Argo CD UI 的 Rollback。**
    - 線上的映像 digest 與設定完全記在 `deploy/envs/aks/`；回復上一版只要 `git revert` 並合併 PR，Argo CD 就會把舊 digest 或舊設定同步回叢集。
@@ -47,8 +47,8 @@
 | 帶有可修補 `CRITICAL` 弱點或外洩秘密的映像流入線上 | 擋得住 | `release.yml` 先在本地 `load` 後跑 Trivy，失敗直接中止、不推送 |
 | registry 上既有 tag 被覆寫導致叢集拉到不同映像 | 擋得住 | AKS 部署固定使用不可變 `image.digest`（`repo@sha256:...`） |
 | 有人用 `kubectl` 手動改叢集導致環境漂移 | 擋得住 | Argo CD 開啟 `selfHeal: true` 與 `prune: true`，自動拉回 Git 狀態 |
-| bot 更新 digest 的 PR 繞過檢查或造成無限建置循環 | 擋得住 | GitHub App token 觸發全部必要檢查；`release.yml` 路徑過濾排除 `deploy/` |
-| 帶有寫入權限的 GitHub App 私鑰外洩 | **擋不住開 PR，但擋得住直接上線** | `main` 有 branch protection，PR 仍需通過必要檢查與合併；無法直接改叢集 |
+| bot 更新 digest 的 PR 繞過檢查或造成無限建置循環 | 擋得住 | `main` 的 branch protection 要求必要檢查通過，bot 沒有例外；`release.yml` 路徑過濾排除 `deploy/` |
+| `release.yml` 執行中被入侵（例如相依的 Action 被下毒） | **合併擋得住，開出惡意的 digest PR 擋不住** | 寫入權限只給 `digest-pr` job，`GITHUB_TOKEN` 在 job 結束時失效，沒有長期憑證可偷。它不能核准或偽造必要檢查，所以 PR 要由人核准檢查、再合併才會部署。但 PR 裡的 digest 可能是假的，而必要檢查測的是 repo 的程式碼，不是那個映像；合併前要確認 PR 只改一行 digest，且和 Release 紀錄一致 |
 | Argo CD 本身在叢集內的高權限被濫用 | **擋不住叢集內提權** | 減緩方式：Argo CD 不對外公開（僅 `port-forward`）、刪掉初始 admin 密碼，且只讀 Git、不寫回 |
 | 上游 Helm chart 或基礎映像供應鏈在未掃出 CVE 前就被下毒 | **擋不住** | 本階段先固定 chart 版本與 Action commit SHA；映像簽章驗證留作加分 |
 
@@ -57,12 +57,13 @@
 - **CI 裡直接跑 `helm upgrade`（push 模式）**：最直覺、元件最少，但 CI 必須取得可寫入叢集的 kubeconfig 或 Azure OIDC 權限；且沒有自動漂移校正，線上實際狀態只能靠追查最近一次成功的 CI 紀錄，無法把 Git 當成唯一真相。
 - **Argo CD Image Updater**：能在叢集端偵測新映像並直接寫回 Git，省掉 CI 開 PR 的步驟；但這等於把 Git 寫入憑證交給叢集（與「叢集只讀 Git」的方向相反），而且直接 commit 到 `main` 會跳過 PR 與必要檢查。
 - **Flux**：同樣是成熟的 pull 模式 GitOps 工具，資源占用較輕、與 HelmController 整合緊密；選擇 Argo CD 是因為內建同步狀態視覺化 UI（透過 `port-forward` 即可檢視 sync wave、資源健康度與差異）且在業界與面試討論度較高。
+- **用 GitHub App 的 token 開 digest PR**：必要檢查會自動開始，不必有人核准；但要在 Actions secret 裡保存一把長期有效、能寫入 repo 的私鑰，外洩時拿到的人能自己合併並部署，`main` 還得多要求一次核准才擋得住。這個 PR 本來就由人合併，省下一次按鈕不值得。上版頻繁或要自動合併時再考慮。
 - **讓 CI 直接 push commit 到 `main`**：必須替 bot 在 branch protection 開例外，等於在主幹上開出一條不經檢查的路。
 - **在 CI 自動 `terraform apply`**：需要把能建置 AKS 與指派 RBAC 的高權限 Azure 身分暴露給 CI，且單人作品集專案的基礎設施幾乎不動、每次 apply 都牽涉費用，收益遠低於風險。
 
 ## 影響
 
-- **權限最小化切分**：`ci.yml` 維持 `contents: read`；`release.yml` 僅多 `packages: write`（5.7 再加 GitHub App 私鑰用於開 PR）；叢集與 Azure 憑證完全不進 CI。
+- **權限最小化切分**：`ci.yml` 維持 `contents: read`；`release.yml` 僅多 `packages: write`，另外只有 `digest-pr` job 有 `contents: write` 與 `pull-requests: write`（開 PR 用），CI 不保存任何長期憑證；叢集與 Azure 憑證完全不進 CI。
 - **版本推進延遲**：合併程式碼到實際上線多了一道「合併 digest PR + Argo CD 輪詢同步」的步驟，換取完整的稽核紀錄、必要檢查與一致的 `git revert` 回滾流程。
 - **雙環境維護成本**：kind 維持命令式 `make k8s-up`、AKS 走 Argo CD，平台元件版本寫在兩處，需以 CI 版本一致檢查守住不漂移。
 - **公開映像與私有 repo 互動**：GHCR package 設為公開以省去 `imagePullSecret`；Argo CD 用只限這個 repo 的唯讀 deploy key 讀取 Git（決定時 repo 是 private，後來轉為公開，做法不變）；選它而不選 GitHub App，是因為少一個 App 要管，而且叢集只需要讀一個 repo。
