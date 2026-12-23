@@ -37,7 +37,7 @@
 5. **沙箱不能用時，工具回錯誤，不退回 hare-core 的 Pod 裡執行。** 自動退回等於在最需要隔離的時候悄悄拿掉它。
 
 6. **hare-core 第一次有 K8s 權限，只限 namespace `hare` 的 Pod。**
-   - 專用的 ServiceAccount 只能對 `pods` 做 `create`、`get`、`list`、`watch`、`delete`；沒有 `pods/exec`、`secrets`，也沒有叢集層級的權限。
+   - 專用的 ServiceAccount 只能對 `pods` 做 `create`、`get`、`list`、`delete`；沒有 `pods/exec`、`secrets`，也沒有叢集層級的權限。
    - 沙箱 Pod 不掛 ServiceAccount token。
    - **能建立 Pod，就等於能使用這個 namespace 裡的任何 Secret、PVC 和 ServiceAccount。** 這裡的 Secret 與 PVC 本來就是 hare-core 的，所以沒有多給它資料；代價是 namespace `hare` 從此不能放別的服務的秘密，或權限更高的 ServiceAccount。
 

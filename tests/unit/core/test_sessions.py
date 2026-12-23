@@ -9,7 +9,7 @@ import re
 import sys
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -64,6 +64,7 @@ from hare_code.protocol.envelope import (
     SESSION_NOT_FOUND,
     SESSION_OPEN,
     TURN_IN_PROGRESS,
+    JsonRpcResponse,
 )
 from hare_code.protocol.events import (
     EventParams,
@@ -108,6 +109,9 @@ class FakeConnection:
         subscriptions, self.subscriptions = self.subscriptions, {}
         for unsubscribe in subscriptions.values():
             unsubscribe()
+
+    def answer_later(self, reply: Coroutine[Any, Any, JsonRpcResponse | None]) -> None:
+        raise NotImplementedError
 
     def drop_subscription(self, key: str) -> bool:
         self.dropped.append(key)

@@ -51,6 +51,7 @@ from hare_code.agent.events import (
     McpLoaded,
     MemoryLoaded,
     Record,
+    SandboxChanged,
     SessionResumed,
     SessionSettings,
     SessionStarted,
@@ -427,9 +428,7 @@ class SessionTrace:
                     session_id=self.session_id,
                     seq=record.seq,
                     type=event.type,
-                    turn=None
-                    if isinstance(event, SessionSettings | MemoryLoaded | SkillsLoaded | McpLoaded)
-                    else event.turn,
+                    turn=None if isinstance(event, _NO_TURN) else event.turn,
                     step=self._step,
                     detail=detail,
                 )
@@ -472,6 +471,9 @@ class SessionTrace:
                 assert_never(event)
 
 
+_NO_TURN = SessionSettings | MemoryLoaded | SkillsLoaded | McpLoaded | SandboxChanged
+
+
 def _detail(event: AgentEvent) -> dict[str, JsonValue]:
     """What a reader of the timeline needs of an event; its full content is in the session
     file."""
@@ -494,6 +496,8 @@ def _detail(event: AgentEvent) -> dict[str, JsonValue]:
             }
         case McpLoaded():
             return {"servers": [s.model_dump() for s in event.servers]}  # no secret in it
+        case SandboxChanged():
+            return {"state": event.state, "detail": event.detail}
         case TurnStarted():
             return {"text_chars": len(event.text)}
         case LLMRequested():

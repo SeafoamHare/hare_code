@@ -6,11 +6,13 @@ Lifecycle:
     start     read config, set up logging, log the banner and the full effective config;
               with HARE_WS_HOST, read HARE_TOKENS_FILE. A file that cannot be read, or one
               with no token when WebSocket listens beyond loopback: exit 2
-    bind      address taken -> ping whoever holds it, say who that is, exit 1
+    bind      address taken -> ping whoever holds it, say who that is, exit 1;
+              with HARE_SANDBOX=k8s, delete the sandboxes an earlier run left before anyone
+              can connect; exit 1 when that cannot be done
     serve     until SIGINT (Ctrl+C) or SIGTERM (kill); meanwhile, close sessions that
               nobody has used for HARE_SESSION_IDLE_HOURS
     shutdown  close every session (cancel its turn, close its session file, tell the
-              overview), then stop accepting and let in-flight requests finish
+              overview), delete the sandboxes, then stop accepting and let in-flight requests finish
               (SHUTDOWN_GRACE_S); exit 0. A second signal skips the wait (Ctrl+C: exit
               130, SIGTERM: killed)
 
@@ -25,6 +27,7 @@ import errno
 import logging
 import os
 import signal
+import socket
 import sys
 from collections.abc import Sequence
 
@@ -52,6 +55,9 @@ from hare_code.logs import configure_logging
 from hare_code.protocol.commands import PingCommand, PongResult
 from hare_code.protocol.transport import is_loopback_host
 from hare_code.rpc_client import ClientError, RpcClient
+from hare_code.sandbox.manager import SandboxError, SandboxManager, Settings
+from hare_code.sandbox.pods import Pods, PodsError
+from hare_code.sandbox.template import PodTemplate, TemplateError
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +68,10 @@ PROBE_TIMEOUT_S = 1.0
 
 class AlreadyRunning(Exception):
     """The address is taken. The message says by what and what to do about it."""
+
+
+class NoSandboxes(Exception):
+    """HARE_SANDBOX=k8s, but sandboxes cannot be had here; the message says why."""
 
 
 class CannotListen(Exception):
@@ -125,6 +135,32 @@ def load_ws_gate(config: Config) -> WsGate | None:
     return WsGate(tokens, config.ws_origins)
 
 
+def make_sandboxes(config: Config) -> SandboxManager | None:
+    """The sessions' sandboxes, not started yet; None when HARE_SANDBOX is off.
+
+    Raises ConfigError when the template cannot be used, or this is not a Pod.
+    """
+    if config.sandbox == "off":
+        return None
+    # The config's own check: with k8s they are all set.
+    assert config.sandbox_template and config.clone_dir and config.sandbox_network_probe
+    settings = Settings(
+        clone_dir=config.clone_dir,
+        network_probe=config.sandbox_network_probe,
+        max_sandboxes=config.sandbox_max,
+        start_timeout_s=config.sandbox_start_timeout_s,
+        idle_s=config.sandbox_idle_minutes * 60,
+    )
+    try:
+        template = PodTemplate.load(config.sandbox_template)
+        pods = Pods.in_cluster(os.environ)
+    except TemplateError as exc:
+        raise ConfigError(f"HARE_SANDBOX_TEMPLATE={config.sandbox_template}: {exc}") from exc
+    except PodsError as exc:
+        raise ConfigError(f"HARE_SANDBOX=k8s: {exc}") from exc
+    return SandboxManager(pods, template, settings, core_pod=socket.gethostname())
+
+
 async def describe_occupant(host: str, port: int) -> str:
     """Say who holds host:port by pinging it: another hare-core, or something else."""
     try:
@@ -151,6 +187,7 @@ async def serve(
     rules: Sequence[Rule] = DEFAULT_RULES,
     mcp: McpHub | None = None,
     gate: WsGate | None = None,
+    sandboxes: SandboxManager | None = None,
 ) -> None:
     """Listen on config.host:config.port until `stop` is set, then shut down gracefully.
 
@@ -165,9 +202,15 @@ async def serve(
     gate checks each handshake (load_ws_gate(config) when not given; it may raise
     TokenFileError).
 
+    sandboxes: not started yet (make_sandboxes(config) when not given); closed when this
+    returns.
+
     Raises AlreadyRunning when the address is taken, OSError for any other bind failure,
-    CannotListen when the WebSocket listener cannot bind.
+    CannotListen when the WebSocket listener cannot bind, NoSandboxes when the sandboxes
+    cannot be had.
     """
+    if sandboxes is None:
+        sandboxes = make_sandboxes(config)
     sessions = SessionRegistry(
         config,
         tracer=tracer,
@@ -176,17 +219,18 @@ async def serve(
         memory_dir=config.memory_dir,
         skills_dir=config.skills_dir,
         mcp=mcp,
+        sandboxes=sandboxes,
     )
     if gate is None:
         gate = load_ws_gate(config)
     tap = TraceTap(tracer) if tracer is not None else NULL_TAP
     server = SocketServer(build_dispatcher(sessions), config.host, config.port, tap=tap)
     if mcp is None:
-        await _serve(config, stop, grace, sessions, server, gate)
+        await _serve(config, stop, grace, sessions, server, gate, sandboxes)
         return
     try:
         await asyncio.to_thread(mcp.start)
-        await _serve(config, stop, grace, sessions, server, gate)
+        await _serve(config, stop, grace, sessions, server, gate, sandboxes)
     finally:
         # Last: no session is left to call a server.
         await asyncio.to_thread(mcp.close)
@@ -199,9 +243,13 @@ async def _serve(
     sessions: SessionRegistry,
     server: SocketServer,
     gate: WsGate | None = None,
+    sandboxes: SandboxManager | None = None,
 ) -> None:
     try:
-        await server.start()
+        # Once the address is ours: a second hare-core must not delete the first one's.
+        await server.start(sandboxes.start if sandboxes is not None else None)
+    except SandboxError as exc:
+        raise NoSandboxes(f"HARE_SANDBOX=k8s: {exc}") from exc
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             raise AlreadyRunning(await describe_occupant(config.host, config.port)) from exc
@@ -228,15 +276,20 @@ async def _serve(
             },
         )
     warn_if_non_loopback(config.host, server.port)
-    closing_unused = asyncio.create_task(sessions.close_unused_forever())
+    housekeeping = [asyncio.create_task(sessions.close_unused_forever())]
+    if sandboxes is not None:
+        housekeeping.append(asyncio.create_task(sandboxes.run_forever()))
     try:
         await stop.wait()
     finally:
         log.info("shutting down", extra={"grace_s": grace})
-        closing_unused.cancel()
+        for task in housekeeping:
+            task.cancel()
         # Sessions first, while the connections are open: their clients see turn.cancelled
         # and session.closed. From then on session.create is refused.
         await sessions.aclose()
+        if sandboxes is not None:
+            await sandboxes.aclose()
         await server.close(grace)
         log.info("stopped")
 
@@ -269,11 +322,12 @@ async def _main(
     rules: Sequence[Rule],
     servers: Sequence[ServerConfig],
     gate: WsGate | None,
+    sandboxes: SandboxManager | None,
 ) -> None:
     stop = asyncio.Event()
     install_signal_handlers(stop)
     mcp = agent_setup.mcp_hub(config, servers) if servers else None
-    await serve(config, stop, tracer=tracer, rules=rules, mcp=mcp, gate=gate)
+    await serve(config, stop, tracer=tracer, rules=rules, mcp=mcp, gate=gate, sandboxes=sandboxes)
 
 
 def _parser(base: Config) -> argparse.ArgumentParser:
@@ -314,6 +368,7 @@ def run(argv: list[str] | None = None) -> int:
         )
         rules = agent_setup.load_rules(config)
         servers = agent_setup.load_mcp_config(config)
+        sandboxes = make_sandboxes(config)
     except ConfigError as exc:
         print(f"hare-core: invalid config: {exc}", file=sys.stderr)
         return 2
@@ -353,8 +408,8 @@ def run(argv: list[str] | None = None) -> int:
 
     tracer = Tracer(trace_writer) if trace_writer is not None else None
     try:
-        asyncio.run(_main(config, tracer, rules, servers, gate))
-    except (AlreadyRunning, CannotListen) as exc:
+        asyncio.run(_main(config, tracer, rules, servers, gate, sandboxes))
+    except (AlreadyRunning, CannotListen, NoSandboxes) as exc:
         log.error("cannot start: %s", exc)
         return 1
     except OSError as exc:

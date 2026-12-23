@@ -1,6 +1,7 @@
 from collections.abc import Callable
 
 import pytest
+from tests.sandboxes import at
 
 from hare_code.agent.tools import ToolContext
 from hare_code.sandbox.client import Endpoint, SandboxExecutor, sandboxed
@@ -12,10 +13,6 @@ def placed(start_sandbox: Callable[..., Endpoint]) -> Callable[[ToolContext], To
 
     def place(context: ToolContext) -> ToolContext:
         endpoint = start_sandbox(context.workspace)
-
-        async def locate() -> Endpoint:
-            return endpoint
-
-        return sandboxed(context, SandboxExecutor(locate))
+        return sandboxed(context, SandboxExecutor(at(endpoint)))
 
     return place

@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from tests.sandboxes import at
 
 from hare_code.agent.tools import BASH, ToolContext, ToolError
 from hare_code.agent.tools.bash import BashInput
@@ -64,10 +65,7 @@ def ctx(
         return local
     endpoint = start_sandbox(local.workspace, session="s-test", environ=ENVIRON)
 
-    async def locate() -> Endpoint:
-        return endpoint
-
-    return sandboxed(local, SandboxExecutor(locate))
+    return sandboxed(local, SandboxExecutor(at(endpoint)))
 
 
 async def sh(ctx: ToolContext, command: str, timeout_s: int = 10) -> tuple[bool, str]:

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.sandboxes import at
 
 from hare_code.agent.approval import allow_all
 from hare_code.agent.messages import ToolResultBlock, ToolUseBlock
@@ -24,13 +25,10 @@ IGNORES_TERM = "trap '' TERM; echo $$ > pgid; while true; do sleep 1; done"
 
 
 def registry(workspace: Path, endpoint: Endpoint, *, bash_timeout_s: float = 60) -> ToolRegistry:
-    async def locate() -> Endpoint:
-        return endpoint
-
     context = ToolContext(workspace, shell=Shell(BashGuard(), "s-1"), approver=allow_all)
     return ToolRegistry(
         [READ_FILE, replace(BASH, timeout_s=bash_timeout_s)],
-        sandboxed(context, SandboxExecutor(locate)),
+        sandboxed(context, SandboxExecutor(at(endpoint))),
     )
 
 
@@ -81,13 +79,15 @@ async def test_cancelling_the_call_stops_the_command(
     assert not (await sh(tools, "echo still here")).is_error
 
 
-async def test_the_registrys_timeout_stops_the_command(
-    tmp_path: Path, start_sandbox: Callable[..., Endpoint]
+async def test_a_call_that_is_not_answered_in_time_is_stopped(
+    tmp_path: Path, start_sandbox: Callable[..., Endpoint], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The runner has its own, longer limit here; hare-core does not count on it."""
+    monkeypatch.setattr("hare_code.sandbox.client.RUN_GRACE_S", 0)
     tools = registry(tmp_path, start_sandbox(tmp_path), bash_timeout_s=1)
     result = await sh(tools, SLEEPS)
     assert result.is_error
-    assert result.content.startswith("bash timed out after 1s.")
+    assert result.content.startswith("the sandbox did not answer within 1s.")
     assert await gone(await group_of(tmp_path), within=TERM_GRACE_S + 1)
 
 

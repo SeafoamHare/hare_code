@@ -31,6 +31,7 @@ from hare_code.protocol.transport import (
     DEFAULT_WS_PORT,
     is_loopback_host,
 )
+from hare_code.sandbox.probe import parse_address
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["text", "json"]
@@ -66,6 +67,12 @@ ENV_VARS = {
     "remote_write_max": "HARE_REMOTE_WRITE_MAX",
     "clone_dir": "HARE_CLONE_DIR",
     "clone_timeout_s": "HARE_CLONE_TIMEOUT",
+    "sandbox_template": "HARE_SANDBOX_TEMPLATE",
+    "sandbox_network_probe": "HARE_SANDBOX_NETWORK_PROBE",
+    "sandbox_max": "HARE_SANDBOX_MAX",
+    "sandbox_start_timeout_s": "HARE_SANDBOX_START_TIMEOUT",
+    "sandbox_idle_minutes": "HARE_SANDBOX_IDLE_MINUTES",
+    "sandbox": "HARE_SANDBOX",
     "rules": "HARE_RULES",
     "instructions": "HARE_INSTRUCTIONS",
     "memory_dir": "HARE_MEMORY_DIR",
@@ -143,6 +150,17 @@ class Config(BaseModel):
     # Where session repos are cloned (ADR 0009); None refuses `repo`.
     clone_dir: Path | None = None
     clone_timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
+    # hare-core's sandboxes (docs/adr/0013-run-commands-in-a-sandbox-pod.md). sandbox: "off"
+    # runs the tools in hare-core's own process; "k8s" gives each session a Pod of its own,
+    # made from sandbox_template, and then hare-core takes repos only, no workspace paths.
+    # After the others, whose values its check reads. `hare chat --local` has none.
+    sandbox_template: Path | None = None
+    # host:port that only the network rules keep a sandbox from (sandbox/probe.py).
+    sandbox_network_probe: str | None = None
+    sandbox_max: int = Field(default=3, ge=1)
+    sandbox_start_timeout_s: float = Field(default=60, gt=0, allow_inf_nan=False)
+    sandbox_idle_minutes: float = Field(default=15, gt=0, allow_inf_nan=False)
+    sandbox: Literal["off", "k8s"] = "off"
     # The user's allow and deny rules for tool calls (docs/design/tool-policy.md 3.4), a
     # TOML file read when hare-core or `hare chat --local` starts. None (set to empty): only
     # the built-in rules; a file that does not exist is the same.
@@ -193,6 +211,27 @@ class Config(BaseModel):
                 f"must be larger than HARE_NIM_MAX_TOKENS ({reply}), the room kept for the "
                 "reply; 0 turns compaction off"
             )
+        return value
+
+    @field_validator("sandbox", mode="before")
+    @classmethod
+    def _lower_sandbox(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("sandbox")
+    @classmethod
+    def _sandbox_needs(cls, value: str, info: ValidationInfo) -> str:
+        if value == "k8s":
+            for name in ("clone_dir", "sandbox_template", "sandbox_network_probe"):
+                if name in info.data and info.data[name] is None:
+                    raise ValueError(f"needs {ENV_VARS[name]}")
+        return value
+
+    @field_validator("sandbox_network_probe")
+    @classmethod
+    def _an_address(cls, value: str | None) -> str | None:
+        if value is not None:
+            parse_address(value)
         return value
 
     @field_validator("ws_host", mode="before")
@@ -273,7 +312,7 @@ class Config(BaseModel):
     def _lower(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value
 
-    @field_validator("nim_api_key", "token", mode="before")
+    @field_validator("nim_api_key", "token", "sandbox_network_probe", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
@@ -281,6 +320,7 @@ class Config(BaseModel):
     @field_validator(
         "tokens_file",
         "clone_dir",
+        "sandbox_template",
         "log_dir",
         "session_dir",
         "trace_dir",

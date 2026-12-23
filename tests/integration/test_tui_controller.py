@@ -630,6 +630,41 @@ async def test_a_turn_start_without_a_reply_is_reported(workspace: Path) -> None
         assert view.failure is None
 
 
+async def test_a_skill_may_take_longer_than_other_replies(workspace: Path) -> None:
+    """hare-core reads a project's skill in the session's sandbox, which has to start."""
+    skill: dict[str, Any] = {"layer": "project", "name": "release", "path": "p", "status": "listed"}
+    skill |= {"size": 1, "sha256": None, "error": None}
+    go = asyncio.Event()
+
+    async def started(request: Request) -> list[Message_]:
+        await go.wait()
+        return [reply(request, {"turn": 1})]
+
+    def answer(request: Request) -> Any:
+        match request["method"]:
+            case "core.subscribe":
+                return [reply(request, {"last_seq": 0, "sessions": [summary("s-a")]})]
+            case "turn.start":
+                return started(request)
+            case "session.subscribe":
+                loaded = event(1, "s-a", {"type": "skills.loaded", "sources": [skill]})
+                return [reply(request, {**SUBSCRIBED, "last_seq": 1}), loaded]
+            case _:
+                return [reply(request, SUBSCRIBED)]
+
+    async with (
+        scripted_core(answer) as port,
+        running(port, workspace, timeout=0.2) as (tui, view),
+    ):
+        await until(lambda: bool(tui._skills.get("s-a")))
+        sending = asyncio.create_task(tui.submit("/release now"))
+        await asyncio.sleep(0.4)
+        assert not sending.done()
+        go.set()
+        assert await sending
+        assert view.notices == []
+
+
 async def test_events_that_left_the_buffer_are_noted(workspace: Path) -> None:
     def answer(request: Request) -> list[Message_]:
         if request["method"] == "core.subscribe":

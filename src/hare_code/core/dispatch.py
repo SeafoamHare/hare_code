@@ -16,13 +16,18 @@ A well-formed message without `id` is a notification: layers 3 to 5 run as usual
 JSON-RPC 2.0 forbids any reply, so nothing comes back, not even an error; failures are
 logged. A message without `id` that is otherwise invalid still gets INVALID_REQUEST.
 
+A route registered with `waits` may take long (turn.start, while a sandbox starts). Its
+message is handled apart, so that the connection's next one, a turn.cancel, is not kept
+waiting: handle_line returns None, and Connection.answer_later sends the reply once there is
+one. JSON-RPC pairs replies with requests by id, not by their order.
+
 Every handler also gets the Connection the line came in on, so that a subscribe can
 send that connection events; the others ignore it.
 """
 
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -79,6 +84,11 @@ class Connection(Protocol):
         """End one subscription now; False when there was none."""
         ...
 
+    def answer_later(self, reply: Coroutine[Any, Any, JsonRpcResponse | None]) -> None:
+        """Run `reply` up to its first wait now and the rest by itself, then send what it
+        returns, unless that is None or the connection has ended."""
+        ...
+
 
 type Handler[P: BaseModel, R: BaseModel] = Callable[[P, Connection], Awaitable[R]]
 
@@ -97,6 +107,7 @@ class RpcError(Exception):
 class Route[P: BaseModel, R: BaseModel]:
     params_model: type[P]
     handler: Handler[P, R]
+    waits: bool = False
 
 
 class DispatchTable:
@@ -106,11 +117,17 @@ class DispatchTable:
         self._routes: dict[str, Route[Any, Any]] = {}
 
     def register[P: BaseModel, R: BaseModel](
-        self, method: str, params_model: type[P], handler: Handler[P, R]
+        self,
+        method: str,
+        params_model: type[P],
+        handler: Handler[P, R],
+        *,
+        waits: bool = False,
     ) -> None:
+        """waits: the handler may take long, so the connection goes on without it."""
         if method in self._routes:
             raise ValueError(f"method already registered: {method}")
-        self._routes[method] = Route(params_model, handler)
+        self._routes[method] = Route(params_model, handler, waits)
 
     def lookup(self, method: str) -> Route[Any, Any] | None:
         return self._routes.get(method)
@@ -124,7 +141,8 @@ class Dispatcher:
         self._table = table
 
     async def handle_line(self, line: bytes, connection: Connection) -> bytes | None:
-        """The response line to send back, or None when nothing may be sent (a notification)."""
+        """The response line to send back, or None when nothing is to be sent: a
+        notification, or a request whose reply comes later."""
         response = await self.handle(line, connection)
         return None if response is None else response.model_dump_json().encode()
 
@@ -140,9 +158,24 @@ class Dispatcher:
                 return make_error(
                     _salvage_id(line), INVALID_REQUEST, "Invalid Request", _details(exc)
                 )
-            await self._notify(notification, connection)
+            running = self._notify(notification, connection)
+            if self._waits(notification.method):
+                connection.answer_later(running)
+            else:
+                await running
             return None
 
+        answering = self._answer(request, connection)
+        if self._waits(request.method):
+            connection.answer_later(answering)
+            return None
+        return await answering
+
+    def _waits(self, method: str) -> bool:
+        route = self._table.lookup(method)
+        return route is not None and route.waits
+
+    async def _answer(self, request: JsonRpcRequest, connection: Connection) -> JsonRpcResponse:
         try:
             result = await self._call(request.method, request.params, connection)
         except RpcError as exc:

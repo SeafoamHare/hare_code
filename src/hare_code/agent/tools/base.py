@@ -1,8 +1,8 @@
 """What a tool is: its params model, the function that runs it, and the context it runs in.
 
 A tool only writes its own logic. ToolRegistry does the shared work around it: looks it
-up, validates the input against `params_model`, applies the timeout, turns failures into
-error results and caps the output.
+up, validates the input against `params_model`, has an Executor run it under its timeout,
+turns failures into error results and caps the output.
 
 Every tool also says what it is (docs/design/tool-safety.md): what its parameters look
 like (`params_model`), what it can change (`effect`) and whether running it twice is safe
@@ -103,6 +103,21 @@ class ToolError(Exception):
     The message goes to the model verbatim, so say what went wrong and, where possible,
     what to do instead. Any other exception is treated as a bug in the tool.
     """
+
+
+class CannotStart(ToolError):
+    """The process that runs the tools can start no more processes. In a sandbox it never
+    will again (a fork bomb): only a new sandbox helps."""
+
+
+# After a call that stopped midway, whether running it again is safe: the tool's
+# `idempotent` (docs/design/tool-safety.md 7).
+RERUN_SAFE = "It is idempotent: running it again is safe."
+RERUN_CHECK = "It may have partly completed: check what it did before you run it again."
+
+
+def rerun_note(idempotent: bool) -> str:
+    return RERUN_SAFE if idempotent else RERUN_CHECK
 
 
 @dataclass(frozen=True, slots=True)

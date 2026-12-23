@@ -118,6 +118,14 @@ class GitCloner:
         except OSError:
             return False
 
+    def owns(self, session_id: str, workspace: Path) -> bool:
+        """Whether workspace is the very repo cloned for session_id: holds is also true of
+        root itself, and of another session's repo."""
+        try:
+            return workspace.resolve() == (self.root / session_id / REPO_DIR).resolve()
+        except OSError:
+            return False
+
     async def clone(self, session_id: str, repo: RepoSpec) -> Cloned:
         """Clone repo for session_id; on any failure or cancellation nothing is left."""
         home = self.root / session_id

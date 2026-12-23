@@ -63,6 +63,14 @@ BASH_PROMPT = (
     "run it in another form; ask them, or do something else."
 )
 
+# Added when the session has a sandbox (docs/design/cloud-native-phase5.md 3.5).
+SANDBOX_PROMPT = (
+    "Your commands and file tools run in a sandbox of this session. It is replaced when it "
+    "has been idle for a while, or fails: only the workspace is kept then. Whatever else you "
+    "made or installed (in the home directory or /tmp, with pip install --user) and every "
+    "process is gone, so be ready to do it again."
+)
+
 # Added when the session has a memory directory, so memory_read and memory_write
 # (docs/design/memory.md 5.3).
 MEMORY_PROMPT = (
@@ -305,6 +313,7 @@ def system_prompt(
     tasks: bool,
     bash: bool = False,
     write: bool = False,
+    sandbox: bool = False,
     memory: Memory | None = None,
     skills: SkillSet | None = None,
     subagents: bool = False,
@@ -320,6 +329,8 @@ def system_prompt(
         parts.append(BASH_PROMPT)
     if write:
         parts.append(WRITE_PROMPT)
+    if sandbox:
+        parts.append(SANDBOX_PROMPT)
     if memory is not None and memory.root is not None:
         parts.append(MEMORY_PROMPT)
     if subagents:

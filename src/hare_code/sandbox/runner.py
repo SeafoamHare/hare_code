@@ -45,6 +45,7 @@ from websockets.http11 import Request, Response
 from hare_code.agent.approval import Shown
 from hare_code.agent.skills import SkillError, read_project_skill
 from hare_code.agent.tools import Tool, ToolContext, ToolError, built_in_tools
+from hare_code.agent.tools.base import CannotStart
 from hare_code.agent.tools.executor import LocalExecutor
 from hare_code.agent.tools.shell import BashGuard, Shell
 from hare_code.core.auth import TokenSet, WsGate, hash_token
@@ -63,6 +64,7 @@ from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.protocol.transport_ws import SERVER_LOG
 from hare_code.sandbox.probe import parse_address, wait_until_blocked
 from hare_code.sandbox.protocol import (
+    CANNOT_START,
     DEFAULT_SANDBOX_PORT,
     MAX_REPLY_BYTES,
     TOOL_FAILED,
@@ -180,10 +182,14 @@ class Runner:
             result = (await handler(params)).model_dump(mode="json")
         except _BadStep as exc:
             return make_error(request.id, INVALID_PARAMS, f"Invalid params: {exc}")
+        except CannotStart as exc:
+            return make_error(request.id, CANNOT_START, str(exc))
         except (ToolError, SkillError) as exc:
             return make_error(request.id, TOOL_FAILED, str(exc))
         except Exception as exc:
             log.exception("%s failed", request.method)
+            if isinstance(exc, RuntimeError) and "can't start new thread" in str(exc):
+                return make_error(request.id, CANNOT_START, str(exc))
             return make_error(request.id, INTERNAL_ERROR, type(exc).__name__)
         reply = JsonRpcSuccess(jsonrpc="2.0", id=request.id, result=result)
         if len(reply.model_dump_json().encode()) > MAX_REPLY_BYTES:

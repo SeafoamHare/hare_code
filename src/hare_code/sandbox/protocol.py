@@ -29,6 +29,9 @@ DEFAULT_SANDBOX_PORT: Final = 7439
 TOOL_FAILED: Final = 2001
 """The tool raised ToolError (or the skill SkillError); hare-core's own codes are 1001 on."""
 
+CANNOT_START: Final = 2002
+"""The runner can start no process, nor will it again: the sandbox has to be replaced."""
+
 MAX_REPLY_BYTES: Final = MAX_LINE_BYTES - 64 * 1024
 """The longest reply hare-core reads. Shorter than a line, because a diff goes on to the
 clients inside an event, which must still fit on theirs."""

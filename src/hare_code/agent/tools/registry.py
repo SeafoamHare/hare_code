@@ -10,7 +10,8 @@ sees what went wrong and can try again:
    the context's Policy decides        read_file was not run: denied by rule read_file(**/.env).
                                        DENIED_BY_RULE_HINT
    ask for approval, if the tool needs it (below)
-3. run it under the tool's timeout     read_file timed out after 30s. RERUN_SAFE
+3. the Executor runs it, under the
+   tool's timeout                      read_file timed out after 30s. RERUN_SAFE
                                        (RERUN_CHECK for a tool that is not idempotent)
 4. ToolError                           its message, verbatim
 5. any other exception                 internal error in read_file: TypeError. NO_RETRY_HINT
@@ -42,7 +43,6 @@ tool.finished, whoever decided:
                              input) is then allowed for the rest of the session
 """
 
-import asyncio
 import json
 import logging
 from collections.abc import Iterable
@@ -70,16 +70,6 @@ log = logging.getLogger(__name__)
 MAX_RESULT_CHARS = 50_000
 SHOWN_ARGUMENT_CHARS = 200  # of arguments that were not JSON, in the error back
 NO_RETRY_HINT = "This is a bug in the tool, not in your input; retrying will not help."
-
-# After a call that stopped midway, whether running it again is safe: the tool's
-# `idempotent` (docs/design/tool-safety.md 7).
-RERUN_SAFE = "It is idempotent: running it again is safe."
-RERUN_CHECK = "It may have partly completed: check what it did before you run it again."
-
-
-def rerun_note(idempotent: bool) -> str:
-    return RERUN_SAFE if idempotent else RERUN_CHECK
-
 
 # After a refusal by one of the user's rules, so the model does not try bash instead.
 DENIED_BY_RULE_HINT = "The user's rules do not allow this; do not try to do it another way."
@@ -194,19 +184,12 @@ class ToolRegistry:
             if refused is not None:
                 return refused
 
-        deadline = asyncio.timeout(tool.timeout_s)
         try:
-            async with deadline:
-                output = await self._executor.run(
-                    tool, args, self._context, call_id=call.id, turn=turn, shown=shown
-                )
-        except ToolError as exc:
+            output = await self._executor.run(
+                tool, args, self._context, call_id=call.id, turn=turn, shown=shown
+            )
+        except ToolError as exc:  # a timeout is one
             return _error(call, str(exc))
-        except TimeoutError as exc:
-            if deadline.expired():
-                timed_out = f"{tool.name} timed out after {tool.timeout_s:g}s."
-                return _error(call, f"{timed_out} {rerun_note(tool.idempotent)}")
-            return _crashed(call, tool, exc)  # the tool raised TimeoutError itself
         except Exception as exc:
             return _crashed(call, tool, exc)
         return ToolResultBlock(tool_use_id=call.id, content=self._cap(output))

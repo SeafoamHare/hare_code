@@ -1,6 +1,6 @@
 # 雲原生第 5 階段：bash 沙箱
 
-狀態：進行中，5.0 到 5.2 已合併，5.3 已在 `feat/C5-2-runner` 實作完成，等 5.4 到 5.6 也完成後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中，5.0 到 5.2 已合併，5.3 與 5.4 已在 `feat/C5-2-runner` 實作完成，等 5.5、5.6 也完成後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 與 AKS 上，AKS 由 Argo CD 從 `main` 部署（[ADR 0011](../adr/0011-gitops-with-argo-cd.md)）。
@@ -122,15 +122,15 @@
 - 掛載的路徑和現在相同（`/workspace/<session_id>/repo`），session 檔記的 workspace、模型看到的路徑都不變。
 - PVC 是 `ReadWriteOnce`，同一個節點上的多個 Pod 可以共用。目前只有一個節點，所以成立；多節點要等第 6 階段把 workspace 外部化。
 - **代價要寫明**：一個 session 可以寫滿整個 PVC，讓別人的 clone 或寫入失敗。`/data` 是另一個 PVC，對話紀錄不受影響。ADR 0009 原本把磁碟配額排在第 5 階段，改到第 6 階段和 workspace 的保留期限一起做。
-- **`HARE_SANDBOX=k8s` 時只接受 `repo`，不接受 `workspace` 路徑**，經 TCP 也一樣：任意路徑無法只掛給一個沙箱。恢復舊 session 時也套用同一條規則。
+- **`HARE_SANDBOX=k8s` 時只接受 `repo`，不接受 `workspace` 路徑**，經 TCP 也一樣：任意路徑無法只掛給一個沙箱。恢復舊 session 時也套用同一條規則，而且比對的是**這個 session 自己的 `<HARE_CLONE_DIR>/<session_id>/repo`**，不是「在 `HARE_CLONE_DIR` 底下」：舊 session 可能記著 `/workspace` 或別人的 repo，照著掛載就會讓沙箱看到所有人的檔案。
 
 ### 3.4 hare-core 的 K8s 權限
 
-- 專用的 ServiceAccount，`Role` 只有 namespace `hare` 裡 `pods` 的 `create`、`get`、`list`、`watch`、`delete`。沒有 `pods/exec`、`secrets`，也沒有任何叢集層級的權限。
+- 專用的 ServiceAccount，`Role` 只有 namespace `hare` 裡 `pods` 的 `create`、`get`、`list`、`delete`（等待用輪詢，所以不需要 `watch`）。沒有 `pods/exec`、`secrets`，也沒有任何叢集層級的權限。
 - **沙箱 Pod 不掛 ServiceAccount token**（`automountServiceAccountToken: false`）。
 - **「能建立 Pod」等於「能掛載這個 namespace 的任何 Secret 與 PVC」。** 能這樣做的只有 hare-core，而它本來就持有這些資料，所以沒有多給它東西；但 namespace `hare` 不能再放別的服務的秘密。
 - 沙箱不能放在獨立的 namespace：PVC 不能跨 namespace 掛載（3.3）。隔離靠 Pod 的設定、NetworkPolicy 與 PodSecurity `restricted`，不靠 namespace。
-- 只用到 Pod 的五個操作，用既有的 `httpx` 直接呼叫 K8s API，不加 `kubernetes` 套件。ServiceAccount token 會輪替，每次都要重新讀檔。
+- 只用到 Pod 的四個操作，用既有的 `httpx` 直接呼叫 K8s API，不加 `kubernetes` 套件。ServiceAccount token 會輪替，每次都要重新讀檔。
 
 ### 3.5 沙箱的生命週期
 
@@ -150,7 +150,12 @@
 - 達到 `HARE_SANDBOX_MAX` 時，先回收最久沒用、沒有指令在跑的沙箱；都在忙就回錯誤，說明目前已滿。
 - 沙箱回收後，`HOME` 與 `/tmp` 的內容會消失（例如 `pip install --user` 裝的套件），只有 workspace 會留下。工具的說明要告訴模型。
 - 判斷沙箱怎麼結束，看 Pod 的 `phase` 與 `reason`，再看容器的結束原因：被驅逐時，容器的狀態會是 `ContainerStatusUnknown`（M34）。
-- 沙箱建立、回收與失敗都要讓 client 看得到。用新事件還是放在工具結果裡，5.4 決定。
+- **沙箱的狀態用新事件 `sandbox.changed` 告訴 client**：`starting`、`ready`、`failed`、`stopped`，後兩者附上原因。啟動中還沒有工具結果可以放，所以不能只靠工具結果；失敗的原因則兩邊都有，模型也要知道。
+- **同一個 session 同時只建立一個**：平行的 subagent 等同一次啟動。其中一個取消不影響其他人，最後一個也取消時才放棄啟動並刪掉 Pod。建立的請求已經送出時，等它有結果再刪，否則刪除可能比建立先到。
+- **等沙箱啟動的時間不算進工具的逾時**：`write_file` 只有 30 秒，等核准時沙箱被回收的話，重建就可能用完。逾時因此由執行介面計算，從沙箱就緒之後開始；沙箱這邊再多給 5 秒，正常的 runner 會先自己回報逾時，連這都沒有才算沒有回應，刪掉 Pod。
+- **runner 開不出新行程時，會用專屬的錯誤碼告訴 hare-core**，hare-core 直接換掉沙箱，不必等逾時。
+- **`ownerReferences` 的 UID 由 hare-core 啟動時查詢自己的 Pod 得到**（Pod 名稱就是 hostname）。同時依 label 刪掉殘留的沙箱；這些做完才開始接受連線，30 秒內做不到就結束，由 K8s 重啟。
+- 執行期間也定期比對：帶有自己的 label 卻不認得的 Pod 一律刪掉，補上 K8s API 暫時連不上時沒刪成功的。
 
 **考慮過 [`kubernetes-sigs/agent-sandbox`](https://github.com/kubernetes-sigs/agent-sandbox)。** 它用 CRD 提供沙箱與預熱池。這一階段的生命週期只有建立與刪除，自己呼叫 API 就夠，也少一個要維護的 controller。M27 量到約 2 秒，也不需要它的預熱池。
 
@@ -211,7 +216,7 @@ chart 的改動合併到 `main` 就會部署，但新的映像要等更新 diges
 | 環境變數 | 預設 | 意義 |
 |---|---|---|
 | `HARE_SANDBOX` | `off` | `off`：在 hare-core 的行程裡執行；`k8s`：每個 session 一個 Pod |
-| `HARE_SANDBOX_TEMPLATE` | 空白 | Pod 範本的路徑，由 chart 以 ConfigMap 掛載；映像、資源與安全設定都寫在裡面，不寫死在程式裡 |
+| `HARE_SANDBOX_TEMPLATE` | 空白 | Pod 範本的路徑（JSON，不必多加 YAML 套件），由 chart 以 ConfigMap 掛載；映像、資源與安全設定都寫在裡面，不寫死在程式裡。要有名為 `sandbox` 的容器與名為 `workspace` 的 volume；名稱、label、token、掛載與 `ownerReferences` 由程式填入 |
 | `HARE_SANDBOX_MAX` | `3` | 同時存在的沙箱數（M29） |
 | `HARE_SANDBOX_START_TIMEOUT` | `60`（秒） | 實測約 2 秒（M27）；留時間給第一次下載映像 |
 | `HARE_SANDBOX_NETWORK_PROBE` | 空白 | runner 用來確認網路規則已生效的 `host:port`（3.7）；空白時拒絕啟動沙箱 |
@@ -239,6 +244,7 @@ src/hare_code/
   sandbox/probe.py                   確認網路規則已生效
   sandbox/client.py                  把工具呼叫送到沙箱的實作
   sandbox/pods.py                    以 httpx 呼叫 K8s API
+  sandbox/template.py                讀取 Pod 範本，填入一個沙箱的資料
   sandbox/manager.py                 每個 session 的沙箱：建立、回收、上限、孤兒
 deploy/charts/hare-core/templates/
   rbac.yaml                          ServiceAccount、Role、RoleBinding
@@ -307,14 +313,16 @@ docs/adr/0014-sessions-have-an-owner.md
 
 ### 5.4 沙箱的生命週期（`feat/C5-2-runner`，和 5.3 同一個 PR）
 
-- [ ] 呼叫 K8s API、建立與回收、數量上限、孤兒清理（3.4、3.5）。單元測試用假的 K8s API。
+- [x] 呼叫 K8s API、建立與回收、數量上限、孤兒清理（3.4、3.5）。單元測試用假的 K8s API。
       - 驗收：只聊天的 session 不建立 Pod；連續兩次呼叫用同一個 Pod。
       - 驗收：建立到一半時取消 turn 或關閉 session，不留下 Pod。
       - 驗收：K8s API 連不上時工具回錯誤，指令沒有在 hare-core 裡執行。
       - 驗收：`HARE_SANDBOX=k8s` 時，`workspace` 路徑經 TCP 也被拒絕。
-- [ ] 沙箱還在啟動時，輸入 `/<專案的 skill>` 仍能取消（5.3 實作時發現）。hare-core 處理完一個請求才讀同一條連線的下一個，而 `turn.start` 要等 skill 讀完才回覆，所以同一個 client 送的 `turn.cancel` 會排在後面；從另一條連線取消則有效。client 等回覆的預設時間也只有 5 秒，第一次下載映像時會超過。
+- [x] 沙箱還在啟動時，輸入 `/<專案的 skill>` 仍能取消（5.3 實作時發現）。hare-core 處理完一個請求才讀同一條連線的下一個，而 `turn.start` 要等 skill 讀完才回覆，所以同一個 client 送的 `turn.cancel` 會排在後面；從另一條連線取消則有效。client 等回覆的預設時間也只有 5 秒，第一次下載映像時會超過。
+      - 做法：`turn.start` 等待時，伺服器繼續讀同一條連線的下一個請求，回覆等有結果再送（JSON-RPC 的回覆本來就用 id 對應，不必照順序）；client 對帶有 `skill` 的 `turn.start` 不設期限。考慮過立即回覆、失敗時再送 `turn.failed`，但那會推翻 5.3「skill 讀不到就不開始 turn」。
       - 驗收：沙箱啟動中，用同一條連線取消，不必等沙箱就緒就生效，而且不開始 turn。
       - 驗收：沙箱啟動超過 5 秒時，client 不會把已經開始的 turn 顯示成失敗。
+- 5.4 只用假的 K8s API 測過，整合測試裡每個 Pod 是一個真的 `hare-sandbox` 行程。真的叢集留到 5.6：那時才有 RBAC、範本與 NetworkPolicy。
 
 ### 5.5 session 的擁有者（`feat/C5-2-runner`，和 5.3 同一個 PR）
 

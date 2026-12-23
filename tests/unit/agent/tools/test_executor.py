@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel, ConfigDict
+from tests.sandboxes import leased
 
 from hare_code.agent.approval import Shown, allow_all
 from hare_code.agent.events import RecordingSink, SubagentFinished
@@ -222,7 +223,7 @@ async def test_a_tool_that_does_not_say_where_it_runs_is_not_run(tmp_path: Path)
     async def nowhere() -> Endpoint:
         raise AssertionError("the sandbox was asked for")
 
-    context = sandboxed(ToolContext(tmp_path, approver=allow_all), SandboxExecutor(nowhere))
+    context = sandboxed(ToolContext(tmp_path, approver=allow_all), SandboxExecutor(leased(nowhere)))
     result = await ToolRegistry([ELSEWHERE], context).run(call())
     assert result.is_error
     assert result.content.startswith("elsewhere was not run: it does not declare where it runs")
@@ -236,7 +237,7 @@ async def test_what_is_hare_cores_runs_here_and_needs_no_sandbox(tmp_path: Path)
         return f"{args.command} {CURRENT_CALL_ID.get()}"
 
     tool = Tool("mine", "d", RunInput, mine, effect=Effect.SESSION, runs_in="core")
-    context = sandboxed(ToolContext(tmp_path), SandboxExecutor(nowhere))
+    context = sandboxed(ToolContext(tmp_path), SandboxExecutor(leased(nowhere)))
     assert (await ToolRegistry([tool], context).run(call("mine"))).content == "make t1"
 
 

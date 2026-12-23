@@ -1,6 +1,6 @@
 """hare-core's side of a sandbox: an Executor that has it run the session's tools.
 
-    executor = SandboxExecutor(locate)            # locate: where the sandbox is
+    executor = SandboxExecutor(locate)            # locate: a Lease on the sandbox
     context = sandboxed(context, executor)        # from here on, the workspace is its own
 
 Each tool says where it runs (Tool.runs_in): those of hare-core run in this process as
@@ -9,7 +9,11 @@ back to this process: when the sandbox cannot be reached, the call fails
 (docs/adr/0013-run-commands-in-a-sandbox-pod.md).
 
 One step of a call is one connection (sandbox.protocol). Cancelling the step drops the
-connection, and the runner then stops what it was doing.
+connection, and the runner then stops what it was doing. A step's time starts once the
+sandbox is there: starting one may take longer than a whole write_file is given.
+
+A sandbox that cannot be reached, stops during a call or does not answer in time is given up
+(Lease.lost): that call fails, saying why, and the next one gets a new sandbox.
 
 The model's commands run beside the runner and may have tampered with it, so what comes back
 is data from a stranger: bounded, validated, and at worst a failed call. A log line says
@@ -20,6 +24,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, replace
 from typing import IO, Any
 
@@ -31,14 +36,20 @@ from websockets.frames import CloseCode
 from hare_code.agent.approval import Shown
 from hare_code.agent.policy import Subject
 from hare_code.agent.skills import SkillFile, unreadable
-from hare_code.agent.tools.base import Tool, ToolContext, ToolError
+from hare_code.agent.tools.base import Tool, ToolContext, ToolError, rerun_note
 from hare_code.agent.tools.executor import Executor, LocalExecutor
-from hare_code.agent.tools.registry import MAX_RESULT_CHARS, rerun_note
+from hare_code.agent.tools.registry import MAX_RESULT_CHARS
 from hare_code.agent.tools.shell import BashGuard, GuardError
-from hare_code.protocol.envelope import JsonRpcError, JsonRpcRequest, parse_response
+from hare_code.protocol.envelope import (
+    JsonRpcError,
+    JsonRpcRequest,
+    JsonRpcResponse,
+    parse_response,
+)
 from hare_code.protocol.transport import MAX_LINE_BYTES
 from hare_code.protocol.transport_ws import CLIENT_LOG
 from hare_code.sandbox.protocol import (
+    CANNOT_START,
     MAX_REPLY_BYTES,
     TOOL_FAILED,
     Approved,
@@ -58,7 +69,10 @@ log = logging.getLogger(__name__)
 CONNECT_TIMEOUT_S = 5.0
 CLOSE_TIMEOUT_S = 1.0
 READ_TIMEOUT_S = 30.0
-"""For the steps that only read files. A run has its tool's own timeout, in ToolRegistry."""
+"""For the steps that only read files."""
+RUN_GRACE_S = 5.0
+"""On top of a tool's own timeout, which the runner keeps: a runner that is well answers that
+the call timed out, so only one that is not is still silent after this."""
 
 _REQUEST_ID = 1  # one request per connection
 
@@ -77,12 +91,32 @@ class Endpoint:
         return f"ws://{host}:{self.port}"
 
 
-type Locate = Callable[[], Awaitable[Endpoint]]
+@dataclass(frozen=True, slots=True)
+class Lease:
+    """The use of a sandbox for one step: it is not taken away for being idle meanwhile.
+
+    lost: called when the sandbox turned out to be of no use any more. It is given up, and
+    the next Locate starts another. Returns how it ended ("it ran out of memory"), if known.
+    """
+
+    endpoint: Endpoint
+    lost: Callable[[], Awaitable[str | None]]
+
+
+type Locate = Callable[[], AbstractAsyncContextManager[Lease]]
 """The session's sandbox, started if it has to be. ToolError when there can be none."""
 
 
 class SandboxFault(Exception):
     """The runner reported a bug of its own; ToolRegistry reports it as any tool's."""
+
+
+class _Lost(Exception):
+    """The sandbox is of no use any more. note: what the call may have done by then."""
+
+    def __init__(self, message: str, note: str = "") -> None:
+        super().__init__(message)
+        self.note = note
 
 
 class _NoGuard(BashGuard):
@@ -148,8 +182,9 @@ class SandboxExecutor:
             call_id=call_id,
             approved=None if shown is None else Approved(base=shown.base),
         )
+        limit_s = tool.timeout_s + RUN_GRACE_S
         if not tool.needs_approval:
-            return (await self._ask(step, RunReply, None, tool.idempotent)).output
+            return (await self._ask(step, RunReply, limit_s, tool.idempotent)).output
         what = {
             "session": context.shell.label if context.shell is not None else None,
             "tool": tool.name,
@@ -159,7 +194,7 @@ class SandboxExecutor:
         log.info("sandbox run", extra={**what, **given})
         started, outcome = time.monotonic(), "cancelled"
         try:
-            reply = await self._ask(step, RunReply, None, tool.idempotent)
+            reply = await self._ask(step, RunReply, limit_s, tool.idempotent)
             outcome = "ok"
             return reply.output
         except Exception:
@@ -182,7 +217,7 @@ class SandboxExecutor:
         return skills.read_from(name, SkillFile(reply.target, reply.head, reply.size))
 
     async def _ask[R: BaseModel](
-        self, step: Step, reply_model: type[R], timeout_s: float | None, idempotent: bool = True
+        self, step: Step, reply_model: type[R], timeout_s: float, idempotent: bool = True
     ) -> R:
         """The runner's reply to one step. ToolError when it says the tool failed, and when
         it cannot be reached, does not answer, or answers nonsense."""
@@ -195,14 +230,14 @@ class SandboxExecutor:
         line = request.model_dump_json()
         if len(line.encode()) > MAX_LINE_BYTES:
             raise ToolError("the call is too long to send to the sandbox")
-        endpoint = await self._locate()
+        async with self._locate() as lease:
+            try:
+                response = await _response(lease.endpoint, line, timeout_s, idempotent)
+            except _Lost as exc:
+                why = await lease.lost()
+                message = f"{exc}: {why}" if why else str(exc)
+                raise ToolError(f"{message}. {exc.note}" if exc.note else message) from None
         try:
-            async with asyncio.timeout(timeout_s):
-                raw = await _exchange(endpoint, line, idempotent)
-        except TimeoutError:
-            raise ToolError(f"the sandbox did not answer within {timeout_s:g}s") from None
-        try:
-            response = parse_response(raw)
             if response.id != _REQUEST_ID:
                 raise ValueError("a reply to another request")
             if not isinstance(response, JsonRpcError):
@@ -210,9 +245,7 @@ class SandboxExecutor:
         except ValueError as exc:  # pydantic's ValidationError is one
             shown = exc.errors(include_input=False)[:3] if isinstance(exc, ValidationError) else exc
             log.warning("bad reply from a sandbox", extra={"method": step.METHOD, "why": shown})
-            raise ToolError(
-                f"the sandbox gave an invalid answer. {rerun_note(idempotent)}"
-            ) from None
+            raise ToolError(_invalid(idempotent)) from None
         message = response.error.message
         if len(message) > MAX_RESULT_CHARS:  # ToolRegistry caps results, not errors
             message = f"{message[:MAX_RESULT_CHARS]}\n...[error truncated]"
@@ -230,6 +263,31 @@ def _in_sandbox(tool: Tool[Any]) -> bool:
     return tool.runs_in == "sandbox"
 
 
+def _invalid(idempotent: bool) -> str:
+    return f"the sandbox gave an invalid answer. {rerun_note(idempotent)}"
+
+
+async def _response(
+    endpoint: Endpoint, line: str, timeout_s: float, idempotent: bool
+) -> JsonRpcResponse:
+    """What the runner answered to one request. _Lost when the sandbox is done for."""
+    try:
+        async with asyncio.timeout(timeout_s):
+            raw = await _exchange(endpoint, line, idempotent)
+    except TimeoutError:
+        raise _Lost(
+            f"the sandbox did not answer within {timeout_s:g}s", rerun_note(idempotent)
+        ) from None
+    try:
+        response = parse_response(raw)
+    except ValueError as exc:
+        log.warning("bad reply from a sandbox: %s", type(exc).__name__)
+        raise ToolError(_invalid(idempotent)) from None
+    if isinstance(response, JsonRpcError) and response.error.code == CANNOT_START:
+        raise _Lost(f"the sandbox can start no more processes ({response.error.message[:200]})")
+    return response
+
+
 async def _exchange(endpoint: Endpoint, line: str, idempotent: bool) -> bytes:
     """Send one line and return the reply. However this ends, the connection is gone."""
     connection = await _connect(endpoint)
@@ -239,7 +297,7 @@ async def _exchange(endpoint: Endpoint, line: str, idempotent: bool) -> bytes:
     except ConnectionClosed as exc:
         if exc.sent is not None and exc.sent.code == CloseCode.MESSAGE_TOO_BIG:
             raise ToolError(f"the sandbox's answer is too long. {rerun_note(idempotent)}") from None
-        raise ToolError(f"the sandbox stopped during the call. {rerun_note(idempotent)}") from None
+        raise _Lost("the sandbox stopped during the call", rerun_note(idempotent)) from None
     except BaseException:
         connection.transport.abort()  # a cancel: at once, with no closing handshake
         raise
@@ -264,7 +322,8 @@ async def _connect(endpoint: Endpoint) -> ClientConnection:
         )
     except InvalidStatus as exc:
         status = exc.response.status_code
-        raise ToolError(f"the sandbox refused the connection (HTTP {status})") from None
+        # Not our runner, then: another Pod may have the address of one that is gone.
+        raise _Lost(f"the sandbox refused the connection (HTTP {status})") from None
     except (OSError, InvalidHandshake) as exc:  # a TimeoutError is an OSError
         log.warning("cannot reach a sandbox: %s", exc, extra={"url": endpoint.url})
-        raise ToolError("cannot reach this session's sandbox; the call was not run") from None
+        raise _Lost("cannot reach this session's sandbox; the call was not run") from None

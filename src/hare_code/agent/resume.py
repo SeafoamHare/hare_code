@@ -12,6 +12,7 @@ what its events add up to, by the loop's own rules (agent/loop.py):
     tool.started    the call began
     tool.finished   the call's result, as it went into the history
     approval.*      nothing: they come between a call's tool.started and tool.finished
+    sandbox.changed nothing: it may come there too
     subagent.*      nothing: started and finished in an agent call, or in the background
     history.cleared the same results cleared again, by compact.clear_results
     history.compacted   its summary put in again, by compact.compacted; nothing if it failed
@@ -59,6 +60,7 @@ from hare_code.agent.events import (
     HistoryCompacted,
     LLMReplied,
     Record,
+    SandboxChanged,
     SessionEvent,
     SessionResumed,
     SessionSettings,
@@ -157,7 +159,7 @@ class _Rebuild:
                 self._started.add(call.id)
             case ToolFinished(result=result):
                 self._results[result.tool_use_id] = result
-            case ApprovalRequested() | ApprovalResolved():
+            case ApprovalRequested() | ApprovalResolved() | SandboxChanged():
                 pass  # between a call's tool.started and its tool.finished
             case SubagentStarted() | SubagentFinished():
                 pass  # within an agent call, or in the background at any time

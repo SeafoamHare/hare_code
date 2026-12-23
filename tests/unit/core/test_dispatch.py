@@ -1,7 +1,7 @@
 """Dispatcher: one raw line in, one JSON-RPC response out, with the right error code per layer."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
@@ -17,6 +17,7 @@ from hare_code.protocol.envelope import (
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
+    JsonRpcResponse,
 )
 from hare_code.protocol.events import EventParams
 
@@ -35,6 +36,9 @@ class FakeConnection:
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
         pass
+
+    def answer_later(self, reply: Coroutine[Any, Any, JsonRpcResponse | None]) -> None:
+        raise NotImplementedError
 
     def drop_subscription(self, key: str) -> bool:
         return False

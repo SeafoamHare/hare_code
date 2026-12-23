@@ -31,6 +31,12 @@
 | `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | 經 WebSocket 建立或恢復的 session，`bash`、`write_file` 最多能拿到什麼（`off` < `ask` < `allow`）。`--bash allow` 超過就拒絕（`hare: --bash allow: ...`）；`HARE_BASH` 或 session 檔記下的值超過時降為這個值。TCP 不受限。見[從遠端連線](#從遠端連線)與 [ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md) |
 | `HARE_CLONE_DIR` | （空） | `hare chat --repo` 的 repo clone 到哪裡：每個 session 一個 `<這裡>/<session id>/repo`。設成空字串（預設）就不接受 `--repo`。K8s 裡是 `/workspace`。見下面的 [從 git repo 開始](#從-git-repo-開始) |
 | `HARE_CLONE_TIMEOUT` | `120` | 一次 clone 最多幾秒，超過就停下來、刪掉。`hare chat --repo` 等 session 的時間是這個值加上 `--timeout`，所以 client 那邊的值也要跟著調 |
+| `HARE_SANDBOX` | `off` | `k8s`：每個 session 的指令和檔案工具都在它自己的沙箱 Pod 裡執行（[ADR 0013](adr/0013-run-commands-in-a-sandbox-pod.md)），第一次用到才建立。這時只接受 `--repo`，不接受 workspace 路徑；恢復的 session 也必須是 `hare-core` 自己 clone 的。要同時設 `HARE_CLONE_DIR` 和下面兩個變數，而且 `hare-core` 要跑在 Pod 裡，否則不啟動。`hare chat --local` 不受影響。部署用的範本、RBAC 與網路規則還沒加進 chart |
+| `HARE_SANDBOX_TEMPLATE` | （無） | 沙箱 Pod 的範本，一個 JSON 檔：要有名為 `sandbox` 的 container 和名為 `workspace` 的 volume。啟動時讀一次 |
+| `HARE_SANDBOX_NETWORK_PROBE` | （無） | 一個只有網路規則才擋得住的 `host:port`。沙箱確認連不到它，才開始接受呼叫 |
+| `HARE_SANDBOX_MAX` | `3` | 最多同時幾個沙箱。滿了就回收閒置最久的；全都在忙，工具就回錯誤 `no sandbox is free` |
+| `HARE_SANDBOX_START_TIMEOUT` | `60` | 建立一個沙箱最多幾秒，超過就刪掉，工具回錯誤 `the sandbox did not start within ...`，後面是 Pod 在等什麼。不算進工具自己的時間 |
+| `HARE_SANDBOX_IDLE_MINUTES` | `15` | 沙箱閒置幾分鐘後刪除，下一次呼叫會再建立。只有 workspace 留著，家目錄和 `/tmp` 都不見 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_SUBAGENTS` | `true` | 新的 session 能不能把工作交給子 agent（`agent` 和 `agent_result` 工具，角色有 planner、executor、reviewer）。`false` 就關閉。恢復的 session 照它開始時的設定，所以這之前的 session 檔恢復後也沒有子 agent。`hare chat --local` 的子 agent 不能在背景跑。透過 `hare-core` 時看 `hare-core` 的設定。見 [子 agent](#子-agent) |

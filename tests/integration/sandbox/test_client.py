@@ -2,13 +2,16 @@
 no more, and hare-core's own process never does the work (docs/adr/0013)."""
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.sandboxes import at, leased
 from websockets.asyncio.server import ServerConnection, serve
 
 from hare_code.agent.approval import Approval, ApprovalRequest, allow_all
@@ -28,9 +31,10 @@ from hare_code.agent.tools.bash import BashInput, bash
 from hare_code.agent.tools.read_file import ReadFileInput, read_file
 from hare_code.agent.tools.shell import BashGuard, Shell
 from hare_code.agent.tools.write_file import WriteFileInput, write_file
+from hare_code.protocol.envelope import INTERNAL_ERROR
 from hare_code.sandbox import client
-from hare_code.sandbox.client import Endpoint, SandboxExecutor, sandboxed
-from hare_code.sandbox.protocol import MAX_REPLY_BYTES
+from hare_code.sandbox.client import Endpoint, Lease, SandboxExecutor, sandboxed
+from hare_code.sandbox.protocol import CANNOT_START, MAX_REPLY_BYTES, TOOL_FAILED
 
 type Answer = Callable[[ServerConnection, dict[str, Any]], Awaitable[None]]
 
@@ -60,6 +64,11 @@ def result(value: Any, **envelope: Any) -> str:
     return json.dumps({"jsonrpc": "2.0", "id": 1, "result": value, **envelope})
 
 
+def failure(code: int, message: str) -> str:
+    error = {"code": code, "message": message}
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "error": error})
+
+
 async def honest(connection: ServerConnection, request: dict[str, Any]) -> None:
     replies = {
         "tool.subject": {"text": "a.txt", "kind": "path"},
@@ -79,7 +88,7 @@ async def impostor() -> AsyncIterator[Impostor]:
 
 def in_sandbox(workspace: Path, impostor: Impostor, **fields: Any) -> ToolContext:
     fields = {"approver": allow_all, "shell": Shell(BashGuard(), "s-1"), **fields}
-    return sandboxed(ToolContext(workspace, **fields), SandboxExecutor(impostor.locate))
+    return sandboxed(ToolContext(workspace, **fields), SandboxExecutor(leased(impostor.locate)))
 
 
 async def call(tools: ToolRegistry, tool: str, /, **given: Any) -> ToolResultBlock:
@@ -143,7 +152,10 @@ async def test_a_step_that_gets_no_answer_ends(
     got = await call(
         ToolRegistry([READ_FILE], in_sandbox(tmp_path, impostor)), "read_file", path="a"
     )
-    assert (got.is_error, got.content) == (True, "the sandbox did not answer within 0.2s")
+    assert (got.is_error, got.content) == (
+        True,
+        "the sandbox did not answer within 0.2s. It is idempotent: running it again is safe.",
+    )
 
 
 async def test_an_endless_error_message_is_cut(tmp_path: Path, impostor: Impostor) -> None:
@@ -250,7 +262,7 @@ async def test_an_unreachable_sandbox_is_an_error_not_a_fallback(
         return Endpoint("127.0.0.1", free_port(), "t")
 
     context = ToolContext(tmp_path, approver=allow_all, shell=Shell(BashGuard(), "s-1"))
-    tools = ToolRegistry([BASH], sandboxed(context, SandboxExecutor(locate)))
+    tools = ToolRegistry([BASH], sandboxed(context, SandboxExecutor(leased(locate))))
     got = await call(tools, "bash", command="touch ran", description="d")
     assert got.content == "cannot reach this session's sandbox; the call was not run"
     assert not (tmp_path / "ran").exists()
@@ -260,9 +272,57 @@ async def test_a_sandbox_that_cannot_be_had_is_an_error(tmp_path: Path) -> None:
     async def locate() -> Endpoint:
         raise ToolError("no room for another sandbox")
 
-    tools = ToolRegistry([READ_FILE], sandboxed(ToolContext(tmp_path), SandboxExecutor(locate)))
+    tools = ToolRegistry(
+        [READ_FILE], sandboxed(ToolContext(tmp_path), SandboxExecutor(leased(locate)))
+    )
     got = await call(tools, "read_file", path="a")
     assert (got.is_error, got.content) == (True, "no room for another sandbox")
+
+
+# ---- the lease ----
+
+
+async def test_waiting_for_the_sandbox_is_not_the_tools_time(
+    tmp_path: Path, start_sandbox: Callable[..., Endpoint], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("hare_code.sandbox.client.RUN_GRACE_S", 0)
+    (tmp_path / "a.txt").write_text("one")
+    endpoint = start_sandbox(tmp_path)
+
+    async def slowly() -> Endpoint:
+        await asyncio.sleep(0.6)
+        return endpoint
+
+    tool = replace(READ_FILE, timeout_s=0.5)
+    context = sandboxed(ToolContext(tmp_path), SandboxExecutor(leased(slowly)))
+    call = ToolUseBlock(id="t1", name="read_file", input={"path": "a.txt"})
+    result = await ToolRegistry([tool], context).run(call)
+    assert (result.is_error, result.content.split()[-1]) == (False, "one")
+
+
+@pytest.mark.parametrize(
+    ("code", "given_up"), [(CANNOT_START, True), (TOOL_FAILED, False), (INTERNAL_ERROR, False)]
+)
+async def test_only_a_sandbox_that_is_done_for_is_given_up(
+    tmp_path: Path, impostor: Impostor, code: int, given_up: bool
+) -> None:
+    impostor.answer = sends(failure(code, "cannot start bash"))
+    lost: list[bool] = []
+
+    async def give_up() -> str | None:
+        lost.append(True)
+        return "it ran out of processes"
+
+    @contextlib.asynccontextmanager
+    async def lease() -> AsyncIterator[Lease]:
+        yield Lease(await impostor.locate(), give_up)
+
+    context = sandboxed(ToolContext(tmp_path), SandboxExecutor(lease))
+    call = ToolUseBlock(id="t1", name="read_file", input={"path": "a.txt"})
+    result = await ToolRegistry([READ_FILE], context).run(call)
+    assert result.is_error
+    assert lost == ([True] if given_up else [])
+    assert ("it ran out of processes" in result.content) is given_up
 
 
 # ---- skills ----
@@ -290,10 +350,7 @@ async def test_a_project_skill_is_read_in_the_sandbox_and_a_global_one_here(
     skills = SkillSet.load(skills_dir=tmp_path / "skills", workspace=workspace)
     endpoint = start_sandbox(workspace)
 
-    async def locate() -> Endpoint:
-        return endpoint
-
-    context = sandboxed(ToolContext(workspace, skills=skills), SandboxExecutor(locate))
+    context = sandboxed(ToolContext(workspace, skills=skills), SandboxExecutor(at(endpoint)))
     tools = ToolRegistry(skill_tools(), context)
     assert (await call(tools, "skill", name="theirs")).content == skills.read("theirs")
     assert (await call(tools, "skill", name="mine")).content == skills.read("mine")
@@ -315,11 +372,8 @@ async def test_a_project_skill_that_links_to_a_denied_file_is_refused(
     path.symlink_to(workspace / ".env")
     endpoint = start_sandbox(workspace)
 
-    async def locate() -> Endpoint:
-        return endpoint
-
     tools = ToolRegistry(
-        [], sandboxed(ToolContext(workspace, skills=skills), SandboxExecutor(locate))
+        [], sandboxed(ToolContext(workspace, skills=skills), SandboxExecutor(at(endpoint)))
     )
     with pytest.raises(SkillError, match=r"cannot be read now: denied by rule read_file"):
         await tools.read_skill("x")

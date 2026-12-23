@@ -39,8 +39,7 @@ from hare_code.agent.mcp.client import (
     ProtocolError,
     ServerExited,
 )
-from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
-from hare_code.agent.tools.registry import rerun_note
+from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError, rerun_note
 
 PREFIX = "mcp__"
 MAX_NAME = 64  # the tool-name rule of the Anthropic API, as Tool checks it

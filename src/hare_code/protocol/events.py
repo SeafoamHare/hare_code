@@ -206,6 +206,21 @@ class McpLoadedEvent(_Model):
     servers: tuple[McpServerInfo, ...] = Field(min_length=1)
 
 
+class SandboxChangedEvent(_Model):
+    """The session's commands and file tools run in a sandbox of its own, a Pod that is
+    started when it is first needed; only a hare-core with HARE_SANDBOX=k8s sends this. It
+    comes at any time: within a tool call, before a turn that starts with a project's skill,
+    or between turns, once the sandbox was idle for long. Not sent as the session closes."""
+
+    type: Literal["sandbox.changed"] = "sandbox.changed"
+    state: Literal["starting", "ready", "failed", "stopped"] = Field(
+        description="starting: a call waits for it; ready: it takes calls; failed: it could "
+        "not be started; stopped: it is gone, and the next call that needs one starts "
+        "another. Only the workspace outlives a sandbox"
+    )
+    detail: str | None = Field(default=None, description="Why; null for starting and ready")
+
+
 class _TurnEvent(_Model):
     turn: PositiveInt = Field(description="1 for the first turn of a session, or of a subagent")
     agent: str | None = Field(
@@ -451,6 +466,7 @@ type Event = Annotated[
     | MemoryLoadedEvent
     | SkillsLoadedEvent
     | McpLoadedEvent
+    | SandboxChangedEvent
     | TurnStartedEvent
     | LLMRequestedEvent
     | LLMRepliedEvent

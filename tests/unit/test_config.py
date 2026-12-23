@@ -107,6 +107,42 @@ def test_bad_value_names_the_variable(environ: dict[str, str], variable: str) ->
         load_config(environ)
 
 
+SANDBOXED = {
+    "HARE_SANDBOX": "k8s",
+    "HARE_CLONE_DIR": "/workspace",
+    "HARE_SANDBOX_TEMPLATE": "/etc/hare/sandbox.json",
+    "HARE_SANDBOX_NETWORK_PROBE": "10.96.0.1:443",
+}
+
+
+def test_sandboxes_are_off_unless_asked_for() -> None:
+    assert load_config({}).sandbox == "off"
+    config = load_config({**SANDBOXED, "HARE_SANDBOX": " K8S "})
+    assert (config.sandbox, config.sandbox_max) == ("k8s", 3)
+    assert (config.sandbox_start_timeout_s, config.sandbox_idle_minutes) == (60, 15)
+
+
+@pytest.mark.parametrize("name", sorted(SANDBOXED.keys() - {"HARE_SANDBOX"}))
+def test_sandboxes_need_their_settings(name: str) -> None:
+    with pytest.raises(ConfigError, match=f"HARE_SANDBOX=.*needs {name}"):
+        load_config({**SANDBOXED, name: ""})
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("HARE_SANDBOX", "docker"),
+        ("HARE_SANDBOX_NETWORK_PROBE", "10.96.0.1"),
+        ("HARE_SANDBOX_MAX", "0"),
+        ("HARE_SANDBOX_START_TIMEOUT", "0"),
+        ("HARE_SANDBOX_IDLE_MINUTES", "nan"),
+    ],
+)
+def test_a_bad_sandbox_setting_is_named(name: str, value: str) -> None:
+    with pytest.raises(ConfigError, match=name):
+        load_config({**SANDBOXED, name: value})
+
+
 # clean_env comes from tests/unit/conftest.py (shared with tests/unit/cli/test_ping.py).
 
 

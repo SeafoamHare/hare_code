@@ -14,7 +14,7 @@ from hare_code.agent.mcp.adapter import ToolOverride, adapt
 from hare_code.agent.mcp.client import McpClient
 from hare_code.agent.messages import ToolUseBlock
 from hare_code.agent.tools import Effect, ToolContext, ToolRegistry
-from hare_code.agent.tools.registry import RERUN_CHECK
+from hare_code.agent.tools.base import RERUN_CHECK
 
 SERVER = Path(__file__).parents[2] / "fixtures" / "fake_mcp_server.py"
 READ = ToolOverride(effect=Effect.READ)

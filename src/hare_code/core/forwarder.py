@@ -17,6 +17,9 @@ What a client asks for can wait, unlike what the agent emits. So the server call
 wait_for_room before it handles the next request: a client that sends many requests at
 once, each with a long replay, gets them answered as it reads instead of being dropped.
 
+Some requests are answered later (answer_later), each by a task of its own. The end of the
+connection does not end them: what a client asked for before it left is still done.
+
 The forwarder also keeps every subscription made for its connection, and ends them all
 when the connection ends however it ends: the client leaving, a write failing, the queue
 overflowing, hare-core shutting down. EventBus never drops a handler on its own, so
@@ -30,11 +33,13 @@ forwarder does not know what it is, and a hook that raises is logged, never fata
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 from hare_code.agent.events import Record
 from hare_code.agent.runner import REPLAY_BUFFER_EVENTS
 from hare_code.core.wire import event_line, to_wire
+from hare_code.protocol.envelope import JsonRpcResponse
 from hare_code.protocol.events import EventParams
 from hare_code.protocol.transport import LineWriter, as_line_writer
 
@@ -75,6 +80,7 @@ class EventForwarder:
         self._room = asyncio.Event()  # set while at most _room_limit lines are queued
         self._room.set()
         self._subscriptions: dict[str, Callable[[], None]] = {}
+        self._answering: set[asyncio.Task[None]] = set()  # kept, or they could be collected
         self._closed = False
         self._task = asyncio.get_running_loop().create_task(
             self._write_lines(), name=f"EventForwarder {peer}"
@@ -108,6 +114,20 @@ class EventForwarder:
             return
         if self._queue.qsize() > self._room_limit:
             self._room.clear()
+
+    def answer_later(self, reply: Coroutine[Any, Any, JsonRpcResponse | None]) -> None:
+        """Send the response `reply` returns, once it does. It runs up to its first wait
+        before this returns, so what it does at once comes before the next request."""
+
+        async def answer() -> None:
+            response = await reply
+            if response is not None:
+                self.send_line(response.model_dump_json().encode())
+
+        task = asyncio.Task(answer(), loop=asyncio.get_running_loop(), eager_start=True)
+        if not task.done():
+            self._answering.add(task)
+            task.add_done_callback(self._answering.discard)
 
     async def wait_for_room(self) -> None:
         """Until at most half the queue is waiting to be written, or nothing more will be."""

@@ -34,7 +34,8 @@ from hare_code.agent.mcp.client import (
 from hare_code.agent.messages import ToolUseBlock
 from hare_code.agent.policy import Policy, parse_rules
 from hare_code.agent.tools import Effect, ToolContext, ToolError, ToolRegistry
-from hare_code.agent.tools.registry import NO_RETRY_HINT, RERUN_CHECK, RERUN_SAFE
+from hare_code.agent.tools.base import RERUN_CHECK, RERUN_SAFE
+from hare_code.agent.tools.registry import NO_RETRY_HINT
 
 OBJECT = {"type": "object", "properties": {"text": {"type": "string"}}}
 

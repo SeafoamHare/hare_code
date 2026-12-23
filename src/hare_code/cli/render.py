@@ -103,6 +103,7 @@ from hare_code.protocol.events import (
     McpServerInfo,
     MemoryFile,
     MemoryLoadedEvent,
+    SandboxChangedEvent,
     SessionResumedEvent,
     SkillsLoadedEvent,
     SubagentFinishedEvent,
@@ -277,6 +278,12 @@ class TerminalRenderer:
                     if server.status == "error":
                         why = _without_server(server.name, server.error or "")
                         self._line(f"! mcp: {server.name} not started: {why}")
+            case SandboxChangedEvent(state="starting"):
+                self._line("── starting a sandbox ──")
+            case SandboxChangedEvent(state="stopped", detail=why):
+                self._line(f"── sandbox stopped: {_shorten(why or 'no reason given')} ──")
+            case SandboxChangedEvent(state="failed", detail=why):
+                self._line(f"! sandbox: {_shorten(why or 'it could not be started')}")
             case _:
                 pass  # session.started, llm.requested, and hare-core's overview events
 

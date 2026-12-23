@@ -8,8 +8,9 @@ Owns connections and framing only. It never looks inside a message: every comple
 line goes to the Dispatcher, and whatever comes back is sent as one line (nothing, for a
 notification). Each connection gets an EventForwarder, its only writer: replies and the
 events its subscriptions bring share one queue, and when the connection ends the
-forwarder ends its subscriptions. The next request is read only once that queue has room,
-so requests sent faster than their replies are read wait in the socket.
+forwarder ends its subscriptions. The next request is read once the one before is handled
+(but for those the Dispatcher answers later) and that queue has room, so requests sent
+faster than their replies are read wait in the socket.
 
 One check comes before that: a connection must open with a JSON object. Any web page can
 make the browser POST a text body to a local port, without asking and without being able
@@ -40,6 +41,7 @@ import functools
 import itertools
 import logging
 import weakref
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Literal, Protocol
@@ -141,11 +143,27 @@ class SocketServer:
         self._connections: set[asyncio.Task[object]] = set()
         self._busy: set[asyncio.Task[object]] = set()
 
-    async def start(self) -> None:
-        """Bind and start accepting. Raises OSError (e.g. EADDRINUSE) if the address is taken."""
-        self._server = await asyncio.start_server(
-            self._handle_connection, self._host, self._port, limit=MAX_LINE_BYTES
+    async def start(self, prepare: Callable[[], Awaitable[None]] | None = None) -> None:
+        """Bind and start accepting. Raises OSError (e.g. EADDRINUSE) if the address is taken.
+
+        prepare runs between the two: once the address is ours, so no other hare-core is
+        running here, and before anyone can connect. When it raises, nothing listens.
+        """
+        server = await asyncio.start_server(
+            self._handle_connection,
+            self._host,
+            self._port,
+            limit=MAX_LINE_BYTES,
+            start_serving=False,
         )
+        try:
+            if prepare is not None:
+                await prepare()
+            await server.start_serving()
+        except BaseException:
+            server.close()
+            raise
+        self._server = server
 
     @property
     def port(self) -> int:
@@ -317,7 +335,7 @@ class SocketServer:
                 self._busy.add(task)
                 try:
                     response = await self._dispatcher.handle_line(line, forwarder)
-                    if response is not None:  # None: a notification, which gets no reply
+                    if response is not None:  # None: no reply (a notification), or a later one
                         forwarder.send_line(response)
                 finally:
                     self._busy.discard(task)

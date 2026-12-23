@@ -13,7 +13,9 @@ is TURN_IN_PROGRESS, nim without its API key is LLM_UNAVAILABLE, an unusable wor
 is INVALID_PARAMS.
 
 A workspace is a path or a repo hare-core clones (ADR 0009); WebSocket connections are
-capped (ADR 0010).
+capped (ADR 0010). With sandboxes (ADR 0013) it is always such a repo, the session's own:
+that is all its sandbox is given. A session that ends has its sandbox deleted, and one is
+resumed only once no sandbox of its is left, as hare-core then reads the workspace itself.
 
 A session with bash in ask mode (session.create's `bash`, else HARE_BASH) waits before
 every command until a client answers tool.approve, or approval_timeout_s passes
@@ -83,7 +85,6 @@ from hare_code.agent.runner import (
 )
 from hare_code.agent.skills import SkillError
 from hare_code.agent.tools import ToolContext
-from hare_code.agent.tools.executor import Executor
 from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config, ToolMode
 from hare_code.core.approvals import PendingApprovals
@@ -134,6 +135,7 @@ from hare_code.protocol.envelope import (
 )
 from hare_code.protocol.events import SessionClosedEvent, SessionCreatedEvent, SessionUpdatedEvent
 from hare_code.sandbox.client import sandboxed
+from hare_code.sandbox.manager import SandboxError, SandboxManager
 
 log = logging.getLogger(__name__)
 
@@ -270,16 +272,16 @@ class SessionRegistry:
         skills_dir: Path | None = None,
         mcp: McpHub | None = None,
         cloner: GitCloner | None = None,
-        sandbox: Callable[[str], Executor] | None = None,
+        sandboxes: SandboxManager | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
 
         cloner: defaults to one into config.clone_dir, if set.
 
-        sandbox: the Executor of a session, by its id, when sessions have sandboxes (ADR
-        0013); once a session has started, hare-core leaves its workspace to that. None: every
-        tool runs in this process.
+        sandboxes: started already, when sessions have sandboxes (ADR 0013); once a session
+        has started, hare-core leaves its workspace to its sandbox. None: every tool runs in
+        this process.
 
         rules: every session's allow and deny rules (agent_setup.load_rules); hare-core
         reads them once at start, so a test gets only the built-in ones unless it says so.
@@ -311,7 +313,9 @@ class SessionRegistry:
         if cloner is None and config.clone_dir is not None:
             cloner = GitCloner(config.clone_dir, config.clone_timeout_s, config.bash_env)
         self._cloner = cloner
-        self._sandbox = sandbox
+        if config.sandbox != "off" and sandboxes is None:
+            raise ValueError("HARE_SANDBOX is on, but there are no sandboxes to run the tools in")
+        self._sandboxes = sandboxes
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -329,7 +333,7 @@ class SessionRegistry:
         )
         table.register(SessionCloseCommand.METHOD, SessionCloseCommand, self.close)
         table.register(SessionCompactCommand.METHOD, SessionCompactCommand, self.compact)
-        table.register(TurnStartCommand.METHOD, TurnStartCommand, self.start_turn)
+        table.register(TurnStartCommand.METHOD, TurnStartCommand, self.start_turn, waits=True)
         table.register(TurnCancelCommand.METHOD, TurnCancelCommand, self.cancel_turn)
         table.register(ToolApproveCommand.METHOD, ToolApproveCommand, self.approve)
 
@@ -344,6 +348,12 @@ class SessionRegistry:
             raise _bad_workspace(
                 command.workspace,
                 "over WebSocket hare-core picks the workspace: give repo, not a path",
+            )
+        if self._sandboxes is not None and command.workspace is not None:
+            raise _bad_workspace(
+                command.workspace,
+                "this hare-core runs each session in a sandbox (HARE_SANDBOX), which is given "
+                "one repo: give repo, not a path",
             )
         # Before the clone, so a refused session costs none.
         bash = self._capped(connection, "bash", command.bash, self._config.bash)
@@ -443,6 +453,8 @@ class SessionRegistry:
                     "over WebSocket only a session whose workspace hare-core cloned can be "
                     "resumed; resume this one over TCP",
                 )
+            if self._sandboxes is not None:
+                await self._ready_for_sandbox(self._sandboxes, session_id, recorded.workspace)
             try:
                 context = self._workspace(recorded.workspace)
             except RpcError as exc:
@@ -463,6 +475,27 @@ class SessionRegistry:
         except BaseException:
             recorder.close()  # _start closed it already if it got that far: harmless
             raise
+
+    async def _ready_for_sandbox(
+        self, sandboxes: SandboxManager, session_id: str, workspace: str
+    ) -> None:
+        """Before a session is resumed with a sandbox: refuse a workspace that is not its
+        own repo, and see that no sandbox is left that could change it."""
+        # Strict: a session from before may name all of clone_dir, or another one's repo.
+        if self._cloner is None or not self._cloner.owns(session_id, Path(workspace)):
+            raise _cannot_resume(
+                session_id,
+                "this hare-core runs each session in a sandbox (HARE_SANDBOX), so only a "
+                "session whose workspace it cloned can be resumed",
+            )
+        try:
+            await sandboxes.gone(session_id)
+        except SandboxError as exc:
+            raise RpcError(
+                INTERNAL_ERROR, f"cannot resume yet: {exc}", {"session_id": session_id}
+            ) from exc
+        if self._closed or session_id in self._sessions:  # meanwhile
+            raise _open(session_id)
 
     def _start(
         self,
@@ -514,10 +547,11 @@ class SessionRegistry:
             )
             skills = agent_setup.load_skills(self._skills_dir, context.workspace, self._rules)
             context = replace(context, memory=memory, skills=skills)
-            if self._sandbox is not None:  # last: the lines above read the workspace
-                context = sandboxed(context, self._sandbox(session_id))
-            mcp = self._mcp.snapshot(self._rules) if self._mcp is not None else McpSnapshot()
             bus = EventBus(last_seq=restored.last_seq if restored else 0)
+            if self._sandboxes is not None:  # last: the lines above read the workspace
+                executor = self._sandboxes.executor(session_id, context.workspace, bus)
+                context = sandboxed(context, executor)
+            mcp = self._mcp.snapshot(self._rules) if self._mcp is not None else McpSnapshot()
             runner = AgentRunner(
                 llm=llm,
                 tools=agent_setup.tool_registry(
@@ -534,6 +568,7 @@ class SessionRegistry:
                     tasks=tasks is not None,
                     bash=shell is not None,
                     write=writes,
+                    sandbox=self._sandboxes is not None,
                     memory=memory,
                     skills=skills,
                     subagents=settings.subagents,
@@ -802,6 +837,9 @@ class SessionRegistry:
         """Cancel the turn and close the file (the turn's end updates the overview), then
         announce the close."""
         await session.runner.aclose()
+        # No await since its file was closed: whoever resumes it finds the sandbox given up.
+        if self._sandboxes is not None:
+            self._sandboxes.release(session.session_id)
         self._overview.emit(session.session_id, SessionClosedEvent())
         log.info("session closed", extra={"session_id": session.session_id})
 

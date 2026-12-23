@@ -1,8 +1,10 @@
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 from hare_code.agent.events import Record
 from hare_code.core.handlers import make_ping_handler
 from hare_code.protocol.commands import PingCommand, PongResult
+from hare_code.protocol.envelope import JsonRpcResponse
 from hare_code.protocol.events import EventParams
 
 
@@ -20,6 +22,9 @@ class FakeConnection:
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
         pass
+
+    def answer_later(self, reply: Coroutine[Any, Any, JsonRpcResponse | None]) -> None:
+        raise NotImplementedError
 
     def drop_subscription(self, key: str) -> bool:
         return False

@@ -31,6 +31,7 @@ from hare_code.protocol.events import (
     MemoryFile,
     MemoryLoadedEvent,
     RoleName,
+    SandboxChangedEvent,
     SessionClosedEvent,
     SessionCreatedEvent,
     SessionResumedEvent,
@@ -172,6 +173,8 @@ SESSION_EXAMPLES: list[Event] = [
             ),
         )
     ),
+    SandboxChangedEvent(state="starting"),
+    SandboxChangedEvent(state="failed", detail="the sandbox did not start within 60s"),
     McpLoadedEvent(
         servers=(
             McpServerInfo(
@@ -272,6 +275,7 @@ def test_event_types_match_the_agent_events() -> None:
         "memory.loaded",
         "skills.loaded",
         "mcp.loaded",
+        "sandbox.changed",
         "turn.started",
         "llm.requested",
         "llm.replied",

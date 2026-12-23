@@ -20,6 +20,7 @@ from hare_code.agent.events import (
     MemoryLoaded,
     MemorySource,
     Record,
+    SandboxChanged,
     SessionResumed,
     SessionStarted,
     SkillsLoaded,
@@ -179,6 +180,8 @@ SKILLS = SkillsLoaded(
 )
 
 
+SANDBOX = SandboxChanged(state="stopped", detail="idle for 15 minutes")
+
 MCP = McpLoaded(
     servers=(
         McpServer(
@@ -205,10 +208,13 @@ MCP = McpLoaded(
 
 def test_every_agent_event_type_is_covered() -> None:
     union = typing.get_args(typing.get_args(AgentEvent.__value__)[0])
-    assert {type(e) for e in [*ONE_OF_EACH, *SESSION_EVENTS, LOADED, SKILLS, MCP]} == set(union)
+    assert {type(e) for e in [*ONE_OF_EACH, *SESSION_EVENTS, LOADED, SKILLS, MCP, SANDBOX]} == set(
+        union
+    )
 
 
 def test_mcp_loaded_carries_every_server_field_for_field() -> None:
+    assert wire_event(SANDBOX).model_dump() == SANDBOX.model_dump()
     got = wire_event(MCP)
     assert isinstance(got, wire.McpLoadedEvent)
     assert got.model_dump() == MCP.model_dump()

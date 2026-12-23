@@ -2429,6 +2429,69 @@ got from it. The session keeps those tools until it ends, even if a server lists
 
 </details>
 
+### `sandbox.changed`
+
+#### event: `SandboxChangedEvent`
+
+The session's commands and file tools run in a sandbox of its own, a Pod that is
+started when it is first needed; only a hare-core with HARE_SANDBOX=k8s sends this. It
+comes at any time: within a tool call, before a turn that starts with a project's skill,
+or between turns, once the sandbox was idle for long. Not sent as the session closes.
+
+| 欄位 | 型別 | 必填 | 預設 | 限制 |
+|---|---|---|---|---|
+| `type` | `"sandbox.changed"` | 是 | `"sandbox.changed"` |  |
+| `state` | `"starting"` \| `"ready"` \| `"failed"` \| `"stopped"` | 是 |  |  |
+| `detail` | `string` \| `null` | 否 | `null` |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "description": "The session's commands and file tools run in a sandbox of its own, a Pod that is\nstarted when it is first needed; only a hare-core with HARE_SANDBOX=k8s sends this. It\ncomes at any time: within a tool call, before a turn that starts with a project's skill,\nor between turns, once the sandbox was idle for long. Not sent as the session closes.",
+  "properties": {
+    "type": {
+      "const": "sandbox.changed",
+      "default": "sandbox.changed",
+      "title": "Type",
+      "type": "string"
+    },
+    "state": {
+      "description": "starting: a call waits for it; ready: it takes calls; failed: it could not be started; stopped: it is gone, and the next call that needs one starts another. Only the workspace outlives a sandbox",
+      "enum": [
+        "starting",
+        "ready",
+        "failed",
+        "stopped"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why; null for starting and ready",
+      "title": "Detail"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "title": "SandboxChangedEvent",
+  "type": "object"
+}
+```
+
+</details>
+
 ### `turn.started`
 
 #### event: `TurnStartedEvent`
@@ -5352,6 +5415,47 @@ session.close, or hare-core shutting down, ended the session.
       ],
       "type": "string"
     },
+    "SandboxChangedEvent": {
+      "additionalProperties": false,
+      "description": "The session's commands and file tools run in a sandbox of its own, a Pod that is\nstarted when it is first needed; only a hare-core with HARE_SANDBOX=k8s sends this. It\ncomes at any time: within a tool call, before a turn that starts with a project's skill,\nor between turns, once the sandbox was idle for long. Not sent as the session closes.",
+      "properties": {
+        "type": {
+          "const": "sandbox.changed",
+          "default": "sandbox.changed",
+          "title": "Type",
+          "type": "string"
+        },
+        "state": {
+          "description": "starting: a call waits for it; ready: it takes calls; failed: it could not be started; stopped: it is gone, and the next call that needs one starts another. Only the workspace outlives a sandbox",
+          "enum": [
+            "starting",
+            "ready",
+            "failed",
+            "stopped"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why; null for starting and ready",
+          "title": "Detail"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "SandboxChangedEvent",
+      "type": "object"
+    },
     "SessionClosedEvent": {
       "additionalProperties": false,
       "description": "session.close, or hare-core shutting down, ended the session.",
@@ -6418,6 +6522,7 @@ session.close, or hare-core shutting down, ended the session.
       "llm.requested": "#/$defs/LLMRequestedEvent",
       "mcp.loaded": "#/$defs/McpLoadedEvent",
       "memory.loaded": "#/$defs/MemoryLoadedEvent",
+      "sandbox.changed": "#/$defs/SandboxChangedEvent",
       "session.closed": "#/$defs/SessionClosedEvent",
       "session.created": "#/$defs/SessionCreatedEvent",
       "session.resumed": "#/$defs/SessionResumedEvent",
@@ -6450,6 +6555,9 @@ session.close, or hare-core shutting down, ended the session.
     },
     {
       "$ref": "#/$defs/McpLoadedEvent"
+    },
+    {
+      "$ref": "#/$defs/SandboxChangedEvent"
     },
     {
       "$ref": "#/$defs/TurnStartedEvent"

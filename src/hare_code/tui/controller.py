@@ -318,10 +318,12 @@ class TuiController:
                     command = TurnStartCommand(
                         session_id=self._watching, text=request[1], skill=request[0]
                     )
-                    return (
-                        await self._ask(TurnStartCommand.METHOD, command, TurnStartResult)
-                        is not None
+                    # patient: a project's skill may first need the session's sandbox to
+                    # start, which hare-core puts a limit on. Esc cancels it meanwhile.
+                    started = await self._ask(
+                        TurnStartCommand.METHOD, command, TurnStartResult, patient=True
                     )
+                    return started is not None
                 self._view.inform(f"unknown command {name}; /help lists them", error=True)
                 return False
         return True
@@ -564,11 +566,19 @@ class TuiController:
             await self._call(SessionCloseCommand.METHOD, command, EmptyResult)
 
     async def _call[R: BaseModel](
-        self, method: str, params: BaseModel, result: type[R], timeout: float | None = None
+        self,
+        method: str,
+        params: BaseModel,
+        result: type[R],
+        timeout: float | None = None,
+        *,
+        patient: bool = False,
     ) -> R:
+        """patient: wait for the reply as long as the connection lasts."""
         if self._client is None:
             raise AgentUnavailable(f"{method}: not connected")
-        return await self._client.call(method, params, result, timeout or self._timeout)
+        limit = None if patient else timeout or self._timeout
+        return await self._client.call(method, params, result, limit)
 
     async def _ask[R: BaseModel](
         self,
@@ -578,6 +588,7 @@ class TuiController:
         *,
         refused: str = "",
         timeout: float | None = None,
+        patient: bool = False,
     ) -> R | None:
         """_call, but a failure is shown as a notification and returns None.
 
@@ -585,7 +596,7 @@ class TuiController:
         connection is not shown here: _watch_connection says so.
         """
         try:
-            return await self._call(method, params, result, timeout)
+            return await self._call(method, params, result, timeout, patient=patient)
         except AgentUnavailable:
             pass
         except RpcCallError as exc:

@@ -1,14 +1,14 @@
 """Executor: where the parts of a tool call that may touch the workspace run.
 
 ToolRegistry decides whether a call runs: it validates the input, applies the Policy, asks
-for approval and keeps the timeout. The three steps in between that run the tool's own
+for approval. The three steps in between that run the tool's own
 code, and reading a skill, go through an Executor, so that they can run somewhere else
 than in this process
 (docs/adr/0013-run-commands-in-a-sandbox-pod.md, docs/design/cloud-native-phase5.md 3.2):
 
     subject   what the call acts on, for the Policy
     describe  what the person approving sees, and the `base` checked before writing
-    run       the call itself
+    run       the call itself, under the tool's timeout
     read_skill  a skill's instructions, for the skill tool and for a turn the user starts
               with /name
 
@@ -32,6 +32,8 @@ from hare_code.agent.tools.base import (
     CURRENT_TURN,
     Tool,
     ToolContext,
+    ToolError,
+    rerun_note,
 )
 
 
@@ -65,8 +67,9 @@ class Executor(Protocol):
         turn: int,
         shown: Shown | None,
     ) -> str:
-        """Run the call and return its output. shown: what the person approved; None: it
-        needed no approval."""
+        """Run the call and return its output; ToolError once it has run for tool.timeout_s,
+        which only the call itself uses up, not getting ready for it. shown: what the person
+        approved; None: it needed no approval."""
         ...
 
     async def read_skill(self, name: str, context: ToolContext) -> str:
@@ -102,8 +105,16 @@ class LocalExecutor:
         id_token = CURRENT_CALL_ID.set(call_id)
         turn_token = CURRENT_TURN.set(turn)
         shown_token = CURRENT_SHOWN.set(shown)
+        deadline = asyncio.timeout(tool.timeout_s)
         try:
-            return await tool.func(args, context)
+            async with deadline:
+                return await tool.func(args, context)
+        except TimeoutError:
+            if not deadline.expired():  # the tool's own
+                raise
+            raise ToolError(
+                f"{tool.name} timed out after {tool.timeout_s:g}s. {rerun_note(tool.idempotent)}"
+            ) from None
         finally:
             CURRENT_SHOWN.reset(shown_token)
             CURRENT_TURN.reset(turn_token)

@@ -1,6 +1,6 @@
 """What a WebSocket connection may not ask SessionRegistry for (ADR 0010)."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,7 @@ from hare_code.protocol.commands import (
     SessionCreatedResult,
     SessionResumeCommand,
 )
-from hare_code.protocol.envelope import INVALID_PARAMS
+from hare_code.protocol.envelope import INVALID_PARAMS, JsonRpcResponse
 from hare_code.protocol.events import EventParams
 
 REPO = {"url": "https://example.com/r.git"}
@@ -39,6 +39,9 @@ class Connection:
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
         pass
+
+    def answer_later(self, reply: Coroutine[Any, Any, JsonRpcResponse | None]) -> None:
+        raise NotImplementedError
 
     def drop_subscription(self, key: str) -> bool:
         return False
