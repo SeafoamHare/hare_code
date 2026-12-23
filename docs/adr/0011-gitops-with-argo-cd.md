@@ -1,6 +1,6 @@
 # ADR 0011：以 Argo CD 實作 GitOps（Pull 模式），以 digest 部署，CI 不持有雲端或叢集憑證
 
-- 狀態：提議中（第 4 階段計畫 5.2、5.4、5.7 實作）
+- 狀態：已採用（第 4 階段計畫 5.2、5.4、5.7 實作）
 - 日期：2026-12-22
 
 ## 背景
@@ -38,6 +38,13 @@
 5. **本機 kind 與 AKS 共用同一份 Helm chart。**
    - `deploy/charts/hare-core` 新增 `image.digest`：有值時渲染成不可變的 `repository@sha256:...`（忽略 `image.tag`），留空時沿用 `repository:tag`，讓本機 `make k8s-up` 與 CI 的 `k8s` smoke 路徑完全不受影響。
    - kind 不安裝 Argo CD，以維持 PR CI 的速度；kind 腳本與 Argo CD Application 兩處的平台元件版本以 CI 檢查確保一致。
+
+## 實作時決定的細節
+
+- **Git 要寫出 AKS 自己加上的設定。** AKS 會修改 webhook 的 `namespaceSelector`；Git 沒寫出同樣的內容時，cert-manager 一直是 `OutOfSync`，後面的 sync wave 全部停住（計畫 3.5）。
+- **digest PR 同時最多一個**，固定用 `bot/aks-digest` 分支，每次從最新的 `main` 重寫。先合併新的、再合併舊的而退版的情況不會發生（計畫 3.3）。
+- **從合併到上線不到 3 分鐘**（2026-12-23 量了四次：49 秒、2 分 3 秒、2 分 19 秒、2 分 22 秒），差別在等 Argo CD 下一次輪詢 Git 的時間。其中約 20 秒服務中斷，因為單副本的 StatefulSet 先停舊的 Pod 才建新的（[ADR 0007](0007-run-hare-core-on-kubernetes.md)）。
+  沒有設 webhook 讓 GitHub 主動通知：那要把 Argo CD 對外公開，不值得為了省一兩分鐘。
 
 ## 擋得住什麼、擋不住什麼
 

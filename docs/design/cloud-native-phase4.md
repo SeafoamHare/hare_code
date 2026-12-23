@@ -1,6 +1,6 @@
 # 雲原生第 4 階段：GitOps 與上雲（AKS）
 
-狀態：進行中（分支 `feat/C4-1-gitops`，進度見第 5 節）。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：已完成（2026-12-23，從 PR 21 開始），還沒驗證的幾項列在[第 6 節](#6-完成的定義)。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，經 Envoy Gateway 以 `wss://` 加 token 對外（[ADR 0008](../adr/0008-websocket-and-token-auth.md)），憑證由 cert-manager 的自簽 CA 簽發，client 要帶 `--ca-file`。
@@ -235,10 +235,10 @@
 
 - 控制平面 Free tier；1 個節點；預算用 `azurerm_consumption_budget_subscription` 設警示，收信地址放在不提交的 `infra/bootstrap/terraform.tfvars`。
   **預算設在訂閱層級，而且放在 `infra/bootstrap`**：節點、磁碟、LB 和公開 IP 都在 AKS 自動建立的 `MC_*` resource group，只看 `infra/aks` 自己的 resource group 會漏掉幾乎所有費用；放在 bootstrap，`cloud-down` 之後警示還在，才抓得到忘了刪的殘留資源。
-- `make cloud-stop`／`cloud-start`（`az aks stop`／`start`）：不用時把節點停掉（省 \$2.52/天 VM 費），但 Standard LB（\$0.60/天）、2 個公開 IP（\$0.24/天）與磁碟（約 \$0.22/天）仍然計費，停機狀態約剩 \$1.06/天（M25）；因此只適合隔夜暫停，多日不用直接 `make cloud-down`。
+- `az aks stop`／`start`（指令在 [RUNBOOK](../RUNBOOK.md#在-aks-上執行)，沒有另外包成 make target）：不用時把節點停掉（省 \$2.52/天 VM 費），但 Standard LB（\$0.60/天）、2 個公開 IP（\$0.24/天）與磁碟（約 \$0.22/天）仍然計費，停機狀態約剩 \$1.06/天（M25）；因此只適合隔夜暫停，多日不用直接 `make cloud-down`。
 - `make cloud-down`：`terraform destroy`，只保留 `infra/bootstrap` 的資源。完成後用 `az resource list` 確認沒有殘留，包括 AKS 自動建立的 `MC_*` resource group 裡的磁碟與 IP。
   例外是 `NetworkWatcherRG`：訂閱第一次建 VNet 時由 Azure 自動建立，不收費，檢查時略過。
-- 每天的實際花費記在 RUNBOOK。
+- 每天的花費記在 RUNBOOK，依牌價和實際的資源清單計算（M25）。
 
 ### 3.9 設定（Terraform 變數，名稱為暫定）
 
@@ -307,18 +307,18 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 ### 5.2 映像推到 GHCR
 
 - [x] 先寫 ADR 0011（GitOps：pull 模式、CI 不持有任何雲端或叢集憑證、用 digest 部署、回滾就是 `git revert`、Terraform 不在 CI 裡 apply；考慮過的替代方案：CI 跑 `helm upgrade`、Argo CD Image Updater、Flux）。
-- [ ] `release.yml`：`main` 上、路徑過濾（3.3），build → Trivy → push，輸出 digest；GHCR package 設為公開。（`.github/workflows/release.yml` 已實作，待合併到 `main` 首次推送後設為公開並完成下方 3 項線上驗收）
+- [x] `release.yml`：`main` 上、路徑過濾（3.3），build → Trivy → push，輸出 digest；GHCR package 設為公開。
 - [x] chart 加 `image.digest`；`helm lint` 和 kind smoke 照舊通過（digest 是空的）。
-      - 驗收：合併一個改到 `src/` 的 PR 之後，GHCR 上出現 `sha-<commit>`；沒有登入也拉得到。
-      - 驗收：故意引入一個 CRITICAL 弱點時，Trivy 失敗，映像沒有被推送。
-      - 驗收：只改 `deploy/` 或文件的 commit 不會觸發 release。（`deploy/` 通過：PR 23 合併後沒有觸發）
+      - 驗收：合併一個改到 `src/` 的 PR 之後，GHCR 上出現 `sha-<commit>`；沒有登入也拉得到。（通過：PR 25 合併後自動推出 `sha-bc83252`，不登入就讀得到）
+      - 驗收：故意引入一個 CRITICAL 弱點時，Trivy 失敗，映像沒有被推送。（**未測**：掃描在推送之前，失敗就會中止 job，但沒有用真的弱點試過）
+      - 驗收：只改 `deploy/` 或文件的 commit 不會觸發 release。（通過：PR 23、28、29、30 只改 `deploy/`，PR 27 只改文件、腳本和 workflow，合併後都沒有觸發）
 
 ### 5.3 Terraform
 
-- [ ] `infra/bootstrap`、`infra/aks`；`make cloud-up`（到 AKS 建好為止）、`make cloud-down`、`make cloud-kubeconfig`。Key Vault 與 identity 留到 5.5。（2026-12-22 已 `apply`，AKS `1.36.6`，建立約 6 分鐘；只剩 `make cloud-down` 的驗收）
-- [ ] CI 加 `terraform` job（`fmt -check`、`validate`、`trivy config`），並加進 branch protection 的必要檢查。（job 已實作；等它在 PR 上跑過、合併到 `main` 之後，再設為必要檢查）
+- [x] `infra/bootstrap`、`infra/aks`；`make cloud-up`（到 AKS 建好為止）、`make cloud-down`、`make cloud-kubeconfig`。Key Vault 與 identity 留到 5.5。（2026-12-22 已 `apply`，AKS `1.36.6`，建立約 6 分鐘，拆除約 5 分鐘）
+- [ ] CI 加 `terraform` job（`fmt -check`、`validate`、`trivy config`），並加進 branch protection 的必要檢查。（job 在每個 PR 上都有跑；**還沒設為必要檢查**，目前的必要檢查仍是第 3 階段的九項）
       - 驗收：從零開始 `make cloud-up` 建出叢集；馬上再 apply 一次，顯示沒有變更。（通過：兩份設定的 `plan -detailed-exitcode` 都是 0）
-      - 驗收：`make cloud-down` 之後，`az resource list` 只剩 `infra/bootstrap` 的資源（`NetworkWatcherRG` 除外，3.8）。
+      - 驗收：`make cloud-down` 之後，`az resource list` 只剩 `infra/bootstrap` 的資源（`NetworkWatcherRG` 除外，3.8）。（通過：2026-12-23 只剩 state 的 Storage Account、External Secrets 的身分和 `NetworkWatcherRG`；沒有殘留的磁碟、公開 IP，也沒有軟刪除的 Key Vault）
       - 驗收：`kubectl` 用 Entra ID 登入可以列出節點；訂閱層級的預算建立成功（`Azure for Students` 是否支援要在這時確認）。（通過：節點 `Ready`、kubeconfig 只有 `kubelogin` 的 `exec`；`Azure for Students` 支援訂閱層級的預算）
       - 驗收：state 裡找不到 admin kubeconfig，也找不到任何秘密的值。（通過：`infra/aks` 的 state 沒有任何憑證；bootstrap 的例外見 3.4）
 
@@ -331,8 +331,8 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 - [x] `check-platform-versions.sh` 與 `make deploy-check`，加進 CI 的 `k8s` job。
       - 2026-12-22 在拋棄式 kind 叢集上用同一支腳本、同一組 Application 試過（Git 來源換成本機副本）：依 wave 順序等前一波健康；四個平台 Application 都是 `Synced`／`Healthy`，`hare-core` 只等 `hare-auth`；刪掉的 Service 1 秒內建回；從 Git 移除 namespace 的檔案，namespace 與 PVC 都還在。
         沒有試到的是 AKS 與 deploy key（SSH），留給下一項。
-- [ ] 上線（需要開發者操作）：登記 deploy key → 合併到 `main` → 手動執行一次 release（`workflow_dispatch`；這個分支沒有改到映像的輸入，合併不會觸發）→ 把 digest 寫進 `deploy/envs/aks/hare-core.yaml` → `make cloud-up`。
-      - 驗收：`make cloud-up` 之後，除了查看狀態，不再下任何 `kubectl`／`helm`；`envoy-gateway`、`cert-manager`、`external-secrets`、`platform` 都是 `Synced`／`Healthy`，而且依 wave 的順序建立。（狀態與順序通過：2026-12-22 依 −3 → −2 → −1 → 0 建立；「不再下任何指令」未通過：`cert-manager` 卡住，補跑了一次 `scripts/argocd-install.sh`，修正見 3.5。合併後從零重跑再驗收）
+- [x] 上線（需要開發者操作）：登記 deploy key → 合併到 `main` → 手動執行一次 release（`workflow_dispatch`；這個分支沒有改到映像的輸入，合併不會觸發）→ 把 digest 寫進 `deploy/envs/aks/hare-core.yaml` → `make cloud-up`。
+      - 驗收：`make cloud-up` 之後，除了查看狀態，不再下任何 `kubectl`／`helm`；`envoy-gateway`、`cert-manager`、`external-secrets`、`platform` 都是 `Synced`／`Healthy`，而且依 wave 的順序建立。（狀態與順序通過：2026-12-22 依 −3 → −2 → −1 → 0 建立；「不再下任何指令」未通過：`cert-manager` 卡住，補跑了一次 `scripts/argocd-install.sh`，修正見 3.5。2026-12-23 從零重跑，通過：中途沒有補任何指令，全部 `Synced`／`Healthy`）
       - 驗收：`hare-core` 是 `Synced`，Pod 只因為缺少 `hare-auth` 而等待，沒有其他錯誤。（不再適用：5.5 先上線，`hare-auth` 已經存在，Pod 直接 `Ready`）
       - 驗收：手動刪掉 hare-core 的 Service，Argo CD 會把它建回來（selfHeal）。（通過：約 1 秒）
       - 驗收：把 `scripts/k8s-gateway.sh` 或 `deploy/argocd/apps/` 其中一邊的版本改掉，`make deploy-check` 失敗。（通過）
@@ -348,10 +348,10 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
       - 2026-12-22 在拋棄式 kind 叢集上試過：真的 Argo CD 與 External Secrets，Key Vault 換成 `fake` provider，`az` 與 `terraform` 換成替身。
         空的 Key Vault 擋住 `hare-core`，補上秘密後 13 秒內全部 `Healthy`；輪替後舊 token 得到 401，新 token 得到 `pong`；token 與金鑰不在 Application 的狀態與 `az` 的參數裡；403 會重試。
         沒有試到的是 Azure 本身（Key Vault、角色指派、Workload Identity），留給下一項。
-- [ ] 上線（需要開發者操作）：合併到 `main` → `make cloud-up`。（`infra/bootstrap` 已於 2026-12-22 套用，client ID 與 Key Vault 名稱已寫進 `deploy/`）
-      - 驗收：從零開始 `make cloud-up`，中途不用補任何指令，`hare-auth`、`hare-llm` 就由 External Secrets 建立，`platform` 是 `Healthy`，hare-core 的 Pod 是 `Ready`。（結果通過；「中途不用補任何指令」未通過，原因同 5.4，合併後重跑再驗收）
+- [x] 上線（需要開發者操作）：合併到 `main` → `make cloud-up`。（`infra/bootstrap` 已於 2026-12-22 套用，client ID 與 Key Vault 名稱已寫進 `deploy/`）
+      - 驗收：從零開始 `make cloud-up`，中途不用補任何指令，`hare-auth`、`hare-llm` 就由 External Secrets 建立，`platform` 是 `Healthy`，hare-core 的 Pod 是 `Ready`。（結果通過；「中途不用補任何指令」未通過，原因同 5.4。2026-12-23 從零重跑，通過）
       - 驗收：Git、Terraform state、Argo CD 的 Application 狀態、命令列歷史與腳本的輸出裡都找不到金鑰；token 原文只出現在產生它的那一次輸出（或 `TOKEN_OUT`）。（通過：另外查過 Argo CD 與 hare-core 的 log，以及 base64 的形式）
-      - 驗收：`make cloud-down` 再 `make cloud-up`，不改 Git，秘密照樣同步。
+      - 驗收：`make cloud-down` 再 `make cloud-up`，不改 Git，秘密照樣同步。（通過：2026-12-23 重建後兩個 ExternalSecret 都是 `SecretSynced`）
       - 驗收：照 RUNBOOK 輪替 token 之後，舊 token 得到 401，新 token 可以連。AKS 上的 Gateway 到 5.6 才有，這一步用 `kubectl port-forward pod/hare-core-0 7438:7438` 加 `ws://127.0.0.1:7438` 測：驗證 token 的是 hare-core，不是 Gateway。（通過：舊 token 得到 HTTP 401，新 token 得到 `pong`；換 token 到新 Pod 就緒約 25 秒）
 
 ### 5.6 入口、憑證與對外限制
@@ -378,18 +378,18 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 - [x] `release.yml` 的 `digest-pr` job 與 `scripts/open-digest-pr.sh`（3.3）。
       - 2026-12-22 用本機的 bare repo 和替身 `gh` 試過：第一次開 PR、再來一版就更新同一個 PR、digest 沒變就不開、輸入不對或 API 失敗就讓 job 失敗；改動只有一行，chart 用它渲染出新的 digest。沒有試到的是在 GitHub 上真的開 PR，留給下一項。
       - 2026-12-23 從 GitHub App 改成 `GITHUB_TOKEN`（3.3），同樣用 bare repo 和替身 `gh` 重新試過。
-- [ ] 上線（需要開發者操作）：照 RUNBOOK 允許 Actions 開 PR → 合併到 `main` → 手動執行一次 release（這次沒有改到映像的輸入，合併不會觸發），應該出現第一個更新 digest 的 PR；按「Approve workflows to run」之後，確認必要檢查全部執行。
+- [x] 上線（需要開發者操作）：照 RUNBOOK 允許 Actions 開 PR → 合併到 `main` → 手動執行一次 release（這次沒有改到映像的輸入，合併不會觸發），應該出現第一個更新 digest 的 PR；按「Approve workflows to run」之後，確認必要檢查全部執行。（2026-12-23 完成：第一個是 PR 28，由 `github-actions[bot]` 開啟，只改一行；按下核准之前沒有任何檢查執行，按下之後全部執行並通過）
 - [x] `scripts/smoke-cloud.sh`（`make cloud-smoke`）：對公開網域跑 `ping`、`chat --repo`、無 token 得到 401、IMDS 被擋、`rollout restart` 後 `--resume`，並確認 Pod 的 `imageID` 等於 `main` 上的 digest。（2026-12-22 在 AKS 上通過，46 秒；換成錯的 token 會失敗）
-      - 驗收（第 0 節的主要目標）：開一個只改 `deploy/envs/aks/hare-core.yaml` 一行（例如 `log.level`）的 PR，合併之後，幾分鐘內線上的 Pod 換成新設定，期間沒有人下 `kubectl`。
-      - 驗收：改 `src/` 的 PR 合併之後，自動出現更新 digest 的 PR，核准之後它的必要檢查都會執行；合併後新映像上線。
-      - 驗收：`git revert` 那個更新 digest 的 commit，Argo CD 把舊 digest 部署回去。
+      - 驗收（第 0 節的主要目標）：開一個只改 `deploy/envs/aks/hare-core.yaml` 一行（例如 `log.level`）的 PR，合併之後，幾分鐘內線上的 Pod 換成新設定，期間沒有人下 `kubectl`。（通過：PR 29 把 log level 改成 `DEBUG`，合併後 2 分 3 秒新的 Pod 就緒；PR 30 revert 回 `INFO`，2 分 22 秒。digest 都沒變，也都沒有觸發 Release）
+      - 驗收：改 `src/` 的 PR 合併之後，自動出現更新 digest 的 PR，核准之後它的必要檢查都會執行；合併後新映像上線。（分兩段通過，還沒有一次走完：PR 25 改了 `src/`，合併後自動觸發 Release，當時還沒有 `digest-pr`；PR 28 的 Release 是手動執行的，合併後 2 分 19 秒新映像就緒）
+      - 驗收：`git revert` 那個更新 digest 的 commit，Argo CD 把舊 digest 部署回去。（通過：PR 31 revert PR 28，合併後 49 秒，舊映像 `sha-31374c5` 的 Pod 就緒，兩個 PVC 沿用原來的，也沒有觸發 Release）
       - smoke **只在本機執行，不進 CI**，`workflow_dispatch` 也不行：它要叢集憑證，而 CI 不持有（3.1）；GitHub runner 的 IP 也不在允許清單裡（3.6）。
 
 ### 5.8 文件
 
-- [ ] ADR 0011、0012 的狀態改為「已採用」，補上實作時決定的細節。ADR 0007 補一段修訂。
-- [ ] RUNBOOK 加「在 AKS 上執行」：前置條件（`az`、`terraform`、`kubelogin`）、`cloud-up`、token 與 LLM 金鑰、連線、輪替、回滾、暫停與銷毀、成本表。
-- [ ] README 與[總計畫](cloud-native.md)的狀態；README 的架構圖加上雲端那一段。
+- [x] ADR 0011、0012 的狀態改為「已採用」，補上實作時決定的細節。ADR 0007 補一段修訂。
+- [x] RUNBOOK 加「在 AKS 上執行」：前置條件（`az`、`terraform`、`kubelogin`）、`cloud-up`、token 與 LLM 金鑰、連線、輪替、回滾、暫停與銷毀、成本表。
+- [x] README 與[總計畫](cloud-native.md)的狀態；README 的架構圖加上雲端那一段。
 
 ## 6. 完成的定義
 
@@ -401,12 +401,18 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 6. `make cloud-down` 之後，Azure 上只剩 `infra/bootstrap` 的資源（state 與不收費的 identity）和不收費的 `NetworkWatcherRG`；再次 `make cloud-up` 不必改 Git；每天的費用記在 RUNBOOK。
 7. PR 上的檢查（含新的 `terraform`）都通過；ADR 0011、0012、RUNBOOK、README 都更新。
 
+七項都已達成，驗收紀錄在第 5 節；其中第 1 項改 `src/` 的部分是分兩段驗證的。還沒驗證或還沒做的：
+
+- 改 `src/` 到 digest PR 出現，只分兩段驗證過（5.7）。下次改 `src/` 時順便確認。
+- 用真的 CRITICAL 弱點確認 Trivy 會擋下推送（5.2）。
+- 把 `terraform` 設為 `main` 的必要檢查（5.3）。
+
 ## 7. 風險
 
 | 風險 | 怎麼處理 |
 |---|---|
 | 帳單失控（忘了 destroy、殘留磁碟或 IP） | 訂閱層級的預算警示，`cloud-down` 後仍在；`cloud-down` 後用 `az resource list` 確認；完成的定義第 6 項 |
-| 能執行 bash 的服務放上網際網路 | token 是主要防線；來源 IP 允許清單；遠端權限上限預設 `ask`；不用時就 `cloud-stop` 或 `cloud-down` |
+| 能執行 bash 的服務放上網際網路 | token 是主要防線；來源 IP 允許清單；遠端權限上限預設 `ask`；不用時就 `make cloud-down` |
 | 模型的指令經 IMDS 拿到節點身分 | egress NetworkPolicy（M26）；hare-core 不綁任何 Azure 身分；第 5 階段的沙箱是根本解法 |
 | 更新 digest 的 PR 不觸發檢查，或觸發無限循環 | 由人按「Approve workflows to run」啟動檢查（M23）；release 的路徑過濾 |
 | kind 與 AKS 的平台元件版本漂移 | CI 的版本一致檢查 |

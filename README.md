@@ -57,6 +57,35 @@ uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file 
 安全邊界與 StatefulSet 的取捨見 [ADR 0007](docs/adr/0007-run-hare-core-on-kubernetes.md)，遠端連線的驗證、workspace 與權限上限見 [ADR 0008](docs/adr/0008-websocket-and-token-auth.md)～[0010](docs/adr/0010-remote-connections-have-a-permission-cap.md)；
 操作與排查見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行)（[從 K8s 連線](docs/RUNBOOK.md#從-k8s-連線)）；整體路線見[雲原生改造計畫](docs/design/cloud-native.md)。
 
+也可以跑在 Azure 的 AKS 上，部署完全由 Git 決定：**合併 PR 就是部署，revert 就是回滾**，幾分鐘內生效。
+
+```mermaid
+flowchart LR
+    dev["開發者"] -->|"合併 PR"| main[("main")]
+    subgraph gh["GitHub"]
+        main -->|"改了 src/"| release["Release<br/>建置、Trivy 掃描"]
+        release -->|"push"| ghcr[("GHCR")]
+        release -->|"開 PR 更新 digest"| main
+    end
+    subgraph azure["Azure（Terraform 建立）"]
+        kv[("Key Vault")]
+        subgraph aks["AKS"]
+            argo["Argo CD"]
+            eso["External Secrets"]
+            envoy["Envoy Gateway<br/>TLS、來源 IP 清單"]
+            core["hare-core<br/>驗證 token"]
+        end
+    end
+    main -.->|"拉取 deploy/"| argo
+    argo -->|"同步"| core
+    ghcr -.->|"依 digest 拉映像"| core
+    kv -.-> eso -->|"Secret"| core
+    client["hare chat"] -->|"wss://"| envoy --> core
+```
+
+CI 沒有任何 Azure 或叢集的憑證，是叢集自己來拉（[ADR 0011](docs/adr/0011-gitops-with-argo-cd.md)）。上了公網之後擋得住什麼、擋不住什麼，見 [ADR 0012](docs/adr/0012-hare-core-on-the-public-internet.md)。
+它會產生費用，所以平常是拆掉的，要用時再建立：[RUNBOOK](docs/RUNBOOK.md#在-aks-上執行)。
+
 目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 或 WebSocket 上的 JSON-RPC 2.0 連上它，
 可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
 工具有讀檔的 `read_file`、看目錄的 `list_dir`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
@@ -333,12 +362,18 @@ deploy/
   kind/cluster.yaml    本機 kind 叢集設定（節點映像固定 digest，節點 443 對應主機 127.0.0.1:8443）
   kind/cluster-smoke.yaml  make k8s-smoke 用的叢集設定（沒有 port 對應）
   gateway/             Envoy Gateway 的 Gateway 與 cert-manager 的自簽 CA、憑證
-  charts/hare-core/    Helm chart（StatefulSet、雙 PVC、ConfigMap、exec 探針、HTTPRoute、NetworkPolicy）
+  charts/hare-core/    Helm chart（StatefulSet、雙 PVC、ConfigMap、exec 探針、HTTPRoute、NetworkPolicy），kind 與 AKS 共用
+  argocd/              Argo CD 的設定與 Application（app-of-apps）
+  envs/aks/            AKS 的映像 digest、設定與秘密的來源；改這裡並合併就會部署
+infra/
+  bootstrap/           Terraform：拆掉叢集之後仍保留的 state 儲存、預算警示與身分
+  aks/                 Terraform：AKS、Key Vault 與權限
 scripts/
   gen_protocol_doc.py  產生 docs/WIRE_PROTOCOL.md
   smoke.sh             容器的端到端測試（make smoke）
   smoke-k8s.sh         本機 K8s 的端到端測試（make k8s-smoke）
   smoke-cloud.sh       AKS 上的端到端測試（make cloud-smoke）
+  cloud-*.sh           建立、連線與銷毀 AKS 環境（make cloud-up、cloud-down 等）
   open-digest-pr.sh    開「部署新映像」的 PR（Release workflow）
   k8s-gateway.sh       安裝 cert-manager、Envoy Gateway 與 deploy/gateway/（make k8s-up）
   k8s-token.sh         產生 token、把雜湊寫進 Secret（make k8s-token）

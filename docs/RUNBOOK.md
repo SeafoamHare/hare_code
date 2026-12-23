@@ -1013,6 +1013,86 @@ kubectl --context kind-hare -n hare logs hare-core-0 --previous   # 容器剛重
   uv run hare chat --port 7438 --workspace /workspace
   ```
 
+## 在 AKS 上執行
+
+叢集、平台元件和 hare-core 由 Terraform 與 Argo CD 建立（[設計](design/cloud-native-phase4.md)）。**`make cloud-up` 之後就開始計費，直到 `make cloud-down`。**
+
+### 前置條件
+
+工具：`az`、`terraform`（1.12 以上）、`kubelogin`、`kubectl`、`helm`、`uv`，以及 `az login` 登入的訂閱，帳號要是它的 Owner（要能指派角色）。
+
+這幾個檔案都不提交，缺少任何一個，`make cloud-up` 會在建立資源之前停下來：
+
+| 檔案 | 內容 |
+|---|---|
+| `infra/bootstrap/terraform.tfvars` | 每月預算與警示信箱，從 `terraform.tfvars.example` 複製。預算用訂閱的計費幣別 |
+| `infra/bootstrap/argocd-deploy-key` | Argo CD 讀 repo 的唯讀金鑰。缺少時 `make cloud-up` 會印出產生與登記的指令 |
+| `infra/bootstrap/allowed-ips` | 可以連到 hare-core 的公開 IP，一行一個 IP 或 CIDR |
+| `.env` 的 `NVIDIA_API_KEY` | LLM 金鑰，會上傳到 Key Vault |
+
+`infra/bootstrap/terraform.tfstate` 也只在本機，不要刪：`make cloud-down` 需要它。
+
+### 建立與連線
+
+```bash
+TOKEN_OUT=~/.hare/token make cloud-up
+```
+
+Terraform 會先列出要建立的東西，輸入 `yes` 才繼續。叢集約 6 分鐘建好，之後 Argo CD 約 5 分鐘把其他東西部署完。Key Vault 是新的，所以 token 也是新的；設了 `TOKEN_OUT` 就寫進檔案，不印在畫面上。
+
+`make cloud-up` 不會改你的 `~/.kube/config`，**每次重建之後都要更新一次**：
+
+```bash
+make cloud-kubeconfig
+```
+
+確認全部部署完成（六個都是 `Synced`、`Healthy`），再驗收：
+
+```bash
+kubectl --context hare-aks -n argocd get applications
+```
+
+```bash
+make cloud-smoke
+```
+
+連線不用 `--ca-file`，憑證是 Let's Encrypt 簽的。`--llm nim` 用真的模型，不加就是假的：
+
+```bash
+uv run hare chat --url wss://hare-ncnv7khy.eastasia.cloudapp.azure.com --token-file ~/.hare/token --llm nim --repo https://github.com/octocat/Hello-World.git
+```
+
+Argo CD 的畫面不對外，用 `make cloud-argocd` 開在 `https://localhost:8080`。只拿來看：在上面手動修改會被改回來，也不要按 Rollback。
+
+### 暫停、銷毀與成本
+
+| 狀態 | 每天約 | 怎麼做 |
+|---|---|---|
+| 執行中 | 3.58 美元 | |
+| 節點停機（只適合隔夜） | 1.06 美元 | `az aks stop --resource-group rg-hare --name aks-hare`，恢復時把 `stop` 換成 `start` |
+| 拆掉 | 0 | `make cloud-down` |
+
+金額依 `eastasia` 的牌價和實際的資源清單計算（[設計](design/cloud-native-phase4.md)的 M25），不含流量。停機時 Load Balancer、公開 IP 和磁碟仍然計費。
+
+**`make cloud-down` 會刪掉所有 session、記憶和 workspace**，Key Vault 也一起刪除。Terraform 會先列出要刪的東西並要求確認。結束時應該印出 `Only rg-hare-tfstate (Terraform state) is left.`；有殘留的資源會逐一列出，並以失敗結束。
+留下的 `rg-hare-tfstate`（Terraform state 與一個不收費的身分）和 `NetworkWatcherRG` 是下次重建要用的，或 Azure 自動建立的。
+
+再次 `make cloud-up` 不用改 Git，網域也不變。同一個網域每週最多簽 5 張相同的憑證，一週內重建超過 5 次會卡在憑證，`hare-core` 也不會部署。
+
+### 連不上時
+
+- **`no such host`，然後 `Cannot reach the cluster 'hare-aks'`**：kubeconfig 還指向上一個已經刪掉的叢集。執行 `make cloud-kubeconfig`。
+- **HTTP 403**：你的公開 IP 不在清單裡，家用網路的 IP 會自己換。先執行一次 `hare ping`，再從 Envoy 的 log 找出那次連線的 IP：
+
+  ```bash
+  kubectl --context hare-aks -n envoy-gateway-system logs -l gateway.envoyproxy.io/owning-gateway-name=hare -c envoy --tail=200 | grep websockets/ | tail -1 | grep -o '"x-forwarded-for":"[^"]*"'
+  ```
+
+  把 `infra/bootstrap/allowed-ips` 換成這個 IP（舊的要移除，它可能已經分給別人），再執行 `make cloud-allow-ip`。
+  log 裡其他的 IP 是網際網路上的掃描，不要加進清單。
+- **HTTP 401**：`~/.hare/token` 是重建之前的。執行 `TOKEN_OUT=~/.hare/token make cloud-token` 換一個新的，會重啟一次 hare-core。
+- **`make cloud-up` 最後說 `Envoy Gateway or the namespace hare is not in the cluster`**：等了 15 分鐘，前面的 sync wave 還沒完成，來源 IP 也還沒放行。用上面的 `get applications` 找出第一個不是 `Synced`／`Healthy` 的，再看原因：`kubectl --context hare-aks -n argocd describe application <名稱>`。解決之後執行 `make cloud-allow-ip`。
+
 ## AKS 上的秘密
 
 token 雜湊與 LLM 金鑰放在 Azure Key Vault，由 External Secrets 同步成 Secret `hare-auth`、`hare-llm`（[ADR 0012](adr/0012-hare-core-on-the-public-internet.md)、[設計](design/cloud-native-phase4.md) 3.7）。

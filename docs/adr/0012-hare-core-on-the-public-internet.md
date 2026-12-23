@@ -1,6 +1,6 @@
 # ADR 0012：hare-core 放上網際網路後的安全邊界
 
-- 狀態：提議中（第 4 階段計畫 5.5、5.6 實作）
+- 狀態：已採用（第 4 階段計畫 5.5、5.6 實作）
 - 日期：2026-12-22
 
 ## 背景
@@ -41,6 +41,15 @@
    適用於 AKS 的 API server、存放 Terraform state 的 Storage Account 和 Key Vault：三者都只接受 Entra ID 登入，並由 Azure RBAC 決定能做什麼。
    開發者的 IP 會變，鎖 IP 會把自己擋在外面。和第 1 點的差別是：這些入口背後是 Azure 的驗證與權限控管，hare-core 背後是一個能執行指令的行程。
    `trivy config` 對應的規則（`AZU-0041`、`AZU-0012`、`AZU-0013`）在程式碼裡逐一略過並註明理由，不整批關掉。
+
+## 實作時確認的事
+
+在 AKS 上實測（計畫 5.5、5.6）：
+
+- 清單以外的 IP 帶正確的 token 仍然得到 403，hare-core 的 log 沒有這次連線。Envoy 看到的是真實的客戶端 IP，因為 Service 設了 `externalTrafficPolicy: Local`。
+- 刪掉放行的規則之後，所有人都是 403；Argo CD 強制同步並 prune，也不會動到它。
+- 在 hare-core 的 Pod 裡，IMDS 與 WireServer 都逾時，`git clone` 與 LLM API 正常。`make cloud-smoke` 每次都會重新檢查 IMDS 與 WireServer。
+- 家用網路的 IP 會自己換：2026-12-23 重建叢集之後，允許清單裡還是前一天的 IP，開發者自己也得到 403。這是第 1 點預期的代價，處理方式見 [RUNBOOK](../RUNBOOK.md#在-aks-上執行)。
 
 ## 擋得住什麼、擋不住什麼
 
