@@ -68,6 +68,12 @@ class Connection(Protocol):
         """It came in over WebSocket, so its requests are capped (ADR 0010)."""
         ...
 
+    @property
+    def owner(self) -> str | None:
+        """Whose token it showed: it may use that owner's sessions only (ADR 0014). None: it
+        showed none, being local, and may use every session."""
+        ...
+
     def follow(self, session_id: str) -> Callable[[Record], None]:
         """An EventBus handler that sends that session's records to this connection."""
         ...

@@ -102,6 +102,7 @@ class Connection:
     """What a client sees of one session, and of the overview."""
 
     remote = False
+    owner: str | None = None
 
     def __init__(self, name: str = "c1") -> None:
         self.name = name

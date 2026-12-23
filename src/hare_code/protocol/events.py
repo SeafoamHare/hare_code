@@ -104,6 +104,10 @@ class _SessionSettings(_Model):
         description="Where hare-core cloned the workspace from; null when the client named "
         "the workspace"
     )
+    owner: str | None = Field(
+        description="Whose session it is: the name of the token it was created with; null "
+        "when it was created over TCP"
+    )
 
 
 class SessionStartedEvent(_SessionSettings):

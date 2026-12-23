@@ -79,7 +79,9 @@ K8S_KIND_CONFIG := deploy/kind/cluster.yaml
 K8S_AUTH_SECRET ?= hare-auth
 K8S_CA_FILE ?= hare-ca.crt
 K8S_TOKEN_ENV = CONTEXT=$(K8S_CONTEXT) NAMESPACE=$(K8S_NAMESPACE) RELEASE=$(K8S_RELEASE) \
-	SECRET=$(K8S_AUTH_SECRET)
+	SECRET=$(K8S_AUTH_SECRET) TOKEN_NAME="$(TOKEN_NAME)"
+# Whose token k8s-token and cloud-token make (docs/adr/0014-sessions-have-an-owner.md).
+TOKEN_NAME ?= default
 
 # Order matters: the Gateway before the route that attaches to it, and the token Secret
 # before the Pod that mounts it (a new one is printed once when it is missing).
@@ -104,7 +106,7 @@ k8s-up:
 	helm --kube-context $(K8S_CONTEXT) upgrade --install $(K8S_RELEASE) $(K8S_CHART) \
 		--namespace $(K8S_NAMESPACE) --set-string image.tag="$$tag" --wait --timeout 3m $(HELM_ARGS)
 
-# A new token replaces the old one; it is printed once (or written to TOKEN_OUT).
+# A new token replaces TOKEN_NAME's old one; it is printed once (or written to TOKEN_OUT).
 k8s-token:
 	@$(K8S_TOKEN_ENV) bash scripts/k8s-token.sh
 
@@ -145,9 +147,10 @@ deploy-check:
 # `az login`, never in CI, and asks before it changes anything.
 CLOUD_CONTEXT ?= hare-aks
 # Where cloud-up and cloud-token write a new token, over the old one. `make cloud-smoke`
-# reads it from there. Empty (`TOKEN_OUT= make cloud-token`) prints it instead. The k8s-*
+# reads it from there. Another person's goes to a file of its own (~/.hare/token-amy), so it
+# does not replace yours. Empty (`TOKEN_OUT= make cloud-token`) prints it instead. The k8s-*
 # targets do not use this default.
-TOKEN_OUT ?= $(HOME)/.hare/token
+TOKEN_OUT ?= $(HOME)/.hare/token$(if $(filter-out default,$(TOKEN_NAME)),-$(TOKEN_NAME))
 
 # Static checks only: no Azure credentials, no backend. CI also runs `trivy config`.
 infra-check:
@@ -160,7 +163,7 @@ infra-check:
 
 # Costs money until `make cloud-down`. A new Key Vault means a new token, in TOKEN_OUT.
 cloud-up:
-	@TOKEN_OUT="$(TOKEN_OUT)" bash scripts/cloud-up.sh
+	@TOKEN_NAME="$(TOKEN_NAME)" TOKEN_OUT="$(TOKEN_OUT)" bash scripts/cloud-up.sh
 
 cloud-down:
 	@bash scripts/cloud-down.sh
@@ -169,9 +172,10 @@ cloud-down:
 cloud-kubeconfig:
 	@CONTEXT=$(CLOUD_CONTEXT) bash scripts/cloud-kubeconfig.sh
 
-# A new token replaces the old one, in the cluster and in TOKEN_OUT.
+# A new token replaces TOKEN_NAME's old one, in the cluster and in TOKEN_OUT.
 cloud-token:
-	@CONTEXT=$(CLOUD_CONTEXT) TOKEN_OUT="$(TOKEN_OUT)" bash scripts/cloud-token.sh
+	@CONTEXT=$(CLOUD_CONTEXT) TOKEN_NAME="$(TOKEN_NAME)" TOKEN_OUT="$(TOKEN_OUT)" \
+		bash scripts/cloud-token.sh
 
 # Upload NVIDIA_API_KEY from .env.
 cloud-llm-key:

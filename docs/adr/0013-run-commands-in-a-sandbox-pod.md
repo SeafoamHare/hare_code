@@ -69,7 +69,7 @@
 | 利用 kernel 漏洞逃出容器 | **擋不住** | 和節點共用 kernel；非 root、seccomp、沒有 capability 只能縮小攻擊面 |
 | hare-core 本身被攻破 | **擋不住** | 它持有金鑰，也能建立 Pod。權限只限一個 namespace，PodSecurity 擋下特權與 hostPath |
 | MCP server 讀到金鑰與 K8s 權限 | **擋不住** | 它仍在 hare-core 的 Pod 裡。設定只來自 `/etc/hare`，預設沒有任何 server |
-| 持有 token 的人操作別人的 session，借用他的沙箱 | **這份 ADR 不處理** | session 的擁有者另寫 ADR 0014 |
+| 持有 token 的人操作別人的 session，借用他的沙箱 | **這份 ADR 不處理** | session 的擁有者見 [ADR 0014](0014-sessions-have-an-owner.md) |
 
 **所以沙箱限制的是核准之後會發生什麼，不能取代核准。**
 

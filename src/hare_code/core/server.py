@@ -50,7 +50,7 @@ from websockets.asyncio.server import Server as WsServer
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
 
-from hare_code.core.auth import WsGate
+from hare_code.core.auth import Identity, WsGate
 from hare_code.core.dispatch import Dispatcher
 from hare_code.core.forwarder import EventForwarder
 from hare_code.protocol.transport import (
@@ -75,19 +75,25 @@ class Peer:
     """Who is on the other end of a connection.
 
     address: the client's (host, port), as the socket gives it.
-    principal: for WebSocket with tokens, the token it showed (core.auth); else None.
+    principal, owner: for WebSocket with tokens, which token it showed, and whose that is
+    (core.auth); else None.
     """
 
     address: object
     transport: Transport
     principal: str | None = None
+    owner: str | None = None
 
     def __str__(self) -> str:
         address = self.address
         if isinstance(address, tuple) and len(address) >= 2:
             address = f"{address[0]}:{address[1]}"
         text = f"{address}" if self.transport == "tcp" else f"ws {address}"
-        return text if self.principal is None else f"{text} as {self.principal}"
+        if self.principal is None:
+            return text
+        if self.owner in (None, self.principal):  # a token without a name
+            return f"{text} as {self.principal}"
+        return f"{text} as {self.owner} ({self.principal})"
 
 
 class LineTap(Protocol):
@@ -135,7 +141,7 @@ class SocketServer:
         self._ws_server: WsServer | None = None
         self._gate = WsGate()
         # What the handshake found, for the handler that runs once it succeeded.
-        self._principals: weakref.WeakKeyDictionary[ServerConnection, str] = (
+        self._admitted: weakref.WeakKeyDictionary[ServerConnection, Identity | None] = (
             weakref.WeakKeyDictionary()
         )
         self._closing = False
@@ -273,8 +279,7 @@ class SocketServer:
             request.headers.get("Origin"), request.headers.get("Authorization")
         )
         if verdict.status is None:
-            if verdict.principal is not None:
-                self._principals[connection] = verdict.principal
+            self._admitted[connection] = verdict.identity
             return None
         log.warning(
             "refused a WebSocket handshake from %s: %s",
@@ -291,7 +296,14 @@ class SocketServer:
 
     async def _handle_websocket(self, connection: ServerConnection) -> None:
         """websockets' handler for each connection whose handshake succeeded."""
-        peer = Peer(connection.remote_address, "ws", self._principals.pop(connection, None))
+        # No default: without an owner a connection may use every session, so one the gate
+        # said nothing about must fail here.
+        who = self._admitted.pop(connection)
+        peer = (
+            Peer(connection.remote_address, "ws")
+            if who is None
+            else Peer(connection.remote_address, "ws", who.principal, who.owner)
+        )
         await self._serve(WsLineReader(connection), WsLineWriter(connection), peer)
 
     async def _serve(self, reader: LineReader, writer: LineWriter, peer: Peer) -> None:
@@ -309,12 +321,18 @@ class SocketServer:
             peer=peer,
             name=conn,
             remote=peer.transport == "ws",
+            owner=peer.owner,
             on_written=functools.partial(self._tap.line, conn, "out"),
         )
         log.info(
             "connection opened: %s",
             peer,
-            extra={"conn": conn, "transport": peer.transport, "principal": peer.principal},
+            extra={
+                "conn": conn,
+                "transport": peer.transport,
+                "principal": peer.principal,
+                "owner": peer.owner,
+            },
         )
         self._tap.opened(conn, peer)
         opened = False  # has a first line that is a JSON object arrived?

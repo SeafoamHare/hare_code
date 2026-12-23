@@ -100,6 +100,8 @@ class SessionSettings(_Model):
     has no such field: its session had none, and goes on without them.
     repo: the repo hare-core cloned into the workspace; None when the client named the
     workspace (and in every file from before repos).
+    owner: whose session it is (docs/adr/0014-sessions-have-an-owner.md); None when it was
+    created over a local connection, which shows no token (and in every file from before).
     The system prompt is not kept: it is made again from these, by the code of the day.
     """
 
@@ -113,6 +115,7 @@ class SessionSettings(_Model):
     task_list: str | None
     subagents: bool = False
     repo: ClonedRepo | None = None
+    owner: str | None = None
 
     def settings(self) -> "SessionSettings":
         """Only the settings, without the event's type."""

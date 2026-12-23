@@ -412,6 +412,18 @@ def open_to_resume(path: Path, *, tail_size: int) -> tuple[JsonlRecorder, Restor
     return recorder, restored
 
 
+def recorded_owner(path: Path) -> str | None:
+    """Whose session the file at `path` is, from its first record alone, without the lock.
+    None when it does not say, or cannot be read."""
+    try:
+        first = next(read_records(path), None)
+    except (OSError, RecordFileError, UnicodeDecodeError):
+        return None
+    if first is None or not isinstance(first.event, SessionStarted):
+        return None
+    return first.event.owner
+
+
 def _end_last_line(path: Path) -> None:
     """Make the file end with a whole line, so the next record starts a line of its own.
 

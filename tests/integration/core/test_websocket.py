@@ -144,6 +144,7 @@ class Spy:
     def __init__(self) -> None:
         self.lines: list[bytes] = []
         self.opened: list[Peer] = []
+        self.connections: list[Connection] = []
         table = DispatchTable()
 
         async def ping(_: PingCommand, __: Connection) -> PongResult:
@@ -154,6 +155,7 @@ class Spy:
 
     async def handle_line(self, line: bytes, connection: Connection) -> bytes | None:
         self.lines.append(line)
+        self.connections.append(connection)
         return await self._dispatcher.handle_line(line, connection)
 
 
@@ -274,6 +276,39 @@ async def test_the_token_lets_the_connection_in_as_its_principal(
     # websockets logs the handshake's headers at DEBUG: neither end may let it.
     assert TOKEN not in all_logs.text
     assert "Authorization" not in all_logs.text
+
+
+async def test_a_named_token_s_connection_has_its_owner(
+    spy: Spy, all_logs: pytest.LogCaptureFixture
+) -> None:
+    server = SocketServer(spy, port=0, tap=SpyTap(spy))  # type: ignore[arg-type]
+    await server.start()
+    gate = WsGate(TokenSet({hash_token(TOKEN): "amy"}))
+    await server.start_websocket("127.0.0.1", 0, gate)
+    try:
+        ws = WsEndpoint(url_of(server), token=TOKEN)
+        async with await RpcClient.connect("", 0, ws=ws) as client:
+            await client.call(PingCommand.METHOD, PingCommand(), PongResult)
+    finally:
+        await server.close()
+
+    assert [peer.owner for peer in spy.opened] == ["amy"]
+    assert [c.owner for c in spy.connections] == ["amy"]
+    assert f"as amy ({hash_token(TOKEN)[:8]})" in all_logs.text
+
+
+async def test_without_tokens_or_over_tcp_a_connection_has_no_owner(spy: Spy) -> None:
+    server = SocketServer(spy, port=0, tap=SpyTap(spy))  # type: ignore[arg-type]
+    await server.start()
+    await server.start_websocket("127.0.0.1", 0)
+    try:
+        for ws in (WsEndpoint(url_of(server)), None):
+            async with await RpcClient.connect("127.0.0.1", server.port, ws=ws) as client:
+                await client.call(PingCommand.METHOD, PingCommand(), PongResult)
+    finally:
+        await server.close()
+
+    assert [(c.remote, c.owner) for c in spy.connections] == [(True, None), (False, None)]
 
 
 async def test_an_allowed_origin_with_the_token_gets_in(guarded: SocketServer) -> None:

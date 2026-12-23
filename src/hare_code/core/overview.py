@@ -7,8 +7,9 @@
 The counterpart of a session's EventBus (hare_code.agent.events) for the whole daemon:
 it numbers its own events (seq, from 1) and stamps their time. It carries wire events,
 summaries only, so they go out as they are; a session's bus carries the agent's own
-events, which core.wire translates. SessionRegistry owns the one OverviewBus and is
-the only one to emit on it.
+events, which core.wire translates. SessionRegistry owns them, and is the only one to emit:
+one bus has every session, for local connections, and one more for each owner has theirs
+(ADR 0014). A bus each, not a filter, so that no gap in seq tells of other people's sessions.
 """
 
 import logging

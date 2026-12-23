@@ -126,6 +126,7 @@ SETTINGS = dict[str, typing.Any](
         "ref": None,
         "commit": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
     },
+    owner="amy",
 )
 SESSION_EVENTS: list[AgentEvent] = [
     SessionStarted.model_validate(SETTINGS),

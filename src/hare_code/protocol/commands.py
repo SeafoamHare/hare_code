@@ -62,11 +62,12 @@ class CoreSubscribedResult(_Payload):
     """Every session at the moment of subscribing; events carry each change from here on.
 
     There is no separate session.list: a session created between a list and a subscribe
-    would be in neither.
+    would be in neither. A connection that showed a token gets its owner's sessions only,
+    with a seq of their own.
     """
 
     last_seq: NonNegativeInt = Field(
-        description="seq of hare-core's last overview event; 0 when none"
+        description="seq of the last event of this overview; 0 when none"
     )
     # list, not tuple: results are validated from decoded JSON, where strict mode
     # rejects a list for a tuple field.
@@ -112,7 +113,7 @@ class SessionCreateCommand(_Payload):
 
     Over WebSocket, workspace is refused, and bash and write get at most
     HARE_REMOTE_BASH_MAX and HARE_REMOTE_WRITE_MAX: asking for more is INVALID_PARAMS, a
-    default above the cap is lowered to it.
+    default above the cap is lowered to it. The session belongs to the token's owner.
 
     There is no API key field on purpose: keys live only in hare-core's environment.
     """
@@ -161,7 +162,7 @@ class SessionResumeCommand(_Payload):
     The session keeps its id, its workspace, its task list and its file, and the history
     the model saw (docs/design/session-resume.md). A cloned workspace is not cloned again.
     Over WebSocket, only a cloned workspace is resumed, and bash and write are capped as in
-    session.create.
+    session.create; with a token, only its owner's sessions are.
 
     Its other settings are the recorded ones: a null field keeps the recorded value,
     unlike in session.create, where null means hare-core's default. Approvals given with

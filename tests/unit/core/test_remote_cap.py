@@ -27,6 +27,7 @@ REPO = {"url": "https://example.com/r.git"}
 
 class Connection:
     name = "c1"
+    owner: str | None = None
 
     def __init__(self, remote: bool) -> None:
         self.remote = remote

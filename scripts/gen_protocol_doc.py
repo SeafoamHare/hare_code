@@ -54,7 +54,7 @@ ERROR_CODES = [
     ("METHOD_NOT_FOUND", "`method` 沒有註冊；`data.method` 是收到的名稱"),
     ("INVALID_PARAMS", "`params` 不符合該方法的 params 模型；`data` 列出出錯的欄位"),
     ("INTERNAL_ERROR", "handler 內部失敗；細節只寫進 agent 的 log"),
-    ("SESSION_NOT_FOUND", "`session_id` 不存在或已經關閉"),
+    ("SESSION_NOT_FOUND", "`session_id` 不存在、已經關閉，或是別人的"),
     ("TURN_IN_PROGRESS", "這個 session 已經有 turn 在執行，或正在壓縮（`session.compact`）"),
     ("LLM_UNAVAILABLE", "選了 `nim`，但 agent 沒有 `NVIDIA_API_KEY`"),
     (
@@ -148,12 +148,16 @@ def render() -> str:
         "- 經 WebSocket 的連線是**遠端連線**，能要求的比 TCP 少：`session.create` 不接受 `workspace`，"
         "只能用 `repo`；`bash`、`write` 不超過 agent 的 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`；"
         "`session.resume` 一樣受限（見各方法的說明）。",
+        "- 帶 token 的連線只碰得到**同一個擁有者**的 session：雜湊檔的一行是 `<雜湊> <名字>`，"
+        "名字就是擁有者。別人的 session 一律回 `SESSION_NOT_FOUND`，總覽裡也沒有；總覽的 `seq` "
+        "每個擁有者各自編號（[ADR 0014](adr/0014-sessions-have-an-owner.md)）。TCP 不受這個限制。",
         "",
         "### 兩者共通",
         "",
         "- 連線的第一則訊息必須是 JSON 物件（以 `{` 開頭），否則 agent 回一個錯誤就斷線，"
         "後面的內容都不執行。這是為了擋下網頁透過瀏覽器送來的 HTTP 請求。",
-        "- 同一條連線上的請求依序處理，回應順序與請求相同。",
+        "- 同一條連線上的請求依序處理，回應順序與請求相同。例外是 `turn.start`：帶有專案的 `skill` "
+        "時可能要等沙箱啟動，後面的請求（例如 `turn.cancel`）不等它，所以要用 `id` 對應回應。",
         "- agent 隨時可能在回應之間送出事件（見「事件」），client 要依每一則訊息的形狀分辨兩者。",
         "- 設計理由：[ADR 0001](adr/0001-use-json-rpc-2.md)、[ADR 0002](adr/0002-tcp-ndjson-transport.md)、"
         "[ADR 0008](adr/0008-websocket-and-token-auth.md)、"

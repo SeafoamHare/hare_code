@@ -27,6 +27,7 @@ class FakeConnection:
 
     name = "c1"
     remote = False
+    owner: str | None = None
 
     def follow(self, session_id: str) -> Callable[[Record], None]:
         return lambda record: None

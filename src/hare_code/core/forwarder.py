@@ -61,6 +61,7 @@ class EventForwarder:
         peer: object = None,
         name: str = "?",
         remote: bool = False,
+        owner: str | None = None,
         max_pending: int = MAX_PENDING_LINES,
         on_written: Callable[[bytes], None] | None = None,
     ) -> None:
@@ -73,6 +74,7 @@ class EventForwarder:
         self._peer = peer
         self._name = name
         self._remote = remote
+        self._owner = owner
         self._on_written = on_written
         # None is the last item: it tells the writer task to stop.
         self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=max_pending)
@@ -93,6 +95,10 @@ class EventForwarder:
     @property
     def remote(self) -> bool:
         return self._remote
+
+    @property
+    def owner(self) -> str | None:
+        return self._owner
 
     @property
     def closed(self) -> bool:

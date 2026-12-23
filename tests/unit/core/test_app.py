@@ -18,7 +18,7 @@ from hare_code.core.app import (
     make_sandboxes,
     warn_if_non_loopback,
 )
-from hare_code.core.auth import TokenFileError, hash_token
+from hare_code.core.auth import Identity, TokenFileError, hash_token
 from hare_code.core.dispatch import DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
@@ -159,7 +159,9 @@ def test_a_tokens_file_makes_the_gate_ask_for_a_token(tmp_path: Path) -> None:
 
     assert gate is not None
     assert gate.needs_token
-    assert gate.check(None, "Bearer t").principal == hash_token("t")[:8]
+    assert gate.check(None, "Bearer t").identity == Identity(
+        hash_token("t")[:8], hash_token("t")[:8]
+    )
 
 
 def test_a_tokens_file_that_cannot_be_read_stops_the_start(tmp_path: Path) -> None:

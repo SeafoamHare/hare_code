@@ -139,6 +139,7 @@ SESSION_EXAMPLES: list[Event] = [
             ref="master",
             commit="7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
         ),
+        owner="amy",
     ),
     SessionResumedEvent(
         workspace="/work",
@@ -150,6 +151,7 @@ SESSION_EXAMPLES: list[Event] = [
         task_list=None,
         subagents=False,
         repo=None,
+        owner=None,
     ),
     SkillsLoadedEvent(
         sources=(

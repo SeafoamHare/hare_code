@@ -107,9 +107,9 @@ class Config(BaseModel):
     host: str = Field(default=DEFAULT_HOST, min_length=1)
     port: int = Field(default=DEFAULT_PORT, ge=0, le=65535)
     # WebSocket (docs/adr/0008-websocket-and-token-auth.md). tokens_file: the hashes of the
-    # tokens that may connect, one per line (core.auth), read when hare-core starts. None
-    # (the default, or set to empty): no token is asked for, allowed on loopback only.
-    # Before ws_host, whose check reads it.
+    # tokens that may connect, one per line, and whose each is (core.auth), read when
+    # hare-core starts. None (the default, or set to empty): no token is asked for, allowed
+    # on loopback only. Before ws_host, whose check reads it.
     tokens_file: Path | None = None
     # The Origin values a WebSocket handshake may carry, comma-separated: browsers send one,
     # command-line clients do not. Empty (the default): a handshake with an Origin is refused.

@@ -80,6 +80,7 @@ class FakeConnection:
 
     name = "c1"
     remote = False  # over TCP; a test sets True for WebSocket
+    owner: str | None = None  # a test sets a name for a token's
 
     def __init__(self) -> None:
         self.records: list[Record] = []
@@ -1660,7 +1661,7 @@ def test_the_summary_counts_the_root_s_turns_and_waits_for_any_agent() -> None:
     )
     from hare_code.core.sessions import _Session
 
-    session = _Session("s1", cast(Any, None), cast(Any, None), cast(Any, None), "/w", "llm")
+    session = _Session("s1", None, cast(Any, None), cast(Any, None), cast(Any, None), "/w", "llm")
     states: list[tuple[str, int]] = []
 
     def seen(event: AgentEvent) -> None:

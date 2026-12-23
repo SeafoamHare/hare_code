@@ -30,7 +30,7 @@ ADR 0008 讓持有 token 的人從叢集外連進來，但 token 只回答「是
 4. **`session.resume` 一樣受限。** 經 WebSocket 恢復時，模式套用上限；記下的 workspace 必須在 clone 根目錄底下，否則拒絕。
    不然恢復一個本機建立、workspace 指向任意路徑或設成 `allow` 的 session，就能繞過第 2、3 點。
 5. **判斷集中在 `SessionRegistry` 一個地方**，建立與恢復 session 都經過它，不散在各個 handler。
-6. **這一階段假設只有一位使用者。** 持有 token 的人都是同一個人，所以 session 仍然共用，任何通過驗證的連線都能送 `tool.approve`、訂閱所有 session。
+6. **這一階段假設只有一位使用者。**（已由 [ADR 0014](0014-sessions-have-an-owner.md) 取代） 持有 token 的人都是同一個人，所以 session 仍然共用，任何通過驗證的連線都能送 `tool.approve`、訂閱所有 session。
 
 7. **client 明確要求超過上限時回錯誤；預設值或 session 檔記下的值超過上限時降為上限。**（5.5 實作時決定）
    - 明確要求 `bash: allow` 卻只拿到 `ask`，client 會以為不用核准，結果每個指令都停下來等；回 `INVALID_PARAMS`（`data` 是 `{"bash": "allow", "error": "... HARE_REMOTE_BASH_MAX"}`），`hare chat` 印成 `hare: --bash allow: ...`，使用者知道要找伺服器管理者。
@@ -47,7 +47,7 @@ ADR 0008 讓持有 token 的人從叢集外連進來，但 token 只回答「是
 | client 自稱是本機或送出偽造的來源欄位 | 擋得住 | 來源由監聽器決定，不看 client 的欄位 |
 | repo 的 `HARE.md` 或 skill 叫模型執行或寫入東西 | **擋不住，只能攔下來** | 預設上限是 `ask`，每次執行或寫入都要人同意 |
 | 持有 token 的人自己按下同意 | **擋不住** | 核准防的是模型，不是使用者 |
-| 外洩的 token 被用來回答其他 session 的核准 | **擋不住** | 假設只有一位使用者，session 共用；第 5 階段綁定 `principal` |
+| 外洩的 token 被用來回答其他 session 的核准 | **擋不住** | 假設只有一位使用者，session 共用。第 5 階段起，外洩的 token 只碰得到同一個名字的 session（[ADR 0014](0014-sessions-have-an-owner.md)） |
 | 模型的指令連 `127.0.0.1:7437`，以 TCP 的權限建立 `allow` 的 session | **擋不住** | 同 Pod，和 ADR 0007、0008 相同；第 5 階段的沙箱把指令移出這個 Pod |
 
 ## 考慮過的其他做法
@@ -70,6 +70,6 @@ ADR 0008 讓持有 token 的人從叢集外連進來，但 token 只回答「是
 
 | 延後的事 | 什麼時候需要 |
 |---|---|
-| session 綁定 `principal`，只有擁有者能核准、訂閱 | 多人共用時（第 5 階段） |
-| 依身分或角色給不同的上限 | 改用 OIDC 時（第 5 階段） |
+| session 只有擁有者能核准、訂閱 | 已在第 5 階段加入，綁定名字而不是 `principal`（[ADR 0014](0014-sessions-have-an-owner.md)） |
+| 依身分或角色給不同的上限 | 改用 OIDC 時（延到第 6 階段，理由見 ADR 0014） |
 | 模型的指令連不到 TCP | 每個 session 一個沙箱 Pod 時（第 5 階段） |

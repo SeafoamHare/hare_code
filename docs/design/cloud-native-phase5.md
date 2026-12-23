@@ -1,6 +1,6 @@
 # 雲原生第 5 階段：bash 沙箱
 
-狀態：進行中，5.0 到 5.2 已合併，5.3 與 5.4 已在 `feat/C5-2-runner` 實作完成，等 5.5、5.6 也完成後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中，5.0 到 5.2 已合併，5.3 到 5.5 已在 `feat/C5-2-runner` 實作完成，等 5.6 也完成後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 與 AKS 上，AKS 由 Argo CD 從 `main` 部署（[ADR 0011](../adr/0011-gitops-with-argo-cd.md)）。
@@ -201,6 +201,11 @@ namespace `hare` 先加一條**套用到所有 Pod 的預設拒絕**，再各自
 - 沒有記錄擁有者的舊 session，經 WebSocket 不能恢復，只能經 TCP。
 - 本機 TCP 不受限制，留給管理使用：在 K8s 上，連得到它就代表已經有 K8s 的權限（ADR 0008）。
 - **記憶也要分開。** 全域記憶會載入每個 session 的 system prompt；共用的話，一個人存下的內容會變成對另一個人的模型下的指示。經 WebSocket 建立的 session 使用 `<HARE_MEMORY_DIR>/owners/<名字>`。
+- 理由與擋不住的情況見 [ADR 0014](../adr/0014-sessions-have-an-owner.md)。實作時另外決定：
+  - 總覽每個擁有者各自編號 `seq`；共用的話，跳號會透露別人正在使用。
+  - 記憶看 session 的擁有者，不看目前的連線，所以經 TCP 恢復別人的 session 時，用的仍是他的記憶。
+  - 沒有設定 token 的 WebSocket 只能聽 loopback，和 TCP 一樣不受限制。
+  - `make k8s-token`、`make cloud-token` 的名字是 `TOKEN_NAME`（預設 `default`），只換掉同名的 token；替 `default` 產生時，沒有名字的舊 token 也一起換掉。
 - **OIDC 延到第 6 階段。** ADR 0008、0010 把它排在第 5 階段，但它解決的是「怎麼發身分」，和沙箱無關；有了擁有者的概念之後，OIDC 只是換一個名字的來源。
 
 ### 3.9 上線順序
@@ -326,8 +331,8 @@ docs/adr/0014-sessions-have-an-owner.md
 
 ### 5.5 session 的擁有者（`feat/C5-2-runner`，和 5.3 同一個 PR）
 
-- [ ] 先寫 ADR 0014：為什麼綁名字而不是 `principal`、為什麼記憶要分開、為什麼 OIDC 延後。
-- [ ] 雜湊檔加上名字、session 記下擁有者、記憶分開（3.8）；`make k8s-token`、`make cloud-token` 可以指定名字。
+- [x] 先寫 [ADR 0014](../adr/0014-sessions-have-an-owner.md)：為什麼綁名字而不是 `principal`、為什麼記憶要分開、為什麼 OIDC 延後。
+- [x] 雜湊檔加上名字、session 記下擁有者、記憶分開（3.8）；`make k8s-token`、`make cloud-token` 可以指定名字。
       - 驗收：兩個名字的 token 互相看不到、操作不了對方的 session，也不能替對方回答核准。
       - 驗收：同一個名字換了新 token，仍然能恢復自己的 session。
       - 驗收：舊格式的雜湊檔照常可用。
