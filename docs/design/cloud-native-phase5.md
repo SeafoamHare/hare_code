@@ -235,7 +235,7 @@ docs/adr/0014-sessions-have-an-owner.md
 ### 5.0 收尾第 4 階段（`docs/C5-0-plan`）
 
 - [x] 合併 [PR 33](https://github.com/SeafoamHare/hare_code/pull/33)（AKS 的新 token 存成檔案）。5.5 也會改 `cloud-token.sh`，先合併可以避免衝突。
-- [ ] 把 `terraform` 設為 `main` 的必要檢查（第 4 階段 5.3 留下的）。
+- [x] 把 `terraform` 設為 `main` 的必要檢查（第 4 階段 5.3 留下的）。
 - [x] 提交這份計畫，等 5.1 的結果填回後一起合併。
 
 ### 5.1 實測（`docs/C5-0-plan`，和 5.0 同一個 PR）
