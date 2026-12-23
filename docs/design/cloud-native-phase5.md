@@ -1,6 +1,6 @@
 # 雲原生第 5 階段：bash 沙箱
 
-狀態：進行中，5.0 到 5.2 已合併，5.3 到 5.5 已在 `feat/C5-2-runner` 實作完成，等 5.6 也完成後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中，5.0 到 5.2 已合併，5.3 到 5.5 與 5.6 的 chart 已在 `feat/C5-2-runner` 實作完成，等 5.6 其餘的項目也完成後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 與 AKS 上，AKS 由 Argo CD 從 `main` 部署（[ADR 0011](../adr/0011-gitops-with-argo-cd.md)）。
@@ -340,7 +340,13 @@ docs/adr/0014-sessions-have-an-owner.md
 
 ### 5.6 Chart、網路、節點與驗收腳本（`feat/C5-2-runner`，和 5.3 同一個 PR）
 
-- [ ] RBAC、Pod 範本、`PriorityClass`、`ResourceQuota`、NetworkPolicy，以 `sandbox.enabled` 開關，預設關閉（3.9）。
+- [x] RBAC、Pod 範本、`PriorityClass`、`ResourceQuota`、NetworkPolicy，以 `sandbox.enabled` 開關，預設關閉（3.9）。實作時決定：
+      - `ResourceQuota` 的 Pod 數是 `sandbox.max` 的兩倍。配額在 Pod 消失之後才釋放，設成剛好相等時，回收一個再建立一個可能被拒絕。
+      - 沙箱用 `podAffinity` 限定和 hare-core 同一個節點（3.3），所以不會排到掛不上 PVC 的節點。
+      - 打開沙箱卻關掉 `networkPolicy.enabled` 時，chart 直接報錯：沒有規則，沙箱永遠不會就緒。
+      - 給模型指令的變數寫在 `sandbox.env`，chart 同時把名稱填進 `HARE_BASH_ENV`。
+      - `PriorityClass` 不屬於任何 namespace，所以名稱帶上 namespace。
+      - 已在拋棄式 kind 叢集手動測過（2026-12-23）：關閉時 chart 的輸出和之前逐字相同；打開時三個 session 同時在各自的沙箱執行，沙箱連不到 hare-core、K8s API 與 IMDS。AKS 還沒測。
 - [ ] kind 與 AKS 的行程數上限。
       - 驗收：`sandbox.enabled: false` 時，chart 產生的 StatefulSet 和第 4 階段相同，沒有 ServiceAccount token。
       - 驗收：打開之後，`kubectl auth can-i` 顯示 hare-core 只能操作 namespace `hare` 的 Pod，不能讀 Secret，也不能 `exec`。檢查 `exec` 要用 `--subresource=exec`：寫成 `pods/exec` 會被當成名叫 `exec` 的 Pod，永遠顯示 `yes`。

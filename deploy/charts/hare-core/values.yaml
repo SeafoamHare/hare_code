@@ -82,3 +82,41 @@ remote:
 # session.create's `repo` clones into /workspace/<session_id>/repo (ADR 0009).
 clone:
   timeoutSeconds: 120
+
+# Each session's commands and file tools run in a Pod of its own (ADR 0013,
+# docs/design/cloud-native-phase5.md 3.5-3.7). Off: they run in hare-core's Pod. On, hare-core
+# gets a ServiceAccount that may create and delete Pods in this namespace, every Pod of the
+# namespace that no rule covers loses its network, and sessions take --repo only.
+sandbox:
+  enabled: false
+  # host:port that only the network rules keep a sandbox from; a sandbox takes no call until
+  # it cannot reach it. kind: the Kubernetes API. Not on AKS, where that is a public address
+  # sandboxes may reach (see deploy/envs/aks/hare-core.yaml).
+  networkProbe: kubernetes.default.svc:443
+  max: 3 # at once; the longest idle one makes room
+  startTimeoutSeconds: 60
+  idleMinutes: 15
+  # Sandboxes reach the public internet on ports 80 and 443, but neither these nor
+  # networkPolicy.blockedCIDRs. Do not list a range twice or within another.
+  privateCIDRs:
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+  # Variables for the model's commands, which can read them: no secrets.
+  env: {}
+  # Stronger isolation, where the nodes have it (Kata, gVisor).
+  runtimeClassName: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  # Lost with the sandbox. One that writes more is evicted, about a minute later.
+  storage:
+    home:
+      sizeLimit: 1Gi
+    tmp:
+      sizeLimit: 1Gi

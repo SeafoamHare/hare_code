@@ -140,7 +140,9 @@ k8s-smoke:
 # versions, which are written once for each.
 deploy-check:
 	helm lint --strict $(K8S_CHART)
+	helm lint --strict $(K8S_CHART) --set sandbox.enabled=true
 	helm lint --strict $(K8S_CHART) --values deploy/envs/aks/hare-core.yaml
+	helm lint --strict $(K8S_CHART) --values deploy/envs/aks/hare-core.yaml --set sandbox.enabled=true
 	bash scripts/check-platform-versions.sh
 
 # Azure lifecycle (docs/design/cloud-native-phase4.md). Terraform runs with your own

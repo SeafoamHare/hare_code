@@ -14,10 +14,19 @@ spec:
     metadata:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if .Values.sandbox.enabled }}
+        checksum/sandbox: {{ include "hare-core.sandboxPod" . | sha256sum }}
+        {{- end }}
       labels:
         {{- include "hare-core.labels" . | nindent 8 }}
     spec:
+      {{- if .Values.sandbox.enabled }}
+      # To start and delete sandboxes (rbac.yaml).
+      serviceAccountName: {{ include "hare-core.fullname" . }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       # Prevent K8s <SERVICE>_PORT=tcp://... injection into HARE_PORT.
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
@@ -87,6 +96,20 @@ spec:
             - name: HARE_REMOTE_WRITE_MAX
               value: {{ .Values.remote.writeMax | quote }}
             {{- end }}
+            {{- if .Values.sandbox.enabled }}
+            - name: HARE_SANDBOX
+              value: "k8s"
+            - name: HARE_SANDBOX_TEMPLATE
+              value: "/etc/hare-sandbox/pod.json"
+            - name: HARE_SANDBOX_NETWORK_PROBE
+              value: {{ required "sandbox.networkProbe is required" .Values.sandbox.networkProbe | quote }}
+            - name: HARE_SANDBOX_MAX
+              value: {{ .Values.sandbox.max | quote }}
+            - name: HARE_SANDBOX_START_TIMEOUT
+              value: {{ .Values.sandbox.startTimeoutSeconds | quote }}
+            - name: HARE_SANDBOX_IDLE_MINUTES
+              value: {{ .Values.sandbox.idleMinutes | quote }}
+            {{- end }}
             {{- if .Values.llm.existingSecret }}
             - name: NVIDIA_API_KEY
               valueFrom:
@@ -154,6 +177,11 @@ spec:
               mountPath: /etc/hare-auth
               readOnly: true
             {{- end }}
+            {{- if .Values.sandbox.enabled }}
+            - name: sandbox
+              mountPath: /etc/hare-sandbox
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -168,6 +196,11 @@ spec:
             items:
               - key: {{ .Values.auth.secretKey | quote }}
                 path: tokens
+        {{- end }}
+        {{- if .Values.sandbox.enabled }}
+        - name: sandbox
+          configMap:
+            name: {{ include "hare-core.fullname" . }}-sandbox
         {{- end }}
         - name: tmp
           emptyDir:

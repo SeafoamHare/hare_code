@@ -1,0 +1,39 @@
+{{- if .Values.sandbox.enabled }}
+# What hare-core may ask of the Kubernetes API: the Pods of its own namespace, to start and
+# delete sandboxes (docs/design/cloud-native-phase5.md 3.4). No exec, no Secrets. Creating a
+# Pod is still enough to mount any Secret or PVC here, so keep nothing of others in this
+# namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "hare-core.fullname" . }}
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+automountServiceAccountToken: false # hare-core's Pod asks for it; no other gets it by default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "hare-core.fullname" . }}-sandboxes
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "hare-core.fullname" . }}-sandboxes
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "hare-core.fullname" . }}-sandboxes
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "hare-core.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
