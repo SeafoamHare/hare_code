@@ -5,7 +5,7 @@ image:
   repository: ghcr.io/seafoamhare/hare-core
   # The Release workflow opens a PR that changes this line (scripts/open-digest-pr.sh). To
   # roll back, revert that PR.
-  digest: sha256:2b1edee9722936fe75546c4f539d0d5b9882d230419d2439d5e15b21d5aa2c70 # sha-da305a5
+  digest: sha256:f3ad38416141378412d79e37410e6a5243eae821da3c70a202dc70eb35657f81 # sha-31374c5
 
 storage:
   data:
