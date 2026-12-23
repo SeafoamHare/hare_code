@@ -121,7 +121,7 @@ def _link(path: Path, shown: str, workspace: Path) -> str:
     return f"{shown} -> {target}"
 
 
-def subject(args: ListDirInput, ctx: ToolContext) -> Subject:
+async def subject(args: ListDirInput, ctx: ToolContext) -> Subject:
     return ctx.path_subject(args.path)
 
 

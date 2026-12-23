@@ -40,7 +40,7 @@ async def run_skill(args: SkillInput, ctx: ToolContext) -> str:
         raise ToolError(str(exc)) from None
 
 
-def subject(args: SkillInput, ctx: ToolContext) -> Subject:
+async def subject(args: SkillInput, ctx: ToolContext) -> Subject:
     return Subject(args.name.strip(), "skill")
 
 

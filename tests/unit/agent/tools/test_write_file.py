@@ -259,7 +259,7 @@ async def test_git_s_own_files_are_refused_even_without_the_built_in_rule(
     assert approver.asked == []
 
 
-def test_the_subject_is_where_the_file_really_is(workspace: Path) -> None:
+async def test_the_subject_is_where_the_file_really_is(workspace: Path) -> None:
     (workspace / "src").mkdir()
     (workspace / "real.txt").write_text("x")
     (workspace / "link.txt").symlink_to(workspace / "real.txt")
@@ -273,7 +273,7 @@ def test_the_subject_is_where_the_file_really_is(workspace: Path) -> None:
         args = WRITE_FILE.params_model.model_validate(
             {"path": given, "content": "x", "description": "d"}
         )
-        assert WRITE_FILE.subject(args, context) == Subject(subject, "path")
+        assert await WRITE_FILE.subject(args, context) == Subject(subject, "path")
 
 
 async def test_a_file_too_large_to_show_is_not_overwritten(

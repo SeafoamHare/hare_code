@@ -200,10 +200,12 @@ async def test_invalid_input(
 @pytest.mark.parametrize(
     ("given", "subject"), [("README.md", "README.md"), ("src/../.env", ".env"), ("./.env", ".env")]
 )
-def test_the_subject_is_where_the_file_really_is(tmp_path: Path, given: str, subject: str) -> None:
+async def test_the_subject_is_where_the_file_really_is(
+    tmp_path: Path, given: str, subject: str
+) -> None:
     assert READ_FILE.subject is not None
     args = READ_FILE.params_model.model_validate({"path": given})
-    assert READ_FILE.subject(args, ToolContext(tmp_path)) == Subject(subject, "path")
+    assert await READ_FILE.subject(args, ToolContext(tmp_path)) == Subject(subject, "path")
 
 
 async def test_dot_env_is_refused_by_the_built_in_rule_whatever_the_path(tmp_path: Path) -> None:

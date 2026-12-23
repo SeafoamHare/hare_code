@@ -78,7 +78,7 @@ async def agent_result(args: AgentResultInput, ctx: ToolContext) -> str:
     return await ctx.subagents.result(args.id, wait=args.wait)
 
 
-def subject(args: AgentInput, ctx: ToolContext) -> Subject:
+async def subject(args: AgentInput, ctx: ToolContext) -> Subject:
     return Subject(args.role, "role")
 
 

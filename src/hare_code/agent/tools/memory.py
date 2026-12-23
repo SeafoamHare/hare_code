@@ -140,7 +140,7 @@ def _text(target: Path, shown: str) -> str:
         raise ToolError(f"{shown} is not UTF-8 text") from None
 
 
-def read_subject(args: MemoryReadInput, ctx: ToolContext) -> Subject:
+async def read_subject(args: MemoryReadInput, ctx: ToolContext) -> Subject:
     return Subject(_where(args.path, ctx, file=False).shown, "memory")
 
 
@@ -324,7 +324,7 @@ def _done(args: MemoryWriteInput, plan: _Plan) -> str:
             return f"created {shown}: {lines} lines{note}"
 
 
-def write_subject(args: MemoryWriteInput, ctx: ToolContext) -> Subject:
+async def write_subject(args: MemoryWriteInput, ctx: ToolContext) -> Subject:
     return Subject(_where(args.path, ctx, file=True).shown, "memory")
 
 

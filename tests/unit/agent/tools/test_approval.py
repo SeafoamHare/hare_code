@@ -316,7 +316,7 @@ async def describe_counted(args: RunInput, ctx: ToolContext) -> Shown:
     return await describe_risky(args, ctx)
 
 
-def as_command(args: RunInput, _: ToolContext) -> Subject:
+async def as_command(args: RunInput, _: ToolContext) -> Subject:
     if args.command == "nowhere":
         raise ToolError("path is outside the workspace: nowhere")
     return Subject(args.command, "command")

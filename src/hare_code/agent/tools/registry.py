@@ -18,6 +18,9 @@ sees what went wrong and can try again:
 6. cap the output at max_result_chars  ...[output truncated: 1234 more characters not shown]
 
 Step 6 is a last line of defence; tools should page their own output (read_file does).
+The tool's own code (its subject, what the approver is shown, the call itself) runs
+through the context's Executor (agent/tools/executor.py); all the rest is done here.
+
 CancelledError is not caught: cancelling a turn still cancels the tool, or the wait for
 its approval.
 
@@ -42,20 +45,18 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from hare_code.agent.approval import DENIED, Approval, ApprovalRequest, Shown
 from hare_code.agent.messages import INVALID_ARGUMENTS_KEY, ToolResultBlock, ToolUseBlock
 from hare_code.agent.policy import Ruling, Subject, call_key
 from hare_code.agent.tools.base import (
-    CURRENT_CALL_ID,
-    CURRENT_SHOWN,
-    CURRENT_TURN,
     Tool,
     ToolContext,
     ToolError,
     ToolSpec,
 )
+from hare_code.agent.tools.executor import Executor, LocalExecutor
 
 if TYPE_CHECKING:
     from hare_code.agent.events import EventSink
@@ -96,6 +97,7 @@ class ToolRegistry:
     ) -> None:
         self._tools: dict[str, Tool[Any]] = {}
         self._context = context
+        self._executor: Executor = context.executor or LocalExecutor()
         self._max_result_chars = max_result_chars
         for tool in tools:
             self.register(tool)
@@ -136,7 +138,7 @@ class ToolRegistry:
             return _error(call, f"invalid input for {tool.name}: {_describe(exc)}")
 
         try:
-            subject = tool.subject(args, self._context) if tool.subject is not None else None
+            subject = await self._executor.subject(tool, args, self._context)
         except ToolError as exc:
             return _error(call, str(exc))
         except Exception as exc:
@@ -153,7 +155,7 @@ class ToolRegistry:
             from hare_code.agent import events as agent_events
 
             try:
-                shown = await self._describe(tool, args, call)
+                shown = await self._executor.describe(tool, args, self._context) or _as_json(call)
             except ToolError as exc:  # it cannot succeed: say so, and ask nobody
                 return _error(call, str(exc))
             except Exception as exc:
@@ -164,12 +166,11 @@ class ToolRegistry:
                 return refused
 
         deadline = asyncio.timeout(tool.timeout_s)
-        token = CURRENT_CALL_ID.set(call.id)
-        turn_token = CURRENT_TURN.set(turn)
-        shown_token = CURRENT_SHOWN.set(shown)
         try:
             async with deadline:
-                output = await tool.func(args, self._context)
+                output = await self._executor.run(
+                    tool, args, self._context, call_id=call.id, turn=turn, shown=shown
+                )
         except ToolError as exc:
             return _error(call, str(exc))
         except TimeoutError as exc:
@@ -179,16 +180,7 @@ class ToolRegistry:
             return _crashed(call, tool, exc)  # the tool raised TimeoutError itself
         except Exception as exc:
             return _crashed(call, tool, exc)
-        finally:
-            CURRENT_SHOWN.reset(shown_token)
-            CURRENT_TURN.reset(turn_token)
-            CURRENT_CALL_ID.reset(token)
         return ToolResultBlock(tool_use_id=call.id, content=self._cap(output))
-
-    async def _describe(self, tool: Tool[Any], args: BaseModel, call: ToolUseBlock) -> Shown:
-        if tool.describe is None:
-            return _as_json(call)
-        return await tool.describe(args, self._context)
 
     async def _approve(
         self,

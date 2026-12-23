@@ -41,21 +41,22 @@ if TYPE_CHECKING:  # agent.memory reaches agent.llm, which imports this package
     from hare_code.agent.memory import Memory
     from hare_code.agent.skills import SkillSet
     from hare_code.agent.subagents.spawner import Spawner  # it imports this package
+    from hare_code.agent.tools.executor import Executor  # it imports this module
 
 # The tool-name rule of the Anthropic API.
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 
 CURRENT_CALL_ID: ContextVar[str] = ContextVar("current_call_id", default="-")
-"""The id of the tool call running in this task, set by ToolRegistry.run (bash puts it in
+"""The id of the tool call running in this task, set by LocalExecutor (bash puts it in
 HARE_BASH_RUN)."""
 
 CURRENT_TURN: ContextVar[int] = ContextVar("current_turn", default=1)
-"""The turn of the tool call running in this task, set by ToolRegistry.run with
+"""The turn of the tool call running in this task, set by LocalExecutor with
 CURRENT_CALL_ID (the agent tool names it in subagent.started)."""
 
 CURRENT_SHOWN: ContextVar[Shown | None] = ContextVar("current_shown", default=None)
 """What the person approved for the call running in this task (None: it needed no
-approval), set by ToolRegistry.run; write_file checks its `base` before writing."""
+approval), set by LocalExecutor; write_file checks its `base` before writing."""
 
 
 class Effect(IntEnum):
@@ -120,6 +121,9 @@ class ToolContext:
 
     `subagents` starts this agent's subagents (agent/subagents/spawner.py); the agent tool
     needs it. None: this agent cannot start any.
+
+    `executor` is where the tools' own code runs (agent/tools/executor.py). None: in this
+    process.
     """
 
     workspace: Path
@@ -130,6 +134,7 @@ class ToolContext:
     memory: "Memory | None" = None
     subagents: "Spawner | None" = None
     skills: "SkillSet | None" = None
+    executor: "Executor | None" = None
 
     def __post_init__(self) -> None:
         resolved = self.workspace.resolve()
@@ -196,7 +201,7 @@ class Tool[I: BaseModel]:
     idempotent: bool = False
     timeout_s: float = 30.0
     describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
-    subject: Callable[[I, "ToolContext"], Subject] | None = None
+    subject: Callable[[I, "ToolContext"], Awaitable[Subject]] | None = None
     input_schema: dict[str, JsonValue] | None = field(default=None, hash=False)
 
     def __post_init__(self) -> None:

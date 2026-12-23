@@ -157,9 +157,11 @@ def test_guard_list() -> None:
     assert read_groups(lines) == {200, 300}
 
 
-def test_the_subject_is_the_whole_command_as_it_runs(tmp_path: Path) -> None:
+async def test_the_subject_is_the_whole_command_as_it_runs(tmp_path: Path) -> None:
     assert BASH.subject is not None
     args = BASH.params_model.model_validate(
         {"command": "git status && make", "description": "check"}
     )
-    assert BASH.subject(args, ToolContext(tmp_path)) == Subject("git status && make", "command")
+    assert await BASH.subject(args, ToolContext(tmp_path)) == Subject(
+        "git status && make", "command"
+    )

@@ -174,10 +174,10 @@ async def test_depth_out_of_range_is_invalid_input(registry: ToolRegistry, depth
 
 
 @pytest.mark.parametrize(("given", "subject"), [(".", "."), ("src/..", "."), ("./src", "src")])
-def test_the_subject_is_the_directory_relative_to_the_workspace(
+async def test_the_subject_is_the_directory_relative_to_the_workspace(
     tmp_path: Path, given: str, subject: str
 ) -> None:
     (tmp_path / "src").mkdir()
     assert LIST_DIR.subject is not None
     args = LIST_DIR.params_model.model_validate({"path": given})
-    assert LIST_DIR.subject(args, ToolContext(tmp_path)) == Subject(subject, "path")
+    assert await LIST_DIR.subject(args, ToolContext(tmp_path)) == Subject(subject, "path")
