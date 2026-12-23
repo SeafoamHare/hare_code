@@ -1042,36 +1042,32 @@ token 雜湊與 LLM 金鑰放在 Azure Key Vault，由 External Secrets 同步�
 | 要做什麼 | 怎麼做 |
 |---|---|
 | 換設定 | 開 PR 改 `deploy/envs/aks/hare-core.yaml`，例如加上 `log: {level: DEBUG}`，合併 |
-| 上新版本 | 改到映像輸入的 PR 合併後，Release workflow 會開（或更新）一個 `chore: deploy hare-core sha-... on AKS` 的 PR，合併它 |
+| 上新版本 | 改到映像輸入的 PR 合併後，Release workflow 會開（或更新）一個 `chore: deploy hare-core sha-... on AKS` 的 PR。確認它只改一行 digest，按 **Approve workflows to run**，檢查通過後合併 |
 | 回滾 | revert 那個 PR 並合併。不要用 Argo CD UI 的 Rollback：它會關掉自動同步 |
 | 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線 |
 
 `make cloud-smoke` 只能在允許清單裡的機器上跑，token 讀 `~/.hare/token`（或 `TOKEN_FILE=<檔案>`）。它說 Pod 跑的不是 `main` 的 digest 時，多半是 Argo CD 還沒同步，等幾分鐘再試。
 
-### 建立開 PR 用的 GitHub App
+### 允許 Release 開 PR
 
-只做一次。用 `GITHUB_TOKEN` 開的 PR 不會觸發必要檢查，所以需要一個 App：
+只做一次。Release 用內建的 `GITHUB_TOKEN` 開 PR，不需要另外的金鑰，但 repo 預設不允許 Actions 開 PR。
+到 Settings → Actions → General → Workflow permissions，勾選 Allow GitHub Actions to create and approve pull requests，或執行：
 
-1. GitHub → Settings → Developer settings → GitHub Apps → New GitHub App。名稱自訂，取消勾選 Webhook 的 Active，安裝範圍選 Only on this account。
-2. Repository permissions 只給兩項：Contents 與 Pull requests，都是 Read and write。
-3. 建立後產生一把 private key（下載 `.pem`），再到 Install App，只裝在 `hare_code`。
-4. 把 Client ID 和私鑰交給 Actions，然後刪掉下載的 `.pem`：
+```bash
+gh api -X PUT repos/SeafoamHare/hare_code/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
+```
 
-   ```bash
-   gh variable set RELEASE_APP_CLIENT_ID --body <Client ID>
-   gh secret set RELEASE_APP_PRIVATE_KEY < <下載的 .pem>
-   ```
+上面那個預設權限維持 `read`：需要寫入的只有 `digest-pr` job，它自己在 `release.yml` 裡宣告。
+這個設定也讓 Actions 能核准 PR，所以不要把「`main` 要求一次核准」當成擋住 workflow 的防線。
 
-5. 在 repo 的 Settings → Branches，讓 `main` 要求核准，否則拿到私鑰的人可以自己合併並部署（[ADR 0011](adr/0011-gitops-with-argo-cd.md)）。勾選 Require approvals（1 次），以及：
-   - Dismiss stale pull request approvals when new commits are pushed：核准之後再推的 commit 要重新核准。
-   - Require approval of the most recent reviewable push：App 不能推 commit 到別人的 PR，再自己核准。
+再執行一次 Release，確認它開出 PR，而且按下 Approve workflows to run 之後，必要檢查都有跑：
 
-   你不能核准自己的 PR，所以合併自己的 PR 時要用管理員權限略過這條規則；App 開的 PR 照常核准。
-6. 執行一次 Release，確認它開出 PR，而且必要檢查有跑：`gh workflow run release.yml`。
+```bash
+gh workflow run release.yml
+```
 
-換私鑰時重做第 3、4 步，再到 App 的頁面刪掉舊的那把。
-
-懷疑私鑰外洩時，先到 App 的安裝頁面 Suspend，已經換出的 token 也會失效；只刪私鑰的話，它們最長還能用 1 小時。接著刪掉私鑰，檢查 `main` 最近的 commit 和 PR，再決定要不要更換 token 與 LLM 金鑰。
+- **`digest-pr` 失敗，說 `GitHub Actions is not permitted to create or approve pull requests`**：上面的設定沒有打開。映像已經推上去了，打開後重跑失敗的 job 就好。
+- **PR 的必要檢查一直沒有開始**：還沒有人按 Approve workflows to run。PR 每次換成新的版本，都要再按一次。
 
 ## 從遠端連線
 
