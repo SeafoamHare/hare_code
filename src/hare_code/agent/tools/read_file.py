@@ -115,4 +115,5 @@ READ_FILE = Tool(
     effect=Effect.READ,
     idempotent=True,
     subject=subject,
+    runs_in="sandbox",
 )

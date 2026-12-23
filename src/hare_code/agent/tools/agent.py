@@ -97,6 +97,7 @@ AGENT = Tool(
     idempotent=False,
     timeout_s=SUBAGENT_TIMEOUT_S,
     subject=subject,
+    runs_in="core",
 )
 
 
@@ -111,4 +112,5 @@ AGENT_RESULT = Tool(
     effect=Effect.READ,
     idempotent=True,
     timeout_s=SUBAGENT_TIMEOUT_S,
+    runs_in="core",
 )

@@ -1,6 +1,7 @@
 """list_dir through the registry: the line format, order, limits, and every error the model sees."""
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -20,8 +21,8 @@ def workspace(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def registry(workspace: Path) -> ToolRegistry:
-    return ToolRegistry([LIST_DIR], ToolContext(workspace))
+def registry(workspace: Path, placed: Callable[[ToolContext], ToolContext]) -> ToolRegistry:
+    return ToolRegistry([LIST_DIR], placed(ToolContext(workspace)))
 
 
 async def ls(registry: ToolRegistry, **tool_input: JsonValue) -> str:

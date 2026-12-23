@@ -152,4 +152,6 @@ BASH = Tool(
     timeout_s=BACKSTOP_TIMEOUT_S,
     describe=describe,
     subject=subject,
+    runs_in="sandbox",
+    input_only=True,
 )

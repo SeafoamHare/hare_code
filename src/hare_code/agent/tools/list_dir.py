@@ -139,4 +139,5 @@ LIST_DIR = Tool(
     effect=Effect.READ,
     idempotent=True,
     subject=subject,
+    runs_in="sandbox",
 )

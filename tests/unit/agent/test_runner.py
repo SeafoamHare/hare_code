@@ -39,6 +39,7 @@ from hare_code.agent.recorder import JsonlRecorder, read_records
 from hare_code.agent.runner import AgentRunner, RunnerClosedError, TurnInProgressError
 from hare_code.agent.skills import SkillError, SkillSet
 from hare_code.agent.tools import ToolContext, ToolRegistry, ToolSpec, default_tools, skill_tools
+from hare_code.agent.tools.executor import LocalExecutor
 
 SYSTEM = "You are hare."
 
@@ -101,7 +102,7 @@ def hanging(tools: ToolRegistry, llm: HangingLLM | None = None) -> AgentRunner:
 
 async def run(runner: AgentRunner, *texts: str) -> None:
     for text in texts:
-        runner.start_turn(text)
+        await runner.start_turn(text)
         await runner.wait()
 
 
@@ -113,7 +114,7 @@ async def test_start_turn_returns_once_the_turn_has_started(tools: ToolRegistry)
     seen = Collect()
     runner.subscribe(seen)
 
-    turn = runner.start_turn("hi")
+    turn = await runner.start_turn("hi")
 
     # No await yet, and turn.started is already out: a cancel now still gets turn.cancelled.
     assert turn == 1
@@ -127,7 +128,7 @@ async def test_the_caller_does_not_wait_for_the_turn(tools: ToolRegistry) -> Non
     llm = HangingLLM()
     runner = hanging(tools, llm)
 
-    runner.start_turn("hi")
+    await runner.start_turn("hi")
     await asyncio.wait_for(llm.waiting.wait(), timeout=1)
 
     assert runner.turn_running
@@ -137,9 +138,9 @@ async def test_the_caller_does_not_wait_for_the_turn(tools: ToolRegistry) -> Non
 async def test_turns_are_numbered_and_share_the_history(tools: ToolRegistry) -> None:
     runner = scripted(tools, assistant("one"), assistant("two"))
 
-    assert runner.start_turn("first") == 1
+    assert await runner.start_turn("first") == 1
     await runner.wait()
-    assert runner.start_turn("second") == 2
+    assert await runner.start_turn("second") == 2
     await runner.wait()
 
     assert runner.turns == 2
@@ -149,10 +150,10 @@ async def test_turns_are_numbered_and_share_the_history(tools: ToolRegistry) -> 
 
 async def test_one_turn_at_a_time(tools: ToolRegistry) -> None:
     runner = hanging(tools)
-    runner.start_turn("first")
+    await runner.start_turn("first")
 
     with pytest.raises(TurnInProgressError):
-        runner.start_turn("second")
+        await runner.start_turn("second")
 
     assert runner.turns == 1
     await runner.aclose()
@@ -163,7 +164,7 @@ async def test_cancel_stops_the_turn_and_the_session_goes_on(tools: ToolRegistry
     runner = hanging(tools, llm)
     seen = Collect()
     runner.subscribe(seen)
-    runner.start_turn("first")
+    await runner.start_turn("first")
     await llm.waiting.wait()
 
     assert runner.cancel()
@@ -181,7 +182,7 @@ async def test_cancel_right_after_start_still_ends_the_turn(tools: ToolRegistry)
     seen = Collect()
     runner.subscribe(seen)
 
-    runner.start_turn("hi")
+    await runner.start_turn("hi")
     runner.cancel()
     await runner.wait()
 
@@ -195,7 +196,7 @@ async def test_a_failed_turn_is_logged_not_raised(
     seen = Collect()
     failing.subscribe(seen)
 
-    failing.start_turn("hi")
+    await failing.start_turn("hi")
     await failing.wait()  # does not raise
     await asyncio.sleep(0)  # let the task's done callback run
 
@@ -452,7 +453,7 @@ async def test_aclose_cancels_the_turn_and_closes_the_session_file(
     path = tmp_path / "session.jsonl"
     llm = HangingLLM()
     runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM, recorder=JsonlRecorder(path))
-    runner.start_turn("hi")
+    await runner.start_turn("hi")
     await llm.waiting.wait()
 
     with caplog.at_level(logging.WARNING):
@@ -463,7 +464,7 @@ async def test_aclose_cancels_the_turn_and_closes_the_session_file(
     assert not runner.turn_running
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]  # closing is normal
     with pytest.raises(RunnerClosedError):
-        runner.start_turn("again")
+        await runner.start_turn("again")
 
 
 # ---- compaction asked for ----
@@ -513,7 +514,7 @@ async def test_start_compaction_summarizes_all_but_the_last_turn(tools: ToolRegi
     assert len(runner.history) == 2  # the summary with b, and two
     validate_history([*runner.history[:1]])
 
-    assert runner.start_turn("c") == 3  # numbered on from the turns, not the history
+    assert await runner.start_turn("c") == 3  # numbered on from the turns, not the history
     await runner.wait()
     assert seen.kinds[-1] == "turn.finished"
 
@@ -530,7 +531,7 @@ async def test_no_turn_starts_while_compacting_and_cancel_stops_it(tools: ToolRe
     await llm.summarizing.wait()
     assert runner.turn_running
     with pytest.raises(TurnInProgressError, match="compacting"):
-        runner.start_turn("c")
+        await runner.start_turn("c")
     with pytest.raises(TurnInProgressError, match="compacting"):
         runner.start_compaction()
 
@@ -540,7 +541,7 @@ async def test_no_turn_starts_while_compacting_and_cancel_stops_it(tools: ToolRe
     [event] = [r.event for r in seen.records if isinstance(r.event, HistoryCompacted)]
     assert (event.turn, event.error) == (None, CANCELLED)
     assert runner.history == before
-    assert runner.start_turn("c") == 3
+    assert await runner.start_turn("c") == 3
     await runner.wait()
     await runner.aclose()
 
@@ -558,7 +559,7 @@ async def test_start_compaction_is_refused_when_it_cannot_run(tools: ToolRegistr
     assert not alone.turn_running
 
     busy = hanging(tools)
-    busy.start_turn("a")
+    await busy.start_turn("a")
     with pytest.raises(TurnInProgressError, match="turn 1"):
         busy.start_compaction()
     await busy.aclose()
@@ -590,7 +591,7 @@ async def test_a_subagent_s_turn_is_not_a_turn_of_the_session(tools: ToolRegistr
     runner = scripted(tools, assistant("hi"))
     runner._bus.emit(TurnStarted(agent="1", turn=1, text="look"))
     assert runner.turns == 0
-    assert runner.start_turn("hello") == 1
+    assert await runner.start_turn("hello") == 1
     await runner.wait()
     assert runner.turns == 1
     await runner.aclose()
@@ -619,7 +620,7 @@ async def test_a_turn_for_a_skill_sends_it_and_records_what_was_typed(tmp_path: 
     runner = scripted(tools, assistant("done"))
     seen = Collect()
     runner.subscribe(seen)
-    runner.start_turn(" v1.2 ", skill="release")
+    await runner.start_turn(" v1.2 ", skill="release")
     await runner.wait()
     await runner.aclose()
     (started,) = (r.event for r in seen.records if isinstance(r.event, TurnStarted))
@@ -630,9 +631,9 @@ async def test_a_turn_for_a_skill_sends_it_and_records_what_was_typed(tmp_path: 
 async def test_a_skill_the_session_lacks_starts_no_turn(tools: ToolRegistry) -> None:
     runner = scripted(tools, assistant("done"))
     with pytest.raises(SkillError):
-        runner.start_turn("", skill="release")
+        await runner.start_turn("", skill="release")
     assert not runner.turn_running
-    runner.start_turn("hi")  # still turn 1: the refused one did not count
+    await runner.start_turn("hi")  # still turn 1: the refused one did not count
     await runner.wait()
     await runner.aclose()
 
@@ -649,7 +650,7 @@ async def test_the_llm_is_sent_the_skill_and_the_typed_words(tmp_path: Path) -> 
     tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
     llm = ScriptedLLM([assistant("done")])
     runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM)
-    runner.start_turn(" v1.2 ", skill="release")
+    await runner.start_turn(" v1.2 ", skill="release")
     await runner.wait()
     await runner.aclose()
     (call,) = llm.calls
@@ -666,7 +667,7 @@ async def test_a_turn_without_the_skill_argument_sends_the_text_as_typed(tmp_pat
     tools = ToolRegistry(default_tools(), ToolContext(tmp_path, skills=skills))
     llm = ScriptedLLM([assistant("done")])
     runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM)
-    runner.start_turn("/release v1.2")
+    await runner.start_turn("/release v1.2")
     await runner.wait()
     await runner.aclose()
     (first,) = llm.calls[0].messages
@@ -683,7 +684,7 @@ async def test_a_skill_the_model_loads_reaches_its_next_call(tmp_path: Path) -> 
         ]
     )
     runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM + "\n\n" + skills.render())
-    runner.start_turn("cut a release")
+    await runner.start_turn("cut a release")
     await runner.wait()
     await runner.aclose()
     first, second = llm.calls
@@ -692,3 +693,88 @@ async def test_a_skill_the_model_loads_reaches_its_next_call(tmp_path: Path) -> 
     (result,) = second.messages[-1].tool_results
     assert result.tool_use_id == "t1" and not result.is_error
     assert "Tag it." in result.content
+
+
+# ---- while a turn's skill is being read, which a sandbox may take a while to do
+
+
+class SlowSkills(LocalExecutor):
+    """Reads a skill only once `go` is set."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def read_skill(self, name: str, context: ToolContext) -> str:
+        self.reading.set()
+        await self.go.wait()
+        return await super().read_skill(name, context)
+
+
+async def start_reading(
+    tmp_path: Path,
+) -> tuple[AgentRunner, SlowSkills, asyncio.Task[int], Collect]:
+    slow = SlowSkills()
+    context = ToolContext(tmp_path, skills=_release_skills(tmp_path), executor=slow)
+    runner = scripted(ToolRegistry(default_tools(), context), assistant("done"))
+    seen = Collect()
+    runner.subscribe(seen)
+    starting = asyncio.create_task(runner.start_turn("", skill="release"))
+    await slow.reading.wait()
+    return runner, slow, starting, seen
+
+
+async def test_nothing_else_starts_while_a_skill_is_read(tmp_path: Path) -> None:
+    runner, slow, starting, _ = await start_reading(tmp_path)
+    assert runner.turn_running
+    with pytest.raises(TurnInProgressError, match="turn 1 is starting"):
+        await runner.start_turn("me first")
+    with pytest.raises(TurnInProgressError, match="turn 1 is starting"):
+        runner.start_compaction()
+    slow.go.set()
+    assert await starting == 1
+    await runner.wait()
+    assert runner.turns == 1
+    await runner.aclose()
+
+
+@pytest.mark.parametrize("read_already", [False, True])
+async def test_a_cancel_while_the_skill_is_read_starts_no_turn(
+    tmp_path: Path, read_already: bool
+) -> None:
+    runner, slow, starting, seen = await start_reading(tmp_path)
+    if read_already:  # the reading is over, but start_turn has not gone on yet
+        cancelled: list[bool] = []
+        assert runner._reading is not None
+        runner._reading.add_done_callback(lambda _: cancelled.append(runner.cancel()))
+        slow.go.set()
+        await asyncio.wait({starting})
+        assert cancelled == [True]
+    else:
+        assert runner.cancel()
+    with pytest.raises(SkillError, match="the turn was cancelled"):
+        await starting
+    assert not runner.turn_running
+    assert [r for r in seen.records if isinstance(r.event, TurnStarted)] == []
+    await runner.aclose()
+
+
+async def test_closing_while_the_skill_is_read_starts_no_turn(tmp_path: Path) -> None:
+    runner, _, starting, seen = await start_reading(tmp_path)
+    async with asyncio.timeout(1):
+        await runner.aclose()
+        with pytest.raises(RunnerClosedError):
+            await starting
+    assert [r for r in seen.records if isinstance(r.event, TurnStarted)] == []
+
+
+async def test_cancelling_whoever_starts_the_turn_ends_the_reading(tmp_path: Path) -> None:
+    runner, slow, starting, _ = await start_reading(tmp_path)
+    starting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    assert not runner.turn_running
+    slow.go.set()
+    assert await runner.start_turn("", skill="release") == 1
+    await runner.wait()
+    await runner.aclose()

@@ -2,7 +2,7 @@
 
     runner = AgentRunner(llm=llm, tools=tools, system=SYSTEM, recorder=recorder)
     runner.subscribe(display)            # since_seq=0 would first replay what it missed
-    turn = runner.start_turn("README?")  # returns at once; the turn runs in its own task
+    turn = await runner.start_turn("README?")  # once it started; it runs in its own task
     runner.cancel()                      # the turn ends with turn.cancelled
     runner.start_compaction("the API")   # between turns: summarize all but the last turn
     await runner.wait()
@@ -17,6 +17,10 @@ Every turn that start_turn starts ends with exactly one of turn.finished, turn.f
 turn.cancelled, even one cancelled at once: the task starts eagerly, so start_turn returns
 only after the loop has taken the text and emitted turn.started. A failed turn is logged,
 not raised; watchers learn of it from turn.failed.
+
+A turn for a skill (start_turn's `skill`) first has its file read, which may be the work of
+the session's sandbox and take a while. The session is busy from then on, so nothing else
+starts in between; a cancel or aclose meanwhile ends the reading, and no turn starts.
 
 A compaction the user asks for (start_compaction) runs the same way, between turns, in the
 task a turn would: no turn starts while it runs, and cancel stops it.
@@ -47,7 +51,7 @@ from hare_code.agent.loop import DEFAULT_MAX_STEPS, run_turn
 from hare_code.agent.messages import Message
 from hare_code.agent.recorder import JsonlRecorder
 from hare_code.agent.resume import Restored, closing_events
-from hare_code.agent.skills import SkillError
+from hare_code.agent.skills import SkillError, turn_text
 from hare_code.agent.tools import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -124,6 +128,8 @@ class AgentRunner:
         self._turns = restored.turns if restored else 0
         self._task: asyncio.Task[None] | None = None  # the running turn, or compaction
         self._compacting = False
+        self._reading: asyncio.Task[str] | None = None  # the skill of a turn about to start
+        self._reading_cancelled = False
         self._closed = False
         last_seq = restored.last_seq if restored else 0
         if bus is not None and bus.last_seq != last_seq:
@@ -161,21 +167,23 @@ class AgentRunner:
 
     @property
     def turn_running(self) -> bool:
-        """True while a turn runs, or a compaction (start_compaction): either keeps the next
-        turn from starting."""
-        return self._task is not None and not self._task.done()
+        """True while a turn runs, or a compaction (start_compaction), or a turn's skill is
+        being read: each keeps the next turn from starting."""
+        return self._reading is not None or (self._task is not None and not self._task.done())
 
     @property
     def history(self) -> tuple[Message, ...]:
         return tuple(self._history)
 
-    def start_turn(self, text: str, *, skill: str | None = None) -> int:
-        """Start a turn and return its number. Call it from a running event loop.
+    async def start_turn(self, text: str, *, skill: str | None = None) -> int:
+        """Start a turn and return its number, once turn.started is out. Without a skill it
+        never waits, so nothing can come between a check before the call and the turn.
 
         skill: the user asked for this skill (docs/design/skills.md 6.2) and `text` is what
         they typed after its name, possibly nothing. The model is sent the skill's
         instructions and those words. Raises SkillError, and starts nothing, when the
-        session has no such skill or it cannot be read.
+        session has no such skill, it cannot be read, or the reading is cancelled;
+        RunnerClosedError when the session closes meanwhile.
         """
         if self._closed:
             raise RunnerClosedError("the session is closed")
@@ -183,11 +191,9 @@ class AgentRunner:
             raise TurnInProgressError(self._busy())
         typed = None
         if skill is not None:
-            skills = self._tools.context.skills
-            if skills is None:
-                raise SkillError(f"no skill named '{skill}'. Skills: none")
             typed = text.strip() or None
-            text = skills.turn_text(skill, text)
+            text = turn_text(skill, await self._read_skill(skill), text)
+        # No await from here on: _read_skill left the session free, and it must still be.
         self._compacting = False
         turn = self._turns + 1
         # eager_start: run up to the loop's first await now, so turn.started is out (and
@@ -198,6 +204,24 @@ class AgentRunner:
         self._task = task
         task.add_done_callback(self._turn_done)
         return turn
+
+    async def _read_skill(self, name: str) -> str:
+        """Read a skill for start_turn, keeping the session busy meanwhile."""
+        self._reading_cancelled = False
+        self._reading = asyncio.create_task(self._tools.read_skill(name))
+        try:
+            # wait, not await: cancel() ends the reading only, while a cancel of whoever
+            # called start_turn is raised here.
+            await asyncio.wait({self._reading})
+            if self._closed:
+                raise RunnerClosedError("the session is closed")
+            # The flag, not the task: a cancel may come just after it has finished.
+            if self._reading_cancelled:
+                raise SkillError(f"skill '{name}' was not loaded: the turn was cancelled")
+            return self._reading.result()
+        finally:
+            self._reading.cancel()
+            self._reading = None
 
     def start_compaction(self, focus: str | None = None) -> int:
         """Compact the history now (compact.Compactor.compact) and return how many turns
@@ -223,7 +247,12 @@ class AgentRunner:
         return turns
 
     def cancel(self) -> bool:
-        """Ask the running turn to stop; False when none is running. turn.cancelled follows."""
+        """Ask the running turn to stop; False when none is running. turn.cancelled follows,
+        unless the turn's skill was still being read: then start_turn raises instead."""
+        if self._reading is not None:
+            self._reading_cancelled = True
+            self._reading.cancel()
+            return True
         if self._task is None or self._task.done():
             return False
         self._task.cancel()
@@ -231,6 +260,8 @@ class AgentRunner:
 
     async def wait(self) -> None:
         """Until the current turn, if any, has ended. Never raises the turn's error."""
+        if self._reading is not None:
+            await asyncio.wait({self._reading})
         # A done task may belong to an event loop that is already closed (`hare chat
         # --local` runs each turn in its own asyncio.run), and asyncio.wait would touch it.
         if self._task is not None and not self._task.done():
@@ -302,6 +333,8 @@ class AgentRunner:
     def _busy(self) -> str:
         if self._compacting:
             return "the session is compacting its history"
+        if self._reading is not None:
+            return f"turn {self._turns + 1} is starting"
         return f"turn {self._turns} is still running"
 
     def _observe(self, record: Record) -> None:

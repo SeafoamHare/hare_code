@@ -8,18 +8,20 @@ when the tool runs, with the same checks as when the session started, and go int
 history as this call's result; a project skill's folder is in the workspace, so what it
 mentions beside it can be read with read_file.
 
+The tool runs in hare-core even when the session has a sandbox; the file itself is read by
+the context's Executor (read_skill), in the sandbox for a project skill.
+
 It only reads, so it asks no one. What a skill says does not change what the model may
 do: every call it leads to is decided like any other (docs/design/skills.md 7). Its
 subject is the skill's name, so a rule can refuse one: deny = ["skill(db-migration)"].
 """
-
-import asyncio
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from hare_code.agent.policy import Subject
 from hare_code.agent.skills import SkillError
 from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
+from hare_code.agent.tools.executor import LocalExecutor
 
 
 class SkillInput(BaseModel):
@@ -35,7 +37,7 @@ async def run_skill(args: SkillInput, ctx: ToolContext) -> str:
     if ctx.skills is None:
         raise ToolError("this session has no skills")
     try:
-        return await asyncio.to_thread(ctx.skills.read, args.name.strip())
+        return await (ctx.executor or LocalExecutor()).read_skill(args.name.strip(), ctx)
     except SkillError as exc:
         raise ToolError(str(exc)) from None
 
@@ -57,4 +59,6 @@ SKILL = Tool(
     effect=Effect.READ,
     idempotent=True,
     subject=subject,
+    runs_in="core",
+    input_only=True,
 )

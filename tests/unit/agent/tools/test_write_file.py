@@ -50,8 +50,10 @@ def approver() -> Approver:
 
 
 @pytest.fixture
-def registry(workspace: Path, approver: Approver) -> ToolRegistry:
-    return ToolRegistry([WRITE_FILE], ToolContext(workspace, approver=approver))
+def registry(
+    workspace: Path, approver: Approver, placed: Callable[[ToolContext], ToolContext]
+) -> ToolRegistry:
+    return ToolRegistry([WRITE_FILE], placed(ToolContext(workspace, approver=approver)))
 
 
 async def write(
@@ -247,12 +249,12 @@ async def test_refused_before_anyone_is_asked(
 
 
 async def test_git_s_own_files_are_refused_even_without_the_built_in_rule(
-    workspace: Path, approver: Approver
+    workspace: Path, approver: Approver, placed: Callable[[ToolContext], ToolContext]
 ) -> None:
     # The tool's own check stays, under the rule (docs/design/tool-policy.md 3.4).
     a_git_dir(workspace)
     context = ToolContext(workspace, approver=approver, policy=Policy(rules=()))
-    result = await write(ToolRegistry([WRITE_FILE], context), ".git/config", "x")
+    result = await write(ToolRegistry([WRITE_FILE], placed(context)), ".git/config", "x")
     assert result == refused(
         ".git/config is inside .git: write_file does not change git's own files"
     )
@@ -305,11 +307,13 @@ async def test_a_denied_write_writes_nothing(
 # ---- writing safely
 
 
-async def test_a_file_changed_while_waiting_is_not_overwritten(workspace: Path) -> None:
+async def test_a_file_changed_while_waiting_is_not_overwritten(
+    workspace: Path, placed: Callable[[ToolContext], ToolContext]
+) -> None:
     target = workspace / "a.py"
     target.write_text("old\n")
     approver = Approver(before=lambda: target.write_text("edited by the user\n"))
-    registry = ToolRegistry([WRITE_FILE], ToolContext(workspace, approver=approver))
+    registry = ToolRegistry([WRITE_FILE], placed(ToolContext(workspace, approver=approver)))
     assert await write(registry, "a.py", "new\n", mode="overwrite") == refused(
         "a.py changed while waiting for approval; nothing was written. "
         "Read it again before writing."
@@ -317,10 +321,12 @@ async def test_a_file_changed_while_waiting_is_not_overwritten(workspace: Path) 
     assert target.read_text() == "edited by the user\n"
 
 
-async def test_a_file_created_while_waiting_is_not_overwritten(workspace: Path) -> None:
+async def test_a_file_created_while_waiting_is_not_overwritten(
+    workspace: Path, placed: Callable[[ToolContext], ToolContext]
+) -> None:
     target = workspace / "a.py"
     approver = Approver(before=lambda: target.write_text("made by the user\n"))
-    registry = ToolRegistry([WRITE_FILE], ToolContext(workspace, approver=approver))
+    registry = ToolRegistry([WRITE_FILE], placed(ToolContext(workspace, approver=approver)))
     assert (await write(registry, "a.py", "new\n")).is_error
     assert target.read_text() == "made by the user\n"
 

@@ -1,5 +1,6 @@
 """read_file through the registry: the page format, paging, and every error the model can see."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -23,8 +24,8 @@ def workspace(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def registry(workspace: Path) -> ToolRegistry:
-    return ToolRegistry([READ_FILE], ToolContext(workspace))
+def registry(workspace: Path, placed: Callable[[ToolContext], ToolContext]) -> ToolRegistry:
+    return ToolRegistry([READ_FILE], placed(ToolContext(workspace)))
 
 
 async def read(registry: ToolRegistry, **tool_input: JsonValue) -> ToolResultBlock:
@@ -208,10 +209,12 @@ async def test_the_subject_is_where_the_file_really_is(
     assert await READ_FILE.subject(args, ToolContext(tmp_path)) == Subject(subject, "path")
 
 
-async def test_dot_env_is_refused_by_the_built_in_rule_whatever_the_path(tmp_path: Path) -> None:
+async def test_dot_env_is_refused_by_the_built_in_rule_whatever_the_path(
+    tmp_path: Path, placed: Callable[[ToolContext], ToolContext]
+) -> None:
     (tmp_path / ".env").write_text("NVIDIA_API_KEY=not-real\n")
     (tmp_path / "settings").symlink_to(tmp_path / ".env")
-    tools = ToolRegistry(default_tools(), ToolContext(tmp_path))
+    tools = ToolRegistry(default_tools(), placed(ToolContext(tmp_path)))
     for given in (".env", "src/../.env", "settings"):
         call = ToolUseBlock(id="t1", name="read_file", input={"path": given})
         result = await tools.run(call)

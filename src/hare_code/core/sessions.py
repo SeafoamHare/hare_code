@@ -83,6 +83,7 @@ from hare_code.agent.runner import (
 )
 from hare_code.agent.skills import SkillError
 from hare_code.agent.tools import ToolContext
+from hare_code.agent.tools.executor import Executor
 from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config, ToolMode
 from hare_code.core.approvals import PendingApprovals
@@ -132,6 +133,7 @@ from hare_code.protocol.envelope import (
     TURN_IN_PROGRESS,
 )
 from hare_code.protocol.events import SessionClosedEvent, SessionCreatedEvent, SessionUpdatedEvent
+from hare_code.sandbox.client import sandboxed
 
 log = logging.getLogger(__name__)
 
@@ -268,11 +270,16 @@ class SessionRegistry:
         skills_dir: Path | None = None,
         mcp: McpHub | None = None,
         cloner: GitCloner | None = None,
+        sandbox: Callable[[str], Executor] | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
 
         cloner: defaults to one into config.clone_dir, if set.
+
+        sandbox: the Executor of a session, by its id, when sessions have sandboxes (ADR
+        0013); once a session has started, hare-core leaves its workspace to that. None: every
+        tool runs in this process.
 
         rules: every session's allow and deny rules (agent_setup.load_rules); hare-core
         reads them once at start, so a test gets only the built-in ones unless it says so.
@@ -304,6 +311,7 @@ class SessionRegistry:
         if cloner is None and config.clone_dir is not None:
             cloner = GitCloner(config.clone_dir, config.clone_timeout_s, config.bash_env)
         self._cloner = cloner
+        self._sandbox = sandbox
         self._sessions: dict[str, _Session] = {}
         self._overview = OverviewBus()
         self._closed = False
@@ -506,6 +514,8 @@ class SessionRegistry:
             )
             skills = agent_setup.load_skills(self._skills_dir, context.workspace, self._rules)
             context = replace(context, memory=memory, skills=skills)
+            if self._sandbox is not None:  # last: the lines above read the workspace
+                context = sandboxed(context, self._sandbox(session_id))
             mcp = self._mcp.snapshot(self._rules) if self._mcp is not None else McpSnapshot()
             bus = EventBus(last_seq=restored.last_seq if restored else 0)
             runner = AgentRunner(
@@ -675,7 +685,7 @@ class SessionRegistry:
     async def start_turn(self, command: TurnStartCommand, _: Connection) -> TurnStartResult:
         runner = self._runner(command.session_id)
         try:
-            turn = runner.start_turn(command.text, skill=command.skill)
+            turn = await runner.start_turn(command.text, skill=command.skill)
         except SkillError as exc:
             raise RpcError(
                 INVALID_PARAMS,
