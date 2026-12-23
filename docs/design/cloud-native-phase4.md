@@ -1,6 +1,6 @@
 # 雲原生第 4 階段：GitOps 與上雲（AKS）
 
-狀態：已完成（2026-12-23，從 PR 21 開始），還沒驗證的幾項列在[第 6 節](#6-完成的定義)。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：已完成（2026-12-23，從 PR 21 開始），還沒驗證的幾項列在[第 6 節](#6-完成的定義)。下一階段見[第 5 階段計畫](cloud-native-phase5.md)。前提是第 3 階段（[計畫](cloud-native-phase3.md)）已合併到 `main`（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 上，經 Envoy Gateway 以 `wss://` 加 token 對外（[ADR 0008](../adr/0008-websocket-and-token-auth.md)），憑證由 cert-manager 的自簽 CA 簽發，client 要帶 `--ca-file`。
