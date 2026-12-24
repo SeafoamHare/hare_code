@@ -194,6 +194,38 @@ def test_a_signal_closes_the_session(
     assert "Traceback" not in terminal.output
 
 
+@pytest.mark.parametrize(
+    "sig", [signal.SIGHUP, signal.SIGTERM, signal.SIGINT], ids=lambda sig: sig.name
+)
+def test_a_signal_closes_the_session_of_a_chat_waiting_on_a_pipe(
+    agent_process: int, tmp_path: Path, hare_env: dict[str, str], sig: signal.Signals
+) -> None:
+    """It waits in input(), while its event loop runs in another thread."""
+    command = [sys.executable, "-m", "hare_code.cli", "chat", "--port", str(agent_process)]
+    with (tmp_path / "chat.out").open("w+") as output:
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=output, stderr=output, cwd=tmp_path, env=hare_env
+        )
+        try:
+            assert process.stdin is not None
+            process.stdin.write(b"hello\n")
+            process.stdin.flush()
+            until(
+                lambda: any(s.turns and s.state == "idle" for s in sessions(agent_process)), "turn"
+            )
+            time.sleep(0.3)  # it has to hear of the turn's end, and ask for the next line
+
+            process.send_signal(sig)
+
+            assert process.wait(timeout=5) == 128 + sig
+        finally:
+            process.kill()  # does nothing once wait() has seen it end
+            process.communicate(timeout=5)
+        output.seek(0)
+        assert "Traceback" not in output.read()
+    assert sessions(agent_process) == []
+
+
 @pytest.mark.parametrize("app", APPS)
 def test_closing_the_terminal_closes_the_session(
     open_terminal: OpenTerminal, agent_process: int, tmp_path: Path, app: str
