@@ -2,62 +2,31 @@
 
 [![CI](https://github.com/SeafoamHare/hare_code/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SeafoamHare/hare_code/actions/workflows/ci.yml)
 
-以學習為目的的 AI coding agent：client → agent → LLM → 結果。
+會執行指令的 AI coding agent，可以在自己的電腦上用，也可以部署到 Kubernetes，讓每個 session 的指令都在自己的沙箱 Pod 裡執行。
 
-```mermaid
-flowchart LR
-    subgraph host["你的電腦"]
-        chat["hare chat"]
-        tui["hare tui"]
-        subgraph container["容器（或直接在主機上執行）"]
-            core["hare-core<br/>session、核准、事件推送"]
-            tools["工具<br/>bash、讀寫檔、任務、記憶、子 agent"]
-            mcp["MCP server"]
-        end
-        workspace[("workspace<br/>你的專案")]
-        data[("資料<br/>session、任務、記憶")]
-    end
-    llm["LLM<br/>NVIDIA NIM 或假的"]
+Agent 迴圈、工具、權限判定、通訊協定和沙箱都在這個 repo 裡實作，沒有使用 agent 框架。
+主要技術：Python 3.12（asyncio、Pydantic）、JSON-RPC 2.0、WebSocket、Docker、Kubernetes、Helm、Argo CD、Terraform、Azure AKS、GitHub Actions。
 
-    chat -->|"JSON-RPC 2.0 / TCP<br/>只開給本機"| core
-    tui --> core
-    core --> tools
-    core --> mcp
-    core --> llm
-    tools --> workspace
-    core --> data
-```
+![demo：用一句話請它寫 hello.py 並執行；先看程式碼、核准才寫檔，先看指令、核准才執行，最後印出 hello world](docs/assets/demo-hello.gif)
 
-有 Docker 和 [uv](https://docs.astral.sh/uv/) 就能跑起來，不需要金鑰（預設用假的 LLM）：
+## 解決什麼問題
 
-```bash
-cp .env.example .env
-make up
-uv run hare chat --workspace /workspace
-```
+模型產生的指令不可信。請使用者逐一核准，只擋得下看得出來的危險，管不到核准之後指令實際做了什麼：讀走金鑰、改到別的 session 的檔案、用 fork bomb 拖垮所有人。
+只在自己的電腦上用時還可以接受，放到雲端就不行。所以：
 
-`hare-core` 能執行指令，而 TCP 沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0006](docs/adr/0006-run-hare-core-in-a-container.md)。
-怎麼帶金鑰、換 workspace、資料放在哪裡，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行)。
+- **決定和執行分開。** `hare-core` 持有金鑰，決定一個呼叫能不能執行；沙箱 Pod 負責執行，裡面沒有 `hare-core` 的任何金鑰（[ADR 0013](docs/adr/0013-run-commands-in-a-sandbox-pod.md)）。
+- **出錯時不放寬。** 沙箱起不來，工具就回錯誤，不會退回 `hare-core` 裡執行。
+- **部署完全由 Git 決定。** 合併 PR 就是部署，revert 就是回滾。叢集自己來拉設定，CI 沒有任何 Azure 或叢集的憑證（[ADR 0011](docs/adr/0011-gitops-with-argo-cd.md)）。
 
-在本機 Kubernetes（kind）上執行需要 kind、kubectl 和 Helm：
+例如，叫模型把 `hare-core` 的 LLM 金鑰印出來，而使用者沒注意就核准了：
 
-```bash
-TOKEN_OUT=~/.hare/token make k8s-up        # 也裝好 Gateway 與憑證；第一次產生 token 寫進這個檔案
-make k8s-forward                            # 另開終端機執行 uv run hare ping / hare chat --workspace /workspace
-```
+![demo：模型執行印出 NVIDIA_API_KEY 的指令，使用者核准了，得到的是空的，因為指令在沙箱裡執行](docs/assets/demo-key.gif)
 
-不經 `kubectl`、從叢集外連線時，走 Gateway 和必須驗證的 WebSocket（`/etc/hosts` 要有 `127.0.0.1 hare.local`）：
+兩段影片都是真的模型（NVIDIA NIM 上的 `nemotron-3.5-lightning-30b-a3b`）在本機的 kind 叢集實際執行，由腳本打字和核准；等模型回覆與等沙箱啟動的空白縮短到 1.5 秒。
 
-```bash
-make k8s-ca                                 # 寫出 hare-ca.crt
-uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token \
-    --repo https://github.com/octocat/Hello-World.git
-```
+## 架構
 
-安全邊界與 StatefulSet 的取捨見 [ADR 0007](docs/adr/0007-run-hare-core-on-kubernetes.md)，遠端連線的驗證、workspace 與權限上限見 [ADR 0008](docs/adr/0008-websocket-and-token-auth.md)～[0010](docs/adr/0010-remote-connections-have-a-permission-cap.md)；
-操作與排查見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行)（[從 K8s 連線](docs/RUNBOOK.md#從-k8s-連線)）；整體路線見[雲原生改造計畫](docs/design/cloud-native.md)。
-
-也可以跑在 Azure 的 AKS 上，部署完全由 Git 決定：**合併 PR 就是部署，revert 就是回滾**，幾分鐘內生效。
+在 Azure AKS 上執行時：
 
 ```mermaid
 flowchart LR
@@ -85,33 +54,157 @@ flowchart LR
     core -->|"執行模型的指令"| sandbox
 ```
 
-模型的指令不在 hare-core 裡執行，而是在每個 session 自己的沙箱 Pod：讀不到金鑰，看不到別的 session 的檔案，也連不到 hare-core（[ADR 0013](docs/adr/0013-run-commands-in-a-sandbox-pod.md)）。經網路連線的人只能操作自己的 session（[ADR 0014](docs/adr/0014-sessions-have-an-owner.md)）。沙箱怎麼查看、調整與關閉，見 [RUNBOOK](docs/RUNBOOK.md#沙箱)。
+經網路連線的人必須帶 token，而且只能操作自己的 session（[ADR 0014](docs/adr/0014-sessions-have-an-owner.md)）。在自己的電腦上執行時的架構見[用 Docker](#用-docker)。
 
-CI 沒有任何 Azure 或叢集的憑證，是叢集自己來拉（[ADR 0011](docs/adr/0011-gitops-with-argo-cd.md)）。上了公網之後擋得住什麼、擋不住什麼，見 [ADR 0012](docs/adr/0012-hare-core-on-the-public-internet.md)。
-它會產生費用，所以平常是拆掉的，要用時再建立：[RUNBOOK](docs/RUNBOOK.md#在-aks-上執行)。
+## 實測結果
 
-目前在 **S8**：agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 或 WebSocket 上的 JSON-RPC 2.0 連上它，
-可以同時觀看和操作多個 session。LLM 可以用假的（預設）或 NVIDIA NIM 上的真模型。
-工具有讀檔的 `read_file`、看目錄的 `list_dir`，以及 AI 自己的任務清單：`task_create`、`task_get`、`task_update`、`task_list`。
-AI 遇到多步驟的工作時，會先列出任務，再一邊做一邊更新；任務之間可以設定依賴，規則見[設計](docs/design/tasks.md)。
-還有執行指令的 `bash`：每個指令先給使用者看過、核准了才執行（`--bash ask`，預設），
-在 workspace 裡用全新的 shell 跑，逾時、取消、甚至 `hare-core` 被 `kill -9`，都不會留下還在跑的行程，見[設計](docs/design/bash.md)。
-寫檔的 `write_file` 也要核准（`--write ask`，預設），核准時看得到整段 diff；寫入是原子的，
-核准期間檔案被別人改過就不寫，見[設計](docs/design/files.md)。
-哪些呼叫一律拒絕、哪些不問就放行，可以寫在自己的規則檔裡（`~/.hare/rules.toml`），見[設計](docs/design/tool-policy.md)。
-每個 session 開始時，模型會讀你和專案寫的指示（`~/.hare/HARE.md`、workspace 的 `HARE.md`），
-也有自己的記憶：用 `memory_read`、`memory_write` 記下下次還用得到的事，每次寫入都要你核准，見[設計](docs/design/memory.md)。
-「怎麼做某類工作」可以寫成 skill（`~/.hare/skills/<名稱>/SKILL.md`）：模型只先看到一行說明，用到才載入本文；你也可以用 `/名稱` 指定，見[設計](docs/design/skills.md)。
-對話聊久了、快超過模型一次讀得進的量時，先清掉舊的工具結果，還不夠就把較早的對話換成摘要；
-記錄檔仍然一字不少，見[設計](docs/design/compaction.md)。
-模型也可以把一塊工作交給子 agent（planner、executor、reviewer）：子 agent 只拿到模型寫給它的說明，
-讀過的檔案不會回到主對話，回來的只有結論；它的工具呼叫一樣要你核准，見[設計](docs/design/subagents.md)。
-別人寫好的工具也接得上：在 `~/.hare/mcp.toml` 列出 MCP server，它們的工具就成為模型的工具（`mcp__github__search_code`），
-預設每個呼叫都要你核准，見[設計](docs/design/mcp.md)。
+| 測什麼 | 環境 | 結果 |
+|---|---|---|
+| 在沙箱裡跑 fork bomb | AKS | 停在 1,020 個行程；期間 `hare-core` 沒有重啟，另一個 session 照常執行指令 |
+| 在沙箱裡找金鑰、試著連出去 | kind | 讀不到 LLM 金鑰、token 雜湊與 ServiceAccount token；連不到 `hare-core`、其他沙箱與雲端的中繼資料服務 |
+| 合併一行設定的 PR，到新的 Pod 就緒 | AKS | 2 分 3 秒，沒有人下 `kubectl` |
+| revert 映像版本，到舊映像的 Pod 就緒 | AKS | 49 秒 |
+| 第一個指令等沙箱啟動 | AKS | 約 3 秒 |
+| 關閉沙箱的回滾演練 | AKS | 第一次失敗：`hare-core` 停擺約 33 分鐘，資料沒有遺失。時間線與根因見 [Issue 44](https://github.com/SeafoamHare/hare_code/issues/44)，修正後 CI 每次都檢查 |
 
-## 快速開始
+時間是驗收時的單次紀錄，不是平均值；完整紀錄在[第 4 階段](docs/design/cloud-native-phase4.md)與[第 5 階段](docs/design/cloud-native-phase5.md)的計畫。
 
-不用容器，直接在主機上執行。需要 Python 3.12 以上和 [uv](https://docs.astral.sh/uv/)。
+自動化測試有 2,700 多項（單元、整合、e2e），型別檢查用 mypy strict。每個 PR 還會在全新的 kind 叢集上跑 18 項端到端檢查。
+
+## 已知限制
+
+- 沙箱和節點共用 kernel，擋不住利用 kernel 漏洞的逃逸。
+- 沙箱要能裝套件、用 git，所以連得到公開網路，擋不住模型把 repo 的內容傳出去。
+- 所有 session 共用一個 workspace 磁碟，沒有個別的配額。
+- `hare-core` 只有一個副本，每次部署約中斷 20 秒；停擺時也還沒有告警。
+- 沙箱的自動化驗收用的是假的 LLM；真的模型只在錄製 demo 時跑過，還沒有系統性的驗收。
+
+擋得住與擋不住的完整清單見 [ADR 0013](docs/adr/0013-run-commands-in-a-sandbox-pod.md) 和 [ADR 0012](docs/adr/0012-hare-core-on-the-public-internet.md)。
+
+## 從哪裡開始看
+
+| 想看什麼 | 位置 |
+|---|---|
+| agent 迴圈 | [`agent/loop.py`](src/hare_code/agent/loop.py) |
+| 一個工具呼叫要放行、拒絕還是問人 | [`agent/policy.py`](src/hare_code/agent/policy.py)、[設計](docs/design/tool-policy.md) |
+| 沙箱 Pod 的建立與回收 | [`sandbox/manager.py`](src/hare_code/sandbox/manager.py)、[設計](docs/design/cloud-native-phase5.md) |
+| Kubernetes 的權限與網路規則 | [`deploy/charts/hare-core/templates/`](deploy/charts/hare-core/templates/) |
+| 重要決定的理由，以及沒選的做法 | [`docs/adr/`](docs/adr/) |
+
+## 功能
+
+agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP 或 WebSocket 上的 JSON-RPC 2.0 連上它，可以同時觀看和操作多個 session。
+LLM 可以用假的（預設，不需要金鑰）或 NVIDIA NIM 上的真模型。
+
+- **執行指令**：`bash` 的每個指令先給使用者看過、核准了才執行（`--bash ask`，預設）。逾時、取消、甚至 `hare-core` 被 `kill -9`，都不會留下還在跑的行程（[設計](docs/design/bash.md)）。
+- **讀寫檔案**：`read_file`、`list_dir`、`write_file`。寫檔也要核准（`--write ask`，預設），核准時看得到整段 diff；寫入是原子的，核准期間檔案被別人改過就不寫（[設計](docs/design/files.md)）。
+- **權限規則**：哪些呼叫一律拒絕、哪些不問就放行，寫在自己的規則檔 `~/.hare/rules.toml`（[設計](docs/design/tool-policy.md)）。
+- **任務清單**：遇到多步驟的工作，AI 先用 `task_create`、`task_get`、`task_update`、`task_list` 列出任務，再一邊做一邊更新；任務之間可以設定依賴（[設計](docs/design/tasks.md)）。
+- **壓縮對話**：快超過模型一次讀得進的量時，先清掉舊的工具結果，還不夠就把較早的對話換成摘要；記錄檔仍然一字不少（[設計](docs/design/compaction.md)）。
+- **子 agent**：把一塊工作交給 planner、executor 或 reviewer，回到主對話的只有結論；它的工具呼叫一樣要核准（[設計](docs/design/subagents.md)）。
+- **MCP**：在 `~/.hare/mcp.toml` 列出 MCP server，它們的工具就成為模型的工具（`mcp__github__search_code`），預設每個呼叫都要核准（[設計](docs/design/mcp.md)）。
+- **指示與記憶**：session 開始時讀你和專案寫的指示（`~/.hare/HARE.md`、workspace 的 `HARE.md`）；模型也能用 `memory_read`、`memory_write` 記下下次用得到的事，每次寫入都要核准（[設計](docs/design/memory.md)）。
+- **Skills**：「怎麼做某類工作」寫成 `~/.hare/skills/<名稱>/SKILL.md`，模型只先看到一行說明，用到才載入本文；也可以用 `/名稱` 指定（[設計](docs/design/skills.md)）。
+
+## 安裝
+
+| 方式 | 適合 | 需要 | 模型的指令在哪裡執行 |
+|---|---|---|---|
+| [Docker](#用-docker) | 先試試看 | Docker（Compose 2.24 以上）、[uv](https://docs.astral.sh/uv/) | 和 `hare-core` 同一個容器 |
+| [本機 Kubernetes](#用本機-kubernetes) | 要沙箱隔離 | 再加 [kind](https://kind.sigs.k8s.io/)、kubectl、Helm | 每個 session 自己的沙箱 Pod |
+| [直接在主機上](#直接在主機上執行) | 開發這個專案 | Python 3.12、uv | 你的電腦上，沒有隔離 |
+| [Azure AKS](#在-azure-aks) | 從網路連線使用 | Azure 訂閱、LLM 金鑰、`az`、Terraform 等 | 每個 session 自己的沙箱 Pod |
+
+前三種不需要金鑰就能跑起來，因為預設用假的 LLM。它不會思考，只照固定的規則做事：提到檔名就去讀那個檔案，`$ ` 開頭就請你核准、再執行那個指令，適合用來確認安裝成功。
+
+先下載專案：
+
+```bash
+git clone https://github.com/SeafoamHare/hare_code.git
+cd hare_code
+```
+
+### 用 Docker
+
+```bash
+cp .env.example .env
+make up                                     # 建映像、啟動，等到健康檢查通過
+uv run hare chat --workspace /workspace     # /workspace 是容器裡的路徑，預設是這個專案
+```
+
+![安裝示範：git clone、cp .env.example .env、make up、uv run hare chat，最後問 README.md 有幾行並得到回答](docs/assets/install-docker.gif)
+
+從全新下載的專案開始錄，建置和安裝的部分快轉，畫面上標的是實際花的時間。基底映像已經下載過，第一次會再久一點。
+
+- **用真的模型**：在 `.env` 的 `NVIDIA_API_KEY=` 填入 [NVIDIA NIM](https://build.nvidia.com/) 的金鑰，再執行一次 `make up`，然後在 `hare chat` 後面加上 `--llm nim`。
+- **換成別的專案**：`HARE_WORKSPACE=~/code/other-project make up`。
+- **停止**：`make down`，對話紀錄會留著。
+
+```mermaid
+flowchart LR
+    subgraph host["你的電腦"]
+        chat["hare chat"]
+        tui["hare tui"]
+        subgraph container["容器（或直接在主機上執行）"]
+            core["hare-core<br/>session、核准、事件推送"]
+            tools["工具<br/>bash、讀寫檔、任務、記憶、子 agent"]
+            mcp["MCP server"]
+        end
+        workspace[("workspace<br/>你的專案")]
+        data[("資料<br/>session、任務、記憶")]
+    end
+    llm["LLM<br/>NVIDIA NIM 或假的"]
+
+    chat -->|"JSON-RPC 2.0 / TCP<br/>只開給本機"| core
+    tui --> core
+    core --> tools
+    core --> mcp
+    core --> llm
+    tools --> workspace
+    core --> data
+```
+
+`hare-core` 能執行指令，而 TCP 沒有驗證，所以 port 只開給本機；容器擋得住什麼、擋不住什麼，見 [ADR 0006](docs/adr/0006-run-hare-core-in-a-container.md)。
+資料放在哪裡、常見的錯誤，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行)。
+
+### 用本機 Kubernetes
+
+建立一個叫 `hare` 的 kind 叢集，並打開沙箱：
+
+```bash
+HELM_ARGS="--set sandbox.enabled=true" TOKEN_OUT=~/.hare/token make k8s-up
+kubectl -n hare get pods                    # hare-core-0 是 Running 就裝好了
+make k8s-forward                            # 保持開著
+```
+
+在同一個目錄另開一個終端機，開始對話。打開沙箱時要用 `--repo` 指定公開的 git repo，每個 session 各自 clone 一份：
+
+```bash
+uv run hare chat --repo https://github.com/octocat/Hello-World.git
+```
+
+![安裝示範：make k8s-up 建好叢集，make k8s-forward 連線，另一個終端機執行 hostname，印出的是沙箱 Pod 的名字](docs/assets/install-k8s.gif)
+
+最後的 `$ hostname` 印出 `sandbox-s-…`，代表指令在沙箱 Pod 裡執行。安裝的部分快轉，實際約 5 分鐘，其中約 3 分鐘在安裝 cert-manager 和 Envoy Gateway；錄影用的叢集叫 `hare-demo`，照上面的指令裝，名稱是 `hare`。
+
+- **`HELM_ARGS` 每次都要帶**：沙箱預設是關的，下次執行 `make k8s-up` 沒帶就會關閉。
+- **用真的模型**：把金鑰放進叢集的 Secret，見 [RUNBOOK](docs/RUNBOOK.md#金鑰-1)。
+- **移除**：`make k8s-down`，會連同裡面的資料刪掉整個叢集。
+
+不想開著 `make k8s-forward`，或要從叢集外連線時，走 Gateway 和必須驗證的 WebSocket（`/etc/hosts` 要有 `127.0.0.1 hare.local`）：
+
+```bash
+make k8s-ca                                 # 寫出 hare-ca.crt
+uv run hare chat --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~/.hare/token \
+    --repo https://github.com/octocat/Hello-World.git
+```
+
+安全邊界與 StatefulSet 的取捨見 [ADR 0007](docs/adr/0007-run-hare-core-on-kubernetes.md)，遠端連線的驗證、workspace 與權限上限見 [ADR 0008](docs/adr/0008-websocket-and-token-auth.md)～[0010](docs/adr/0010-remote-connections-have-a-permission-cap.md)；
+操作與排查見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行)（[從 K8s 連線](docs/RUNBOOK.md#從-k8s-連線)）；整體路線見[雲原生改造計畫](docs/design/cloud-native.md)。
+
+### 直接在主機上執行
+
+適合要改這個專案的人。指令直接在你的電腦上執行，沒有隔離，只靠核准把關。需要 Python 3.12 以上和 [uv](https://docs.astral.sh/uv/)。
 
 ```bash
 uv sync
@@ -152,6 +245,15 @@ printf '{"jsonrpc":"2.0","id":1,"method":"core.ping"}\n' | nc -w 1 127.0.0.1 743
 ```
 
 位址、port、log 格式與位置、`.env` 的設定方式，以及常見錯誤的處理，見 [RUNBOOK](docs/RUNBOOK.md)。
+
+### 在 Azure AKS
+
+架構見[上面](#架構)。它會產生費用，所以平常是拆掉的，要用時再建立：[RUNBOOK](docs/RUNBOOK.md#在-aks-上執行)。
+沙箱怎麼查看、調整與關閉，見 [RUNBOOK](docs/RUNBOOK.md#沙箱)；上了公網之後擋得住什麼、擋不住什麼，見 [ADR 0012](docs/adr/0012-hare-core-on-the-public-internet.md)。
+
+## 使用
+
+以下的例子是直接在主機上執行。用 Docker 時加上 `--workspace /workspace`，用 Kubernetes 時加上 `--repo <網址>`。
 
 ### 和 agent 對話
 
@@ -406,3 +508,7 @@ scripts/
 - [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
 - ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)、[0007 在 Kubernetes 上執行 hare-core](docs/adr/0007-run-hare-core-on-kubernetes.md)、[0008 必須驗證的 WebSocket](docs/adr/0008-websocket-and-token-auth.md)、[0009 workspace 從 git clone](docs/adr/0009-workspace-from-git.md)、[0010 遠端連線的權限上限](docs/adr/0010-remote-connections-have-a-permission-cap.md)、[0011 以 Argo CD 實作 GitOps](docs/adr/0011-gitops-with-argo-cd.md)、[0012 hare-core 上公網的安全邊界](docs/adr/0012-hare-core-on-the-public-internet.md)、[0013 指令在沙箱 Pod 裡執行](docs/adr/0013-run-commands-in-a-sandbox-pod.md)、[0014 session 有擁有者](docs/adr/0014-sessions-have-an-owner.md)
 - 封存：[`hare ping` 一次往返](docs/archive/ping-round-trip.md)，S0 的教學圖解
+
+## 授權
+
+[MIT](LICENSE)
