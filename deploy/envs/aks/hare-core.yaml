@@ -18,9 +18,7 @@ storage:
 gateway:
   hostname: hare-ncnv7khy.eastasia.cloudapp.azure.com
 
-# To turn sandboxes off, revert the PR that turned them on
-# (docs/design/cloud-native-phase5.md 3.9).
+# Not enabled yet: that is a PR of its own (docs/design/cloud-native-phase5.md 3.9).
 sandbox:
-  enabled: true
   # Azure's metadata service. Not the Kubernetes API, which sandboxes always reach here.
   networkProbe: 169.254.169.254:80
