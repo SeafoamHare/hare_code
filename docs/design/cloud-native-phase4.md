@@ -16,7 +16,7 @@
 | 做 | 不做（留到哪個階段） |
 |---|---|
 | 映像推到 GHCR，部署時用 digest 指定 | 映像簽章與叢集端驗證（Kyverno、Ratify）：列為加分 |
-| Terraform 建 AKS、Key Vault 與身分，state 放在 Azure Storage | 多環境（staging／prod）、多區域、私有叢集：一個人的作品集，一個環境就說得清楚 |
+| Terraform 建 AKS、Key Vault 與身分，state 放在 Azure Storage | 多環境（staging／prod）、多區域、私有叢集：一個人維護的專案，一個環境就夠了 |
 | Argo CD 以 Git 為準，同步 hare-core 與平台元件 | 對外開放 Argo CD、SSO：只用 `port-forward` |
 | Let's Encrypt 正式憑證，網域用 Azure 給的 `*.cloudapp.azure.com` | 自己的網域與 Azure DNS：可選 |
 | Key Vault 加 External Secrets 交付 LLM 金鑰與 token 雜湊 | 每位使用者的身分（5） |
@@ -118,7 +118,7 @@
   bootstrap 的本機 state 例外：`azurerm_storage_account` 一定會把 access key 寫進去。shared key 已關閉，實測用 key 存取會得到 `KeyBasedAuthenticationNotPermitted`，所以這把 key 沒有作用；但不要重新開啟 shared key，也不要提交這份 state。
   **秘密的值不進 state**（[ADR 0012](../adr/0012-hare-core-on-the-public-internet.md)）：Terraform 只建立 Key Vault 和權限，不建立 secret 的值（3.7）。`azurerm_kubernetes_cluster` 會把 kubeconfig 存進 state，所以要關掉本機帳戶（見下），state 裡就沒有 admin 憑證。
 - **AKS 的設定**：
-  - `sku_tier = "Free"`：控制平面不收費，沒有 SLA。作品集 demo 不需要 SLA。
+  - `sku_tier = "Free"`：控制平面不收費，沒有 SLA。這個專案不需要 SLA。
   - 一個 system node pool，1 個節點，固定於可用區 `1`（`zones = ["1"]`），VM 型號 `Standard_B2as_v2`（2 vCPU / 8 GiB RAM），OS 磁碟 `os_disk_size_gb = 32`（P4 LRS，取代預設 128 GiB P10，依 M16、M25）。
   - `oidc_issuer_enabled`、`workload_identity_enabled`：External Secrets 用 Workload Identity 存取 Key Vault，不保存任何 client secret。
   - `network_plugin = "azure"`、`network_plugin_mode = "overlay"`、`network_data_plane = "cilium"`、`network_policy = "cilium"`（M18）。
@@ -184,7 +184,7 @@
   2026-12-22 在拋棄式 kind 叢集（Envoy Gateway `v1.10.1`、443 用 TLS、兩個不同 IP 的 client）實測：只有第一條時兩個 client 都是 403；加上第二條後，清單內 200、清單外 403；刪掉第二條後都回到 403；先有規則、後有路由也正確；格式錯誤的 CIDR 會被 API server 拒絕，原本的規則不變；port 80 全程是 200。
   Argo CD 不會動到 `allowed-ips`：它不在 Git 裡，也沒有 Argo CD 的追蹤標記，強制同步並 prune 之後還在（5.6 實測）。AKS 上看到的是真實的客戶端 IP：只放行筆電的公開 IP，筆電就連得到（5.6 上線時確認）。
   `allowed-ips` 需要 Envoy Gateway 的 CRD（wave -3）和 namespace `hare`（wave -1），所以 `cloud-up.sh` 最後才呼叫 `cloud-allow-ip.sh`，由它等這兩樣出現。檔案不存在時，和缺少 deploy key 一樣，在建立任何資源之前就停下來。
-  IP 變了、或是要給面試官 demo 時，改檔案再執行一次 `make cloud-allow-ip`；demo 完要改回來。
+  IP 變了、或是要給別人 demo 時，改檔案再執行一次 `make cloud-allow-ip`；demo 完要改回來。
   這是 HTTP 層的規則：清單以外的 IP 仍然能和 Envoy 完成 TLS，之後得到 **403**（`RBAC: access denied`），請求不會轉送到 hare-core。
   hare-core 能執行 bash，bash 又還沒有沙箱。token 有 256 位元，是主要防線，但沒有理由讓整個網際網路都能碰到 hare-core 的握手。
 - **擋住 IMDS**：bash 跑在 hare-core 的 Pod 裡，模型下的指令能存取節點的網路。M26 已實證在 Azure 上，`169.254.169.254` 即使在 `automountServiceAccountToken: false` 與非 root 下仍可直接換到節點受控身分（kubelet identity）的 token。
@@ -421,13 +421,3 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 | Azure Disk 掛不回重建的 Pod（可用區不同） | M24；單一可用區或 ZRS |
 | Argo CD 本身是高權限元件 | 不對外、刪掉初始密碼；它只讀 Git，不寫回；deploy key 是唯讀的，而且只限這個 repo |
 | Git 裡少了一個檔案，`prune` 就刪掉資料 | namespace `hare` 標上 `Prune=false`；PVC 由 StatefulSet 建立，不歸 Argo CD 管 |
-
-## 8. 面試能講的點
-
-- push 與 pull 兩種部署模型：為什麼 CI 不該持有叢集憑證，以及「Git 就是部署紀錄」帶來什麼好處。
-- 用 digest 部署、回滾就是 `git revert`；為什麼不用 Argo CD UI 的 Rollback。
-- 版本推進的兩個坑：`GITHUB_TOKEN` 開的 PR，檢查要等人核准才會跑（為什麼寧可多按一次，也不保存 GitHub App 的私鑰），以及 bot 的 commit 造成無限循環。
-- Terraform state：遠端儲存、鎖、bootstrap 的雞生蛋問題、為什麼秘密不能進 state、為什麼不在 CI 裡 apply。
-- Terraform 與 Argo CD 的分界：Azure 資源和 K8s 物件分別由誰管。
-- Workload Identity 取代保存起來的金鑰；而一個會執行不可信指令的 Pod，在雲上多了 IMDS 這個攻擊面。
-- 成本控制：Free tier、單節點、`az aks stop`、預算警示、一鍵 destroy，以及實際量到的花費。
