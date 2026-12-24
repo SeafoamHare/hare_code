@@ -9,8 +9,9 @@
 # Verifies all 7 acceptance items in docs/design/cloud-native-phase2.md 5.4, plus the 4
 # remote items in docs/design/cloud-native-phase3.md 5.7, the egress one in
 # docs/design/cloud-native-phase4.md 5.6 and the 5 sandbox ones in
-# docs/design/cloud-native-phase5.md 5.6. Sandboxes are on (`sandbox.enabled`), so every
-# command and file tool below runs in a session's own Pod:
+# docs/design/cloud-native-phase5.md 5.6, and that sandboxes can be turned off again (3.9).
+# Until then they are on (`sandbox.enabled`), so every command and file tool below runs in a
+# session's own Pod:
 #   1. Install Helm chart into a `restricted` namespace until Ready; confirm root
 #      filesystem is read-only and hare-core's ServiceAccount may manage the namespace's
 #      Pods and nothing else. With sandboxes off the chart asks for no ServiceAccount token.
@@ -45,6 +46,8 @@
 #  16. After its sandbox is deleted, a session goes on in a new one, with its uncommitted
 #      files.
 #  17. SIGKILL to hare-core, and `kubectl rollout restart`, leave no sandbox behind.
+#  18. Turning sandboxes off on the running release: hare-core comes back, without a
+#      ServiceAccount token, and runs commands in its own Pod again.
 #
 # Set SMOKE_NO_BUILD=1 in CI to test a pre-built `hare-core:local` image without building
 # a second time. Set K8S_SMOKE_KEEP_CLUSTER=1 when debugging locally to keep the cluster.
@@ -65,7 +68,7 @@ PEER_POD="smoke-peer-probe"
 OTHER_NAMESPACE="${K8S_SMOKE_OTHER_NAMESPACE:-${NAMESPACE}-other}"
 SMOKE_REPO_URL="${K8S_SMOKE_REPO_URL:-https://github.com/octocat/Hello-World.git}"
 EGRESS_NAMESPACE="${NAMESPACE}-egress"
-TOTAL_STEPS=17
+TOTAL_STEPS=18
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hare-k8s-smoke.XXXXXX")"
 export KUBECONFIG="${TMP_DIR}/kubeconfig"
@@ -379,8 +382,9 @@ CONTEXT="$CONTEXT" NAMESPACE="$NAMESPACE" RELEASE="$RELEASE" SECRET=hare-auth \
 
 kctl_ns create secret generic hare-llm --from-literal="NVIDIA_API_KEY=${FAKE_LLM_KEY}" >/dev/null
 
-if helm template "$RELEASE" "$CHART" | grep -qE 'automountServiceAccountToken: true|serviceAccountName'; then
-    fail "with sandboxes off the chart still asks for a ServiceAccount token"
+off="$(helm template "$RELEASE" "$CHART")"
+if grep -q 'automountServiceAccountToken: true' <<<"$off" || ! grep -q 'serviceAccountName: default$' <<<"$off"; then
+    fail "with sandboxes off the chart asks for a ServiceAccount token, or does not name the default ServiceAccount"
 fi
 
 helm --kube-context "$CONTEXT" upgrade --install "$RELEASE" "$CHART" \
@@ -1156,5 +1160,35 @@ exec 9>&-
 left="$(all_sandboxes)"
 [[ -z "$left" ]] || fail "sandboxes left after the rollout restart: ${left}"
 step "    None left after either"
+
+# 18. The way back: on AKS, reverting the PR that turned sandboxes on. An update in place, so
+# what the chart renders does not show whether it works.
+step "18/${TOTAL_STEPS} Verifying sandboxes can be turned off on the running release"
+helm --kube-context "$CONTEXT" upgrade "$RELEASE" "$CHART" \
+    --namespace "$NAMESPACE" \
+    --reuse-values \
+    --set sandbox.enabled=false \
+    --wait --timeout 2m \
+    || fail "hare-core did not come back with sandboxes off"
+kctl_ns wait --for=condition=Ready "pod/${POD}" --timeout=60s
+account="$(kctl_ns get pod "$POD" -o jsonpath='{.spec.serviceAccountName}')"
+[[ "$account" == "default" ]] || fail "hare-core still runs as ServiceAccount '${account}'"
+left="$(kctl_ns get "serviceaccount/${RELEASE}" "role/${RELEASE}-sandboxes" "rolebinding/${RELEASE}-sandboxes" \
+    --ignore-not-found -o name)"
+[[ -z "$left" ]] || fail "still there with sandboxes off: ${left}"
+if kexec test -e /var/run/secrets/kubernetes.io; then
+    fail "with sandboxes off hare-core has a ServiceAccount token"
+fi
+
+start_port_forward
+open_chat 9 e "${CHAT_ARGS[@]}" --repo "$SMOKE_REPO_URL" --bash allow
+say 9 '$ hostname; echo done-here'
+heard e '^    done-here$'
+grep -qE "^    ${POD}\$" "${TMP_DIR}/e.out" \
+    || fail "the command did not run in ${POD}: $(tail -n 20 "${TMP_DIR}/e.out")"
+left="$(all_sandboxes)"
+[[ -z "$left" ]] || fail "a sandbox was started with sandboxes off: ${left}"
+exec 9>&-
+step "    hare-core came back as ServiceAccount default; commands run in ${POD}"
 
 step "PASS"

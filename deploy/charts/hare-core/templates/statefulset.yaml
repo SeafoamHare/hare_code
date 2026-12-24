@@ -25,6 +25,10 @@ spec:
       serviceAccountName: {{ include "hare-core.fullname" . }}
       automountServiceAccountToken: true
       {{- else }}
+      # Named, although it is the default: Kubernetes fills in a removed serviceAccountName
+      # again from its old alias, serviceAccount. Turning sandboxes off would leave the Pod
+      # asking for the ServiceAccount that went with them.
+      serviceAccountName: default
       automountServiceAccountToken: false
       {{- end }}
       # Prevent K8s <SERVICE>_PORT=tcp://... injection into HARE_PORT.
