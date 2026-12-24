@@ -1,6 +1,6 @@
 # 雲原生第 5 階段：bash 沙箱
 
-狀態：進行中，5.0 到 5.2 已合併，5.3 到 5.6 已在 `feat/C5-2-runner` 實作完成，等 PR 的 `k8s` 檢查通過後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：已完成（2026-12-24，從 PR 34 開始），沙箱已在 AKS 打開，還沒驗證的幾項列在[第 6 節](#6-完成的定義)。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 與 AKS 上，AKS 由 Argo CD 從 `main` 部署（[ADR 0011](../adr/0011-gitops-with-argo-cd.md)）。
@@ -214,9 +214,11 @@ chart 的改動合併到 `main` 就會部署，但新的映像要等更新 diges
 
 所以 chart 的 `sandbox.enabled` 預設是 `false`，順序是：合併 `src/` 與 chart → 合併 digest PR → 用另一個 PR 在 `deploy/envs/aks/hare-core.yaml` 打開。出問題時 revert 最後那個 PR，指令就回到 hare-core 的 Pod 裡執行。
 
+**上線後的演練發現，當時的 chart 光靠 revert 不夠。** chart 關閉沙箱時不寫 `serviceAccountName`，但更新執行中的 StatefulSet 時，Kubernetes 會用舊欄位 `serviceAccount` 把值補回來。那個 ServiceAccount 已經被 Argo CD 刪除，所以新的 Pod 建立不了，hare-core 停擺（[Issue 44](https://github.com/SeafoamHare/hare_code/issues/44)）。現在關閉時明確寫 `serviceAccountName: default`，revert 才真的可用。事前只比對了 chart 的渲染結果，看不出這種只在更新時發生的問題，所以 `make k8s-smoke` 多了第 18 項：在執行中的叢集上關閉沙箱。
+
 帶名字的雜湊檔（3.8）也有順序：舊映像把它當成格式錯誤而拒絕啟動。所以要等新映像上線，才能用 `make cloud-token` 產生帶名字的 token；之後若要退回舊映像，得先換回沒有名字的 token。
 
-### 3.10 設定（名稱為暫定，實作時確定）
+### 3.10 設定
 
 | 環境變數 | 預設 | 意義 |
 |---|---|---|
@@ -346,7 +348,7 @@ docs/adr/0014-sessions-have-an-owner.md
       - 打開沙箱卻關掉 `networkPolicy.enabled` 時，chart 直接報錯：沒有規則，沙箱永遠不會就緒。
       - 給模型指令的變數寫在 `sandbox.env`，chart 同時把名稱填進 `HARE_BASH_ENV`。
       - `PriorityClass` 不屬於任何 namespace，所以名稱帶上 namespace。
-      - 已在拋棄式 kind 叢集手動測過（2026-12-23）：關閉時 chart 的輸出和之前逐字相同；打開時三個 session 同時在各自的沙箱執行，沙箱連不到 hare-core、K8s API 與 IMDS。AKS 還沒測。
+      - 已在拋棄式 kind 叢集手動測過（2026-12-23）：關閉時 chart 的輸出和之前逐字相同；打開時三個 session 同時在各自的沙箱執行，沙箱連不到 hare-core、K8s API 與 IMDS。AKS 在 5.7 驗收。
 - [x] kind 與 AKS 的行程數上限，都是 1024，只寫在設定檔裡：既有的 kind 叢集要重建才有，AKS 在 5.7 套用。
       - 驗收：`sandbox.enabled: false` 時，chart 產生的 StatefulSet 和第 4 階段相同，沒有 ServiceAccount token。
       - 驗收：打開之後，`kubectl auth can-i` 顯示 hare-core 只能操作 namespace `hare` 的 Pod，不能讀 Secret，也不能 `exec`。檢查 `exec` 要用 `--subresource=exec`：寫成 `pods/exec` 會被當成名叫 `exec` 的 Pod，永遠顯示 `yes`。
@@ -360,29 +362,35 @@ docs/adr/0014-sessions-have-an-owner.md
       - 第 15 項：一個沙箱跑 fork bomb，另一個用光記憶體，期間第三個 session 完成一輪對話，hare-core 沒有重啟。
       - 第 16 項：刪掉沙箱之後，下一個指令在新的沙箱執行，沒提交的修改還在。
       - 第 17 項：`rollout restart` 與 `SIGKILL` hare-core 之後，沒有殘留的沙箱。
+      - 第 18 項在 5.7 的回滾演練之後才加：在執行中的叢集上關閉沙箱，hare-core 會回來，指令在它自己的 Pod 裡執行（3.9）。
 - [x] `scripts/smoke-cloud.sh` 加上沙箱的隔離檢查，5.7 上線時才在 AKS 上執行。
       - `main` 上的 `sandbox.enabled` 還沒打開時，這一項顯示 `SKIPPED`，其餘照常。
       - 它也檢查節點的行程數上限，但不跑 fork bomb：那是線上的叢集，5.7 另外跑一次。
-      - 只把腳本指到拋棄式 kind 叢集試過；AKS 還沒跑。
+      - 合併前只把腳本指到拋棄式 kind 叢集試過；AKS 在 5.7 跑過。
       - 驗收：這個 PR 的 `k8s` 檢查通過，包含新增的五項。
 
 ### 5.7 上線（`chore/C5-3-enable-sandbox`，只打開 `sandbox.enabled`）
 
 需要開發者操作，依 3.9 的順序：
 
-- [ ] 合併 digest PR，讓含有 5.2 到 5.5 的映像上線。
-      - 驗收：改 `src/` 的 PR 合併之後，自動出現 digest PR，一路走到新映像上線。這是第 4 階段 5.7 留下、還沒一次走完的那一項。
-- [ ] 套用 AKS 的行程數上限。會換掉節點，約 9 分鐘，期間 hare-core 會重啟（M30）；環境平常是拆掉的，跟著下一次 `make cloud-up` 建立就不必輪替。
-- [ ] 用這個分支的 PR，在 `deploy/envs/aks/hare-core.yaml` 打開 `sandbox.enabled`。
-      - 驗收：AKS 上 `make cloud-smoke` 通過；fork bomb 的檢查也在 AKS 上跑過一次。
-      - 驗收：revert 打開沙箱的 PR，指令回到 hare-core 的 Pod 裡執行，再重新打開。
-- [ ] 用 `make cloud-token` 產生帶名字的 token（新映像上線之後才能做，3.9）。
+- [x] 合併 digest PR，讓含有 5.2 到 5.5 的映像上線（[PR 36](https://github.com/SeafoamHare/hare_code/pull/36)）。
+      - 驗收：改 `src/` 的 PR 合併之後，自動出現 digest PR，一路走到新映像上線。這是第 4 階段 5.7 留下、還沒一次走完的那一項。（通過：[PR 40](https://github.com/SeafoamHare/hare_code/pull/40) 合併後約 1 分鐘，Release 自動開出 [PR 41](https://github.com/SeafoamHare/hare_code/pull/41)，合併後新映像上線）
+- [x] 套用 AKS 的行程數上限。會換掉節點，約 9 分鐘，期間 hare-core 會重啟（M30）；環境平常是拆掉的，跟著下一次 `make cloud-up` 建立就不必輪替。（通過：重建時一起套用，kubelet 的 `podPidsLimit` 是 1024）
+- [x] 用這個分支的 PR，在 `deploy/envs/aks/hare-core.yaml` 打開 `sandbox.enabled`（[PR 39](https://github.com/SeafoamHare/hare_code/pull/39)）。
+      - 驗收：AKS 上 `make cloud-smoke` 通過；fork bomb 的檢查也在 AKS 上跑過一次。（通過，2026-12-24）
+        - `make cloud-smoke` 第一次失敗，原因在 client：輸入來自管線的 `hare chat` 在等下一行時不回應 ping，連線被切斷。PR 40 修正後，七項全部通過。
+        - fork bomb：沙箱停在 1020 個行程，節點的行程數從 940 增加到約 1960。期間 `hare ping` 5 次都成功，最慢 1.97 秒；另一個 session 照常執行指令；hare-core 沒有重啟。刪除那個沙箱花了 2.5 秒。
+      - 驗收：revert 打開沙箱的 PR，指令回到 hare-core 的 Pod 裡執行，再重新打開。（第一次失敗，修正後通過，2026-12-24）
+        - [PR 42](https://github.com/SeafoamHare/hare_code/pull/42) 關閉沙箱後，hare-core 停擺約 33 分鐘，資料沒有遺失。原因見 3.9 與 [Issue 44](https://github.com/SeafoamHare/hare_code/issues/44)。
+        - [PR 43](https://github.com/SeafoamHare/hare_code/pull/43) 修正 chart 並合併後，hare-core 自動恢復。這時 8 個沙箱資源都已刪除，`make cloud-smoke` 通過（沙箱那一項是 `SKIPPED`），指令執行時沒有建立沙箱。
+        - [PR 45](https://github.com/SeafoamHare/hare_code/pull/45) 重新打開沙箱，`make cloud-smoke` 七項全部通過。
+- [x] 產生帶名字的 token（新映像上線之後才能做，3.9）。不必另外執行 `make cloud-token`：環境是用新版的腳本重建的，`make cloud-up` 產生的 token 已經帶有名字 `default`。
 
 ### 5.8 文件（`docs/C5-4-phase5`）
 
-- [ ] ADR 0013、0014 改為「已採用」，補上實作時決定的細節；修訂 ADR 0006 到 0010、0012 裡「等第 5 階段」的說法。
-- [ ] RUNBOOK：查看與刪除沙箱、調整上限、替使用者產生 token、沙箱起不來時怎麼查。
-- [ ] README 的架構圖與[總計畫](cloud-native.md)的狀態。
+- [x] ADR 0013、0014 改為「已採用」，補上實作時決定的細節；修訂 ADR 0004、0006 到 0010、0012 裡「等第 5 階段」的說法。
+- [x] RUNBOOK：查看與刪除沙箱、調整上限、沙箱起不來時怎麼查、關閉沙箱之後 hare-core 沒有回來時怎麼查。替使用者產生 token 在 5.5 已經寫好。
+- [x] README 的架構圖與[總計畫](cloud-native.md)的狀態。
 
 ## 6. 完成的定義
 
@@ -395,12 +403,22 @@ docs/adr/0014-sessions-have-an-owner.md
 7. `hare chat --local` 與 compose 的行為不變。
 8. PR 上的檢查都通過，AKS 上驗收過；ADR 0013、0014、RUNBOOK、README 都更新。
 
+八項都已達成，驗收紀錄在第 5 節。還沒驗證或還沒做的：
+
+- 兩個不同名字的 token 只在測試裡驗證過（5.5）；AKS 上目前只有 `default` 一個名字。
+- 沙箱用光記憶體只在 kind 驗證過（`make k8s-smoke` 第 15 項），AKS 沒有重測。
+- 驗收腳本用的都是假的 LLM，沒有用真的模型驗收過沙箱。
+- hare-core 停擺時重新打開沙箱，理論上也能恢復，但沒有在停擺的狀態下測過（3.9）。
+- hare-core 停擺時沒有告警，演練中的停擺是主動查看才發現的。這屬於第 6 階段可觀測的範圍，還沒安排。
+- 等待沙箱啟動時 log 要寫什麼、要不要改掉輪詢，還在 [Issue 37](https://github.com/SeafoamHare/hare_code/issues/37) 討論。
+
 ## 7. 風險
 
 | 風險 | 怎麼處理 |
 |---|---|
 | 抽介面時改壞既有的工具 | 5.2 只重構；同一組測試之後對兩種實作各跑一次 |
-| 沙箱啟動太慢，第一個指令要等很久 | kind 約 1.5 秒、AKS 約 2 秒（M27）。不能接受時再做預熱池 |
+| 沙箱啟動太慢，第一個指令要等很久 | kind 約 1.5 秒、AKS 約 2 秒（M27）；上線後在 AKS 約 3 秒，多的是每秒查詢一次 Pod 的間隔。不能接受時再做預熱池 |
+| 回滾時才發現退路不能用 | 真的發生過（3.9）。`make k8s-smoke` 第 18 項在 CI 檢查；處理方式寫在 RUNBOOK |
 | 節點放不下 hare-core、平台元件加上多個沙箱 | M29 決定數量；`PriorityClass` 讓沙箱優先被驅逐 |
 | NetworkPolicy 在 kind 通過、在 AKS 不成立，或相反 | M31；兩邊的 smoke 都檢查 |
 | hare-core 被攻破後，用 K8s 權限建立任意 Pod | 權限只限一個 namespace 的 Pod；PodSecurity `restricted` 擋下特權與 hostPath；預設拒絕的 NetworkPolicy 也套用到這些 Pod |
@@ -418,4 +436,5 @@ docs/adr/0014-sessions-have-an-owner.md
 - fork bomb 的防線在節點而不在 Pod；`ulimit -u` 在所有 Pod 共用一個 UID 時為什麼會適得其反。
 - 同一份 NetworkPolicy 在不同 CNI 上的意義不同，所以兩邊都要實測；而且 Pod 啟動後有零點幾秒還沒套用，所以由沙箱自己確認規則生效才開始工作。
 - 擁有者為什麼不能是 token 的雜湊：身分要比憑證活得久。
+- 回滾要真的演練：渲染結果完全正確的 revert，仍然讓服務停擺 33 分鐘。Git 描述的是目標狀態，叢集怎麼走到那裡是另一回事。
 - 誠實的邊界：共用 kernel、資料外傳、共用磁碟這三件事還擋不住，以及各自要付出什麼代價才擋得住。

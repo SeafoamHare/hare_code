@@ -50,8 +50,8 @@ hare 的核心是伺服器主動推送事件（[ADR 0003](0003-push-events-as-no
 | 設定錯誤時對外開出沒有驗證的入口 | 擋得住 | 非 loopback 卻沒有 token 時拒絕啟動 |
 | 叢集裡其他 Pod 直連 Pod IP 的 `7438` | 擋得住 | 需要 token；NetworkPolicy 是第二道防線（第 3 階段計畫 3.1） |
 | 持有 token 的人做 token 允許範圍外的事 | **這一篇不處理** | 授權上限見 [ADR 0010](0010-remote-connections-have-a-permission-cap.md) |
-| 區分持有 token 的不同使用者 | **擋不住** | 假設只有一位使用者，session 共用；多租戶在第 5 階段 |
-| 模型的指令連 `127.0.0.1:7437`，繞過驗證 | **擋不住** | 同 Pod，和 ADR 0007 相同；第 5 階段的沙箱把指令移出這個 Pod |
+| 區分持有 token 的不同使用者 | **擋不住** | 假設只有一位使用者，session 共用。第 5 階段起，每把 token 有名字，只能操作同一個名字的 session（[ADR 0014](0014-sessions-have-an-owner.md)） |
+| 模型的指令連 `127.0.0.1:7437`，繞過驗證 | **擋不住** | 同 Pod，和 ADR 0007 相同。打開沙箱後擋得住：指令在別的 Pod 執行（[ADR 0013](0013-run-commands-in-a-sandbox-pod.md)） |
 | token 外洩後被使用 | **擋不住** | 只能輪替：換掉雜湊檔並重啟 |
 | 竊聽叢集內 Gateway 到 Pod 的流量取得 token | **擋不住** | 這一段是 `ws://`；要擋時改成 Gateway 到 Pod 也走 TLS |
 
@@ -62,7 +62,7 @@ hare 的核心是伺服器主動推送事件（[ADR 0003](0003-push-events-as-no
 - **驗證做成第一個 JSON-RPC method（`auth.login`）**：未驗證的連線已經進到 Dispatcher，每個 handler 都要檢查連線狀態，漏一個就是漏洞。
 - **token 放在 query string**：瀏覽器的 WebSocket API 不能設 header，所以常見，但 URL 會留在 Gateway 和代理的 access log。hare 的 client 是命令列，可以送 header。
 - **在 hare-core 自己終止 TLS（Gateway 只轉送 TLS，或直接對外）**：token 全程加密，但 hare-core 要管憑證與輪替，而 Gateway 和 cert-manager 本來就做這件事；直接對外還要自己面對網際網路。
-- **mTLS**：在 Gateway 做 client 憑證驗證，要發與撤銷 client 憑證，對單一使用者太重；第 5 階段的 OIDC 會取代 token，到時一起重新評估。
+- **mTLS**：在 Gateway 做 client 憑證驗證，要發與撤銷 client 憑證，對單一使用者太重；第 6 階段的 OIDC 會取代 token，到時一起重新評估。
 - **`aiohttp`**：也能做 WebSocket server 與 client，但會帶進整套 HTTP framework；`websockets` 純 asyncio、沒有額外相依。
 
 ## 影響

@@ -402,9 +402,8 @@ docs/adr/0012-hare-core-on-the-public-internet.md   上公網後的安全邊界�
 6. `make cloud-down` 之後，Azure 上只剩 `infra/bootstrap` 的資源（state 與不收費的 identity）和不收費的 `NetworkWatcherRG`；再次 `make cloud-up` 不必改 Git；每天的費用記在 RUNBOOK。
 7. PR 上的檢查（含新的 `terraform`）都通過；ADR 0011、0012、RUNBOOK、README 都更新。
 
-七項都已達成，驗收紀錄在第 5 節；其中第 1 項改 `src/` 的部分是分兩段驗證的。還沒驗證或還沒做的：
+七項都已達成，驗收紀錄在第 5 節。第 1 項改 `src/` 的部分當時是分兩段驗證的（5.7），2026-12-24 在第 5 階段一次走完：[PR 40](https://github.com/SeafoamHare/hare_code/pull/40) 合併後，Release 自動開出 [PR 41](https://github.com/SeafoamHare/hare_code/pull/41)，合併後新映像上線。還沒驗證的：
 
-- 改 `src/` 到 digest PR 出現，只分兩段驗證過（5.7）。下次改 `src/` 時順便確認。
 - 用真的 CRITICAL 弱點確認 Trivy 會擋下推送（5.2）。
 
 ## 7. 風險

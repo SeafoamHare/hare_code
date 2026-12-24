@@ -61,7 +61,7 @@ hare-core 要能部署，第一步是有一個到哪裡都能跑的映像（[雲
 | 延後的事 | 什麼時候需要 |
 |---|---|
 | 驗證、TLS、workspace 改由 hare-core 取得 | 要從別的機器連進來時（第 3 階段） |
-| 每個 session 各自的沙箱、限制對外網路 | 多人共用，或執行不可信的指令時（第 5 階段） |
+| 每個 session 各自的沙箱、限制對外網路 | 已在第 5 階段加入，但只在 Kubernetes 上（[ADR 0013](0013-run-commands-in-a-sandbox-pod.md)）。用 compose 執行時沒有沙箱，上面的表仍然成立 |
 | 多副本 | session 不再只存在單一行程的記憶體時（第 6 階段） |
 
 操作方式見 [RUNBOOK](../RUNBOOK.md#在容器裡執行)。
