@@ -1,6 +1,6 @@
 # 雲原生第 5 階段：bash 沙箱
 
-狀態：進行中，5.0 到 5.2 已合併，5.3 到 5.5 與 5.6 的 chart 已在 `feat/C5-2-runner` 實作完成，等 5.6 其餘的項目也完成後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
+狀態：進行中，5.0 到 5.2 已合併，5.3 到 5.6 已在 `feat/C5-2-runner` 實作完成，等 PR 的 `k8s` 檢查通過後一起合併。動手前的實測已在 kind 與 AKS 上做完（2026-12-23，第 1 節）。前提是第 4 階段（[計畫](cloud-native-phase4.md)）已合併到 `main`（[PR 32](https://github.com/SeafoamHare/hare_code/pull/32)）。總計畫與各階段的關係見[雲原生改造計畫](cloud-native.md)。
 
 前提：
 - hare-core 以單副本 StatefulSet 跑在 kind 與 AKS 上，AKS 由 Argo CD 從 `main` 部署（[ADR 0011](../adr/0011-gitops-with-argo-cd.md)）。
@@ -347,19 +347,23 @@ docs/adr/0014-sessions-have-an-owner.md
       - 給模型指令的變數寫在 `sandbox.env`，chart 同時把名稱填進 `HARE_BASH_ENV`。
       - `PriorityClass` 不屬於任何 namespace，所以名稱帶上 namespace。
       - 已在拋棄式 kind 叢集手動測過（2026-12-23）：關閉時 chart 的輸出和之前逐字相同；打開時三個 session 同時在各自的沙箱執行，沙箱連不到 hare-core、K8s API 與 IMDS。AKS 還沒測。
-- [ ] kind 與 AKS 的行程數上限。
+- [x] kind 與 AKS 的行程數上限，都是 1024，只寫在設定檔裡：既有的 kind 叢集要重建才有，AKS 在 5.7 套用。
       - 驗收：`sandbox.enabled: false` 時，chart 產生的 StatefulSet 和第 4 階段相同，沒有 ServiceAccount token。
       - 驗收：打開之後，`kubectl auth can-i` 顯示 hare-core 只能操作 namespace `hare` 的 Pod，不能讀 Secret，也不能 `exec`。檢查 `exec` 要用 `--subresource=exec`：寫成 `pods/exec` 會被當成名叫 `exec` 的 Pod，永遠顯示 `yes`。
-- [ ] `scripts/smoke-k8s.sh` 打開 `sandbox.enabled`，並修改既有的項目：
+- [x] `scripts/smoke-k8s.sh` 打開 `sandbox.enabled`，並修改既有的項目：
       - 第 1 項不再要求 hare-core 沒有 ServiceAccount token，改成檢查它的權限範圍。
       - 第 2、7 項的 `--workspace /workspace` 改用 `--repo`；第 6、7 項的指令改在沙箱裡檢查。
-- [ ] `scripts/smoke-k8s.sh` 新增五項：
+      - 第 10 項從另一個 namespace 多測 7437。第 3 項的 Pod 和 hare-core 在同一個 namespace，打開沙箱後它自己就連不出去，證明不了 hare-core 那一側的規則。
+- [x] `scripts/smoke-k8s.sh` 新增五項（2026-12-23 在本機的 kind 通過，全部 17 項約 4 分鐘）：
       - 第 13 項：兩個 session 的沙箱互相看不到檔案，也連不到對方。
       - 第 14 項：沙箱裡讀不到 LLM 金鑰、token 雜湊、ServiceAccount token；連不到 hare-core 的 7437 與 7438、IMDS；kind 上也連不到 K8s API（AKS 連得到，見 3.7）。
       - 第 15 項：一個沙箱跑 fork bomb，另一個用光記憶體，期間第三個 session 完成一輪對話，hare-core 沒有重啟。
       - 第 16 項：刪掉沙箱之後，下一個指令在新的沙箱執行，沒提交的修改還在。
       - 第 17 項：`rollout restart` 與 `SIGKILL` hare-core 之後，沒有殘留的沙箱。
-- [ ] `scripts/smoke-cloud.sh` 加上沙箱的隔離檢查，5.7 上線時才在 AKS 上執行。
+- [x] `scripts/smoke-cloud.sh` 加上沙箱的隔離檢查，5.7 上線時才在 AKS 上執行。
+      - `main` 上的 `sandbox.enabled` 還沒打開時，這一項顯示 `SKIPPED`，其餘照常。
+      - 它也檢查節點的行程數上限，但不跑 fork bomb：那是線上的叢集，5.7 另外跑一次。
+      - 只把腳本指到拋棄式 kind 叢集試過；AKS 還沒跑。
       - 驗收：這個 PR 的 `k8s` 檢查通過，包含新增的五項。
 
 ### 5.7 上線（`chore/C5-3-enable-sandbox`，只打開 `sandbox.enabled`）

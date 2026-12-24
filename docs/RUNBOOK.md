@@ -919,7 +919,7 @@ uv run hare chat --workspace /workspace     # --workspace 是 Pod 裡的路徑
 | `make k8s-ca` | 把 Gateway 憑證的 CA 寫成 `hare-ca.crt`，給 `--ca-file` 用（公開資訊，不是密鑰） |
 | `make k8s-forward` | 對 `pod/hare-core-0` 建立本機 `port-forward`（預設 `K8S_PORT=7437`） |
 | `make k8s-down` | **刪掉整個 `hare` kind 叢集**（含所有 PVC，執行前會詢問確認） |
-| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 11 項端到端驗收（含從叢集外經 `wss` 連線），不碰開發用的 `hare` 叢集與 `~/.kube/config` |
+| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 17 項端到端驗收（含從叢集外經 `wss` 連線，以及沙箱的隔離），約 4 分鐘，不碰開發用的 `hare` 叢集與 `~/.kube/config` |
 
 所有 `Makefile` 裡的 `kubectl` 和 `helm` 指令都固定指定 `--context kind-hare`（或 `K8S_CLUSTER` 對應的 context），不會誤用你目前的 `kubectl` context。
 
@@ -1132,7 +1132,7 @@ kind 的 token 若也存在這個檔案（`TOKEN_OUT=~/.hare/token make k8s-up`�
 | 換設定 | 開 PR 改 `deploy/envs/aks/hare-core.yaml`，例如加上 `log: {level: DEBUG}`，合併 |
 | 上新版本 | 改到映像輸入的 PR 合併後，Release workflow 會開（或更新）一個 `chore: deploy hare-core sha-... on AKS` 的 PR。確認它只改一行 digest，按 **Approve workflows to run**，檢查通過後合併 |
 | 回滾 | revert 那個 PR 並合併。不要用 Argo CD UI 的 Rollback：它會關掉自動同步 |
-| 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線 |
+| 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線。`sandbox.enabled` 打開後也檢查沙箱的隔離，會同時用掉兩個沙箱 |
 
 `make cloud-smoke` 只能在允許清單裡的機器上跑，token 讀 `~/.hare/token`（或 `TOKEN_FILE=<檔案>`）。它說 Pod 跑的不是 `main` 的 digest 時，多半是 Argo CD 還沒同步，等幾分鐘再試。
 

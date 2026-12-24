@@ -373,6 +373,7 @@ scripts/
   smoke.sh             容器的端到端測試（make smoke）
   smoke-k8s.sh         本機 K8s 的端到端測試（make k8s-smoke）
   smoke-cloud.sh       AKS 上的端到端測試（make cloud-smoke）
+  smoke-lib.sh         上面兩個腳本共用的函式
   cloud-*.sh           建立、連線與銷毀 AKS 環境（make cloud-up、cloud-down 等）
   open-digest-pr.sh    開「部署新映像」的 PR（Release workflow）
   k8s-gateway.sh       安裝 cert-manager、Envoy Gateway 與 deploy/gateway/（make k8s-up）

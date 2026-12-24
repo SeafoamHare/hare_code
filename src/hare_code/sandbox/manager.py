@@ -42,7 +42,7 @@ from hare_code.sandbox.template import CORE_LABEL, SESSION_LABEL, Owner, PodTemp
 
 log = logging.getLogger(__name__)
 
-POLL_S = 0.1
+POLL_S = 1.0  # between two looks at a Pod; httpx logs a line for each
 LISTEN_TIMEOUT_S = 1.0
 RETRY_S = 1.0
 STOP_GRACE_S = 2  # what Kubernetes gives the runner to stop its commands
