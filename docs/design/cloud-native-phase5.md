@@ -205,7 +205,7 @@ namespace `hare` 先加一條**套用到所有 Pod 的預設拒絕**，再各自
   - 總覽每個擁有者各自編號 `seq`；共用的話，跳號會透露別人正在使用。
   - 記憶看 session 的擁有者，不看目前的連線，所以經 TCP 恢復別人的 session 時，用的仍是他的記憶。
   - 沒有設定 token 的 WebSocket 只能聽 loopback，和 TCP 一樣不受限制。
-  - `make k8s-token`、`make cloud-token` 的名字是 `TOKEN_NAME`（預設 `default`），只換掉同名的 token；替 `default` 產生時，沒有名字的舊 token 也一起換掉。
+  - `make k8s-token`、`make cloud-token` 的名字是 `TOKEN_NAME`（預設 `default`），只換掉同名的 token；替 `default` 產生時，沒有名字的舊 token 也一起換掉，因為它們來自只有一位使用者的時候；替別人產生時不動它們，免得管理者自己被擋在外面。
 - **OIDC 延到第 6 階段。** ADR 0008、0010 把它排在第 5 階段，但它解決的是「怎麼發身分」，和沙箱無關；有了擁有者的概念之後，OIDC 只是換一個名字的來源。
 
 ### 3.9 上線順序
@@ -388,7 +388,7 @@ docs/adr/0014-sessions-have-an-owner.md
 
 ### 5.8 文件（`docs/C5-4-phase5`）
 
-- [x] ADR 0013、0014 改為「已採用」，補上實作時決定的細節；修訂 ADR 0004、0006 到 0010、0012 裡「等第 5 階段」的說法。
+- [x] ADR 0013、0014 改為「已採用」，只留決定、理由與影響，實作細節寫在這份計畫；修訂 ADR 0004、0006 到 0010、0012 裡「等第 5 階段」的說法。
 - [x] RUNBOOK：查看與刪除沙箱、調整上限、沙箱起不來時怎麼查、關閉沙箱之後 hare-core 沒有回來時怎麼查。替使用者產生 token 在 5.5 已經寫好。
 - [x] README 的架構圖與[總計畫](cloud-native.md)的狀態。
 
