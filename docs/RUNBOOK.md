@@ -1132,7 +1132,8 @@ kind 的 token 若也存在這個檔案（`TOKEN_OUT=~/.hare/token make k8s-up`�
 | 換設定 | 開 PR 改 `deploy/envs/aks/hare-core.yaml`，例如加上 `log: {level: DEBUG}`，合併 |
 | 上新版本 | 改到映像輸入的 PR 合併後，Release workflow 會開（或更新）一個 `chore: deploy hare-core sha-... on AKS` 的 PR。確認它只改一行 digest，按 **Approve workflows to run**，檢查通過後合併 |
 | 回滾 | revert 那個 PR 並合併。不要用 Argo CD UI 的 Rollback：它會關掉自動同步 |
-| 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線。`sandbox.enabled` 打開後也檢查沙箱的隔離，會同時用掉兩個沙箱 |
+| 關閉或重新打開沙箱 | 見[關閉沙箱](#關閉沙箱) |
+| 驗收 | `make cloud-smoke`，約 2 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線。也檢查沙箱的隔離，會同時用掉兩個沙箱；沙箱關閉時，這一項顯示 `SKIPPED` |
 
 `make cloud-smoke` 只能在允許清單裡的機器上跑，token 讀 `~/.hare/token`（或 `TOKEN_FILE=<檔案>`）。它說 Pod 跑的不是 `main` 的 digest 時，多半是 Argo CD 還沒同步，等幾分鐘再試。
 
@@ -1156,6 +1157,113 @@ gh workflow run release.yml
 
 - **`digest-pr` 失敗，說 `GitHub Actions is not permitted to create or approve pull requests`**：上面的設定沒有打開。映像已經推上去了，打開後重跑失敗的 job 就好。
 - **PR 的必要檢查一直沒有開始**：還沒有人按 Approve workflows to run。PR 每次換成新的版本，都要再按一次。
+
+## 沙箱
+
+打開沙箱時，每個 session 的 `bash` 與檔案工具都在它自己的 Pod 裡執行（[ADR 0013](adr/0013-run-commands-in-a-sandbox-pod.md)、[設計](design/cloud-native-phase5.md)）。第一次用到才建立，約 3 秒；session 關閉，或閒置 15 分鐘後刪除。
+
+AKS 已經打開。kind 預設關閉，要試用時：
+
+```bash
+HELM_ARGS="--set sandbox.enabled=true" make k8s-up
+```
+
+- 之後每次 `make k8s-up` 都要帶著它，否則沙箱會關閉。
+- 只能用 `--repo` 開始 session，不接受 workspace 路徑。
+- `hare` 叢集若在第 5 階段之前建立，要重建才有行程數上限。`make k8s-down` 會刪掉裡面所有的資料。
+
+以下的指令以 AKS 為例，kind 把 `hare-aks` 換成 `kind-hare`。
+
+### 查看與刪除沙箱
+
+最後一欄是 session id。只聊天的 session 沒有沙箱，所以印出 `No resources found` 是正常的：
+
+```bash
+kubectl --context hare-aks -n hare get pods -l hare-code/session -L hare-code/session
+```
+
+沙箱失敗之後，它的 Pod 會立刻刪除，所以原因要看 hare-core 的 log：
+
+```bash
+kubectl --context hare-aks -n hare logs hare-core-0 | grep '"hare_code.sandbox.manager"'
+```
+
+平常不必手動清理。要強制結束一個沙箱時，直接刪掉它的 Pod：
+
+```bash
+kubectl --context hare-aks -n hare delete pod sandbox-s-1a2b3c4d-5e6f70
+```
+
+那個 session 的下一個呼叫會失敗，並說明 `its Pod was deleted`；再下一個呼叫就在新的沙箱執行。workspace 裡沒提交的修改還在，家目錄和 `/tmp` 的內容會消失。
+
+### 調整沙箱的上限
+
+AKS 開 PR 改 `deploy/envs/aks/hare-core.yaml`，kind 用 `HELM_ARGS`。兩者都會重啟一次 hare-core。
+
+| 要調整什麼 | 設定 | 預設 |
+|---|---|---|
+| 同時幾個沙箱 | `sandbox.max` | 3 |
+| 閒置幾分鐘後刪除 | `sandbox.idleMinutes` | 15 |
+| 啟動最多等幾秒 | `sandbox.startTimeoutSeconds` | 60 |
+| 每個沙箱的 CPU 與記憶體 | `sandbox.resources` | 保留 50m、256 MiB，最多 1 CPU、1 GiB |
+| 家目錄與 `/tmp` 的大小 | `sandbox.storage` | 各 1 GiB |
+| 每個 Pod 的行程數 | 節點的設定：AKS 是 `infra/aks/main.tf` 的 `pod_max_pid`，kind 是 `deploy/kind/cluster.yaml` 的 `podPidsLimit` | 1024 |
+
+- **調高 `sandbox.max` 之前，先看節點剩多少 CPU。** 目前的 AKS 節點可分配 1900m，已經保留 1622m，每個沙箱再保留 50m，所以最多約 5 個：
+
+  ```bash
+  kubectl --context hare-aks describe nodes | grep -A 6 'Allocated resources'
+  ```
+
+- **改行程數上限會動到節點。** AKS 會換掉節點，約 9 分鐘，期間 hare-core 會重啟；kind 要重建叢集。
+
+### 沙箱起不來時
+
+`hare` 會印出 `! sandbox: ...` 或 `── sandbox stopped: ... ──`，模型的工具結果也有同樣的原因。指令不會退回 hare-core 裡執行。
+
+| 訊息 | 原因 | 怎麼處理 |
+|---|---|---|
+| `no sandbox is free: all 3 are busy` | 每個沙箱都有指令在跑 | 等其他 session 的指令結束，或調高 `sandbox.max`。閒置的沙箱會自動讓出位置 |
+| `did not start within 60s: Unschedulable: ...` | 節點的 CPU 或記憶體不夠 | 調低 `sandbox.max`，或換更大的節點 |
+| `did not start within 60s: ImagePullBackOff` | 節點拉不到映像 | 沙箱和 hare-core 用同一個映像。kind 重跑 `make k8s-up`；AKS 確認 GHCR 上有這個 digest |
+| `did not start within 60s: its runner does not listen yet` | 多半是網路規則沒有生效，沙箱因此不接受指令 | 見下方 |
+| `the Kubernetes API refused (HTTP 403): ...` | 被配額、PodSecurity 或權限擋下，後面寫了是哪一個 | 沙箱的配額是 `sandbox.max` 的兩倍；其他兩種多半是 chart 改壞了 |
+| `it ran out of memory` | 指令用超過記憶體上限 | 再送一次指令就會換新的沙箱。常發生時調高 `sandbox.resources` |
+| `Evicted: ...` | 家目錄或 `/tmp` 寫超過上限，或節點記憶體不足 | 同上，家目錄與 `/tmp` 的上限是 `sandbox.storage` |
+
+網路規則沒有生效時，確認這三條都在：`hare-core`、`hare-core-default-deny`、`hare-core-sandbox`。
+
+```bash
+kubectl --context hare-aks -n hare get networkpolicy
+```
+
+都在的話，檢查 `sandbox.networkProbe`：它要是只有網路規則才擋得住的位址。AKS 用 IMDS（`169.254.169.254:80`），不能用 K8s API，因為沙箱在 AKS 上一直連得到它。
+
+### 關閉沙箱
+
+**關閉之後，模型的指令會回到 hare-core 的 Pod 裡執行，讀得到 LLM 金鑰和其他 session 的檔案。** 只在沙箱本身出問題時這樣做，修好就重新打開。
+
+開 PR 把 `deploy/envs/aks/hare-core.yaml` 的 `sandbox.enabled` 改成 `false` 並合併；改回 `true` 就重新打開。兩者都會重啟一次 hare-core。合併後約 3 分鐘，確認它有回來：
+
+```bash
+kubectl --context hare-aks -n hare get pods
+```
+
+**Pod 沒有回來時**，不要只看 Argo CD：它可能仍然顯示 `Synced`，健康狀態停在 `Progressing`。先比對 StatefulSet 指定的 ServiceAccount 是否存在：
+
+```bash
+kubectl --context hare-aks -n hare get statefulset hare-core -o jsonpath='{.spec.template.spec.serviceAccountName}{"\n"}'
+```
+
+```bash
+kubectl --context hare-aks -n hare get serviceaccount
+```
+
+第一個指令印出的名稱不在第二個的清單裡，就是 [Issue 44](https://github.com/SeafoamHare/hare_code/issues/44) 的問題：
+
+- 看 `deploy/charts/hare-core/templates/statefulset.yaml`，沙箱關閉時要有 `serviceAccountName: default`。不見了就加回去，合併後 Argo CD 會讓 hare-core 恢復。
+- 退路是重新打開沙箱，chart 就會重新建立那個 ServiceAccount。這條路還沒有在停擺的狀態下測過。
+- 不要單獨 revert [PR 43](https://github.com/SeafoamHare/hare_code/pull/43)：那一行就是它加的，沙箱關閉時會再次停擺。
 
 ## 從遠端連線
 
@@ -1293,11 +1401,11 @@ rm tokens new.hash
 
 #### 清理 workspace
 
-`hare-core` 不會自動清理：session 關閉後 clone 還留著，`--resume` 才接得回來。看用了多少：
+`hare-core` 不會自動清理：session 關閉後 clone 還留著，`--resume` 才接得回來。所有 session 共用這個磁碟，打開沙箱也一樣，所以一個 session 寫滿時，其他人也寫不進去。看用了多少（AKS 把 `kind-hare` 換成 `hare-aks`）：
 
 ```bash
 kubectl --context kind-hare -n hare exec hare-core-0 -- df -h /workspace
-kubectl --context kind-hare -n hare exec hare-core-0 -- du -sh /workspace/*
+kubectl --context kind-hare -n hare exec hare-core-0 -- sh -c 'du -sh /workspace/*'
 ```
 
 刪掉不要的 session 的 clone（目錄名稱就是 session id）。刪了之後那個 session 不能再 `--resume`，記錄檔還在，可以用 `hare replay` 看：

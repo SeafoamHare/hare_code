@@ -57,7 +57,7 @@
 |---|---|
 | 應用層驗證、TLS、WebSocket、每個 session 獨立 clone | 要從遠端機器不經 `port-forward` 連線時（第 3 階段） |
 | 映像推送與 GitOps 上雲 | 要自動部署到託管 K8s 時（第 4 階段） |
-| 每個 session 獨立沙箱 Pod、限制對外網路 | 多人共用或執行不可信指令時（第 5 階段） |
+| 每個 session 獨立沙箱 Pod、限制對外網路 | 已在第 5 階段加入，見最後的「修訂：沙箱」 |
 | 多副本與 session 狀態外部化 | 需要水平擴展與無縫重啟時（第 6 階段） |
 
 操作方式見 [RUNBOOK](../RUNBOOK.md#在-k8s-裡執行)。
@@ -73,4 +73,17 @@
 | 用 `helm upgrade` 部署 | kind 不變；AKS 上 hare-core 和平台元件（cert-manager、Envoy Gateway、External Secrets）都由 Argo CD 從 Git 同步，手動修改會被改回來 | [ADR 0011](0011-gitops-with-argo-cd.md) |
 | 對外網路沒有限制 | egress NetworkPolicy 擋掉雲端的 IMDS 與 WireServer，其他對外連線仍然開放，所以「對外傳送資料」依舊**擋不住** | [ADR 0012](0012-hare-core-on-the-public-internet.md) |
 
-模型的指令仍然和 hare-core 在同一個 Pod、同一個 UID，連得到 `127.0.0.1:7437`，也讀得到金鑰。這一點要等第 5 階段的沙箱。
+模型的指令仍然和 hare-core 在同一個 Pod、同一個 UID，連得到 `127.0.0.1:7437`，也讀得到金鑰。這一點由第 5 階段的沙箱處理。
+
+## 修訂：沙箱（2026-12-24）
+
+第 5 階段加入每個 session 一個沙箱 Pod（[ADR 0013](0013-run-commands-in-a-sandbox-pod.md)），由 chart 的 `sandbox.enabled` 開關。AKS 已經打開；chart 的預設是關閉，這時上面的內容不變。打開之後：
+
+| 情況 | 原本 | 打開沙箱後 |
+|---|---|---|
+| 模型的指令連到 `hare-core` 或讀到金鑰 | 擋不住 | 擋得住：指令在別的 Pod 執行，那裡沒有金鑰，NetworkPolicy 也不讓它連到 hare-core |
+| 模型的指令用光資源拖垮服務 | 擋不住 | 擋得住：沙箱有自己的 CPU 與記憶體上限，節點限制每個 Pod 的行程數 |
+| 一個 session 的指令影響另一個 session | 擋不住 | 檔案與網路擋得住；共用的 workspace 磁碟仍然可能被一個 session 寫滿 |
+| 模型的指令對外傳送資料 | 擋不住 | 仍然**擋不住** |
+
+最小權限的決定多了一個例外：hare-core 要建立沙箱，所以它的 Pod 有 ServiceAccount token，只能操作這個 namespace 的 Pod。沙箱沒有 token；關閉沙箱時，chart 也收回 hare-core 的。

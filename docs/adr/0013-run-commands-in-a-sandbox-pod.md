@@ -1,6 +1,6 @@
 # ADR 0013：模型的指令在每個 session 自己的沙箱 Pod 裡執行
 
-- 狀態：提議中（第 5 階段計畫 5.2 到 5.7 實作）
+- 狀態：已採用（第 5 階段計畫 5.2 到 5.7 實作，2026-12-24 在 AKS 上線）
 - 日期：2026-12-23
 
 ## 背景
@@ -35,6 +35,7 @@
    模型的指令和 `hare-sandbox` 用同一個 UID，能干擾它。hare-core 驗證回應的格式與大小，不對就當成工具失敗；log 裡的指令內容由 hare-core 自己記，不採信沙箱回報的版本。
 
 5. **沙箱不能用時，工具回錯誤，不退回 hare-core 的 Pod 裡執行。** 自動退回等於在最需要隔離的時候悄悄拿掉它。
+   打開沙箱時，hare-core 裡的 `bash` 與檔案工具的實作也停用：程式走錯路時會得到錯誤，不會在 hare-core 裡執行指令。
 
 6. **hare-core 第一次有 K8s 權限，只限 namespace `hare` 的 Pod。**
    - 專用的 ServiceAccount 只能對 `pods` 做 `create`、`get`、`list`、`delete`；沒有 `pods/exec`、`secrets`，也沒有叢集層級的權限。
@@ -45,14 +46,11 @@
    沙箱回收後，沒提交的修改還在，`--resume` 照舊（[ADR 0009](0009-workspace-from-git.md)）。
    PVC 不能跨 namespace 掛載，所以沙箱和 hare-core 在同一個 namespace；隔離靠 Pod 的設定、NetworkPolicy 與 PodSecurity `restricted`，不靠 namespace。
 
-8. **行程數上限設在節點，不用 `ulimit -u`。**
-   Pod 規格沒有這個欄位。`ulimit -u` 依 UID 計算，而 hare-core 和所有沙箱都是 `10001`，一個沙箱就能用完所有人的額度。
-
 生命週期、資源數字、網路規則與設定名稱見[第 5 階段計畫](../design/cloud-native-phase5.md)第 3 節。關鍵的假設已在 kind 與 AKS 上實測（計畫第 1 節）。
 
 ## 擋得住什麼、擋不住什麼
 
-這是全部做完並上線（計畫 5.7）之後的樣子；在那之前，ADR 0007、0010、0012 的表仍然成立。
+這是打開沙箱（`HARE_SANDBOX=k8s`）時的樣子，AKS 從 2026-12-24 起是這樣。沒有打開時（chart 的預設、compose、本機），ADR 0006、0007、0010、0012 的表仍然成立。
 
 | 情況 | 擋得住嗎 | 靠什麼 |
 |---|---|---|
@@ -63,6 +61,7 @@
 | 沙箱連到其他沙箱 | 擋得住 | NetworkPolicy，加上每個沙箱各自的 token |
 | 沙箱經 IMDS 拿到節點的身分 | 擋得住 | NetworkPolicy；`hare-sandbox` 確認規則生效後才接受指令 |
 | fork bomb 或用光記憶體拖垮其他 session | 擋得住 | 節點的 Pod 行程數上限、沙箱的記憶體上限 |
+| 沙箱連到 AKS 的 K8s API | **擋不住** | 它是公開位址，走的是放行的 443。沙箱沒有 ServiceAccount token，和網際網路上的任何人一樣，沒有能用的憑證 |
 | 被干擾的沙箱回報假的路徑或 diff | **擋不住** | 要先有一個惡意指令被執行。之後這個 session 的檔案規則和核准畫面都不可信；能改到的仍然只有它自己的 workspace |
 | 模型把 repo 的內容傳到外部 | **擋不住** | 沙箱要連公開網路才能裝套件、用 git。遠端的 `bash`、`write` 上限因此維持 `ask` |
 | 一個 session 寫滿共用的 workspace PVC | **擋不住** | `subPath` 沒有個別配額。`/data` 是另一個 PVC，對話紀錄不受影響 |
@@ -87,11 +86,11 @@
 ## 影響
 
 - **打開沙箱時只接受 `repo`，不接受 `workspace` 路徑**，經 TCP 也一樣：任意路徑無法只掛給一個沙箱。
-- **第一個要在沙箱執行的呼叫會多等約 2 秒**，用來建立沙箱。只聊天的 session 不建立。
+- **第一個要在沙箱執行的呼叫會多等約 3 秒**，用來建立沙箱。只聊天的 session 不建立。
 - **沙箱回收後，`HOME` 與 `/tmp` 的內容會消失**，例如 `pip install --user` 裝的套件；只有 workspace 會留下。
 - **沙箱要和 hare-core 在同一個節點**，因為 PVC 是 `ReadWriteOnce`。
-- **節點要有行程數上限**：kind 要重建叢集，AKS 會換掉節點。
-- **預設關閉**：先抽出介面（計畫 5.2），再加沙箱，最後用單獨的 PR 打開；出問題時 revert 那個 PR，指令就回到 hare-core 的 Pod 裡執行。
+- **節點要有行程數上限**（為什麼不設在 Pod，見計畫 3.6）：kind 要重建叢集，AKS 會換掉節點。
+- **預設關閉**，由 chart 的 `sandbox.enabled` 打開；關掉後，指令回到 hare-core 的 Pod 裡執行。
 
 刻意延後：
 

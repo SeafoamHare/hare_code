@@ -48,7 +48,7 @@ ADR 0008 讓持有 token 的人從叢集外連進來，但 token 只回答「是
 | repo 的 `HARE.md` 或 skill 叫模型執行或寫入東西 | **擋不住，只能攔下來** | 預設上限是 `ask`，每次執行或寫入都要人同意 |
 | 持有 token 的人自己按下同意 | **擋不住** | 核准防的是模型，不是使用者 |
 | 外洩的 token 被用來回答其他 session 的核准 | **擋不住** | 假設只有一位使用者，session 共用。第 5 階段起，外洩的 token 只碰得到同一個名字的 session（[ADR 0014](0014-sessions-have-an-owner.md)） |
-| 模型的指令連 `127.0.0.1:7437`，以 TCP 的權限建立 `allow` 的 session | **擋不住** | 同 Pod，和 ADR 0007、0008 相同；第 5 階段的沙箱把指令移出這個 Pod |
+| 模型的指令連 `127.0.0.1:7437`，以 TCP 的權限建立 `allow` 的 session | **擋不住** | 同 Pod，和 ADR 0007、0008 相同。打開沙箱後擋得住：指令在別的 Pod 執行（[ADR 0013](0013-run-commands-in-a-sandbox-pod.md)） |
 
 ## 考慮過的其他做法
 
@@ -72,4 +72,4 @@ ADR 0008 讓持有 token 的人從叢集外連進來，但 token 只回答「是
 |---|---|
 | session 只有擁有者能核准、訂閱 | 已在第 5 階段加入，綁定名字而不是 `principal`（[ADR 0014](0014-sessions-have-an-owner.md)） |
 | 依身分或角色給不同的上限 | 改用 OIDC 時（延到第 6 階段，理由見 ADR 0014） |
-| 模型的指令連不到 TCP | 每個 session 一個沙箱 Pod 時（第 5 階段） |
+| 模型的指令連不到 TCP | 已在第 5 階段加入，打開沙箱時有效（[ADR 0013](0013-run-commands-in-a-sandbox-pod.md)）。`bash`、`write` 的上限仍然維持 `ask` |

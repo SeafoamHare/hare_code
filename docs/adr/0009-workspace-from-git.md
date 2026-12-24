@@ -55,7 +55,7 @@ compose 掛載 `./` 到 `/workspace`，K8s 由 initContainer 把一個 repo clon
 | repo 裡的檔案改變權限規則或加入 MCP server | 擋得住 | 規則與 MCP 設定只從 `/etc/hare` 讀 |
 | repo 的 `HARE.md` 或 skill 叫模型做壞事 | **擋不住，只能攔下來** | 遠端預設 `ask`，每次執行或寫入都要人同意（ADR 0010） |
 | 巨大的 repo 或很多 session 佔滿磁碟 | **擋不住** | 只有逾時，沒有大小上限；錯誤訊息說明磁碟不足，RUNBOOK 寫手動清理 |
-| 一個 session 的指令改到另一個 session 的 repo | **擋不住** | 同一個 Pod、同一個 PVC（ADR 0007）；第 5 階段每個 session 一個沙箱 Pod |
+| 一個 session 的指令改到另一個 session 的 repo | **擋不住** | 同一個 Pod、同一個 PVC（ADR 0007）。打開沙箱後擋得住：每個沙箱只掛載自己的 repo（[ADR 0013](0013-run-commands-in-a-sandbox-pod.md)） |
 | clone 私人 repo | 不支援 | 憑證的保管與傳遞留到第 6 階段 |
 
 ## 考慮過的其他做法
@@ -81,6 +81,6 @@ compose 掛載 `./` 到 `/workspace`，K8s 由 initContainer 把一個 repo clon
 |---|---|
 | 私人 repo 的憑證 | 要讓 agent 操作私人程式碼時（第 6 階段） |
 | workspace 的保留期限與自動清理 | session 外部化、多副本時（第 6 階段） |
-| repo 大小上限、每個 session 的磁碟配額 | 多人共用、每個 session 一個沙箱 Pod 時（第 5 階段） |
+| repo 大小上限、每個 session 的磁碟配額 | workspace 外部化時（延到第 6 階段）。沙箱沿用同一個 PVC，`subPath` 沒有個別配額（[ADR 0013](0013-run-commands-in-a-sandbox-pod.md) 第 7 點） |
 | 把模型的修改推回遠端（commit、push、開 PR） | 需要憑證，與私人 repo 一起 |
 | clone 進度事件 | 有 repo 需要超過數十秒才 clone 得完時 |

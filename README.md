@@ -73,7 +73,8 @@ flowchart LR
             argo["Argo CD"]
             eso["External Secrets"]
             envoy["Envoy Gateway<br/>TLS、來源 IP 清單"]
-            core["hare-core<br/>驗證 token"]
+            core["hare-core<br/>驗證 token、核准"]
+            sandbox["沙箱 Pod<br/>每個 session 一個"]
         end
     end
     main -.->|"拉取 deploy/"| argo
@@ -81,7 +82,10 @@ flowchart LR
     ghcr -.->|"依 digest 拉映像"| core
     kv -.-> eso -->|"Secret"| core
     client["hare chat"] -->|"wss://"| envoy --> core
+    core -->|"執行模型的指令"| sandbox
 ```
+
+模型的指令不在 hare-core 裡執行，而是在每個 session 自己的沙箱 Pod：讀不到金鑰，看不到別的 session 的檔案，也連不到 hare-core（[ADR 0013](docs/adr/0013-run-commands-in-a-sandbox-pod.md)）。經網路連線的人只能操作自己的 session（[ADR 0014](docs/adr/0014-sessions-have-an-owner.md)）。沙箱怎麼查看、調整與關閉，見 [RUNBOOK](docs/RUNBOOK.md#沙箱)。
 
 CI 沒有任何 Azure 或叢集的憑證，是叢集自己來拉（[ADR 0011](docs/adr/0011-gitops-with-argo-cd.md)）。上了公網之後擋得住什麼、擋不住什麼，見 [ADR 0012](docs/adr/0012-hare-core-on-the-public-internet.md)。
 它會產生費用，所以平常是拆掉的，要用時再建立：[RUNBOOK](docs/RUNBOOK.md#在-aks-上執行)。
@@ -352,6 +356,7 @@ src/hare_code/
                   hub.py 在自己的 thread 上管理這個 process 的所有 server
     tasks/        任務清單：模型、依賴規則、一個任務一個 JSON 檔的 TaskStore
   core/         agent（hare-core）：TCP 與 WebSocket server、token 驗證、分派、每條連線的寫出者、session、git clone 與全域概覽
+  sandbox/      沙箱：建立與回收每個 session 的 Pod，把工具呼叫送過去；runner.py 是沙箱裡的 hare-sandbox
   cli/          hare 指令；remote.py 透過 hare-core 驅動一個 session
   tui/          hare tui：controller.py 管做什麼，scrollback.py 用 prompt_toolkit 顯示
   rpc_client.py 所有 client 共用的連線與呼叫
@@ -362,7 +367,7 @@ deploy/
   kind/cluster.yaml    本機 kind 叢集設定（節點映像固定 digest，節點 443 對應主機 127.0.0.1:8443）
   kind/cluster-smoke.yaml  make k8s-smoke 用的叢集設定（沒有 port 對應）
   gateway/             Envoy Gateway 的 Gateway 與 cert-manager 的自簽 CA、憑證
-  charts/hare-core/    Helm chart（StatefulSet、雙 PVC、ConfigMap、exec 探針、HTTPRoute、NetworkPolicy），kind 與 AKS 共用
+  charts/hare-core/    Helm chart（StatefulSet、雙 PVC、ConfigMap、exec 探針、HTTPRoute、NetworkPolicy、沙箱的範本與權限），kind 與 AKS 共用
   argocd/              Argo CD 的設定與 Application（app-of-apps）
   envs/aks/            AKS 的映像 digest、設定與秘密的來源；改這裡並合併就會部署
 infra/

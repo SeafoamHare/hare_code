@@ -38,7 +38,7 @@
 - **這是護欄，不是沙箱。** `effect` 是工具作者的承諾，執行時不會強制。bash 可以用變數、`eval` 繞過文字比對，
   真正的把關是人看過指令再同意。把 bash 設成 `allow`，就等於放棄這道把關。
 - **核准不能代替驗證。** 能連上 hare-core 的程式可以自己建立 bash 設成 `allow` 的 session，也可以代替使用者回答核准。見 [ADR 0002](0002-tcp-ndjson-transport.md) 的 S3 修訂。
-- 多人共用一個 hare-core 時，這個模型不夠用：它不隔離不同 session 的指令。那時需要沙箱，要另外寫一篇 ADR。
+- 多人共用一個 hare-core 時，這個模型不夠用：它不隔離不同 session 的指令。那時需要沙箱，見 [ADR 0013](0013-run-commands-in-a-sandbox-pod.md)。
 
 ## 修訂：遠端連線（2026-12-21）
 
