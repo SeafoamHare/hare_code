@@ -1,13 +1,13 @@
 # 雲原生改造計畫：把 hare-core 變成可以部署的服務
 
-狀態：第 1 階段（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)）與第 2 階段（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）皆已合併至 `main`，並已設定 `main` 的九個 branch protection 必要檢查；第 3 階段（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）也已合併；第 4 階段（[計畫](cloud-native-phase4.md)，AKS）已完成並在 AKS 上驗收（2026-12-23）；第 5 階段（[計畫](cloud-native-phase5.md)，bash 沙箱）也已完成並在 AKS 上驗收（2026-12-24）。下一步是第 6 階段（可觀測與擴展），還沒有計畫。目的：求職作品集。重點不在用了多少工具，而在每一步都能說清楚「為什麼需要」。
+狀態：第 1 階段（[PR 16](https://github.com/SeafoamHare/hare_code/pull/16)）與第 2 階段（[PR 18](https://github.com/SeafoamHare/hare_code/pull/18)）皆已合併至 `main`，並已設定 `main` 的九個 branch protection 必要檢查；第 3 階段（[PR 19](https://github.com/SeafoamHare/hare_code/pull/19)）也已合併；第 4 階段（[計畫](cloud-native-phase4.md)，AKS）已完成並在 AKS 上驗收（2026-12-23）；第 5 階段（[計畫](cloud-native-phase5.md)，bash 沙箱）也已完成並在 AKS 上驗收（2026-12-24）。下一步是第 6 階段（可觀測與擴展），還沒有計畫。原則：不在意用了多少工具，每一步都要說得清楚「為什麼需要」。
 
-## 0. 定位：作品集要講的故事
+## 0. 為什麼要做
 
 > hare 是一個會執行指令的 AI coding agent。把它從「自己電腦上的常駐行程」變成「雲上的多人服務」，
 > 每一步都碰到真實的問題：沒有驗證的 TCP、綁在本機路徑的 workspace、沒有沙箱的 bash、存在記憶體裡的 session。
 
-這比「CRUD 加上 K8s」有說服力，因為每個雲原生元件都對應一個 hare 本來就有的需求，不是硬湊的。
+所以每個雲原生元件都對應一個 hare 本來就有的需求，不是為了用而用。
 
 ## 1. 現況架構
 
@@ -31,7 +31,7 @@
 | SIGTERM 優雅關機（關 session、等進行中請求 5 秒） | `core/app.py` | 對得上 Pod 的終止流程 |
 | bash 的 process group 一定收乾淨，環境變數白名單 | `agent/tools/shell.py` | 金鑰不會不小心傳給指令（刻意去讀仍然拿得到，見 [ADR 0006](../adr/0006-run-hare-core-in-a-container.md)）；容器化後只差 PID 1 收殭屍 |
 | 完整測試分層（unit / integration / e2e）與 `make verify` | `Makefile` | CI 只要呼叫它 |
-| ADR 與設計文件 | `docs/adr`、`docs/design` | 作品集最有價值的部分，延續下去 |
+| ADR 與設計文件 | `docs/adr`、`docs/design` | 每個決定的理由都查得到，延續下去 |
 
 ## 2. 上雲的阻礙
 
@@ -66,16 +66,16 @@
 
 ## 4. 階段路線圖
 
-每個階段都要能單獨展示，做完就合併。做到第 3 階段就能放進履歷，之後是加分。
+每個階段都要能單獨展示，做完就合併。
 
-| 階段 | 目標 | 主要產出 | 驗收 | 面試能講的點 |
-|---|---|---|---|---|
-| **1. 容器化與 CI** | 一個指令就能在容器裡跑起 hare-core，每個 PR 自動驗證 | CI workflow、Dockerfile、compose、smoke 測試、ADR 0006 | PR 上 CI 綠燈；`make up` 後 `hare ping` 回 pong | 服務能執行 bash 卻沒有驗證，安全邊界畫在哪裡；多階段建置、非 root、為什麼金鑰不能進映像 |
-| **2. 本機 K8s**（[計畫](cloud-native-phase2.md)） | 在 kind 上跑單副本 hare-core | Helm chart、StatefulSet + PVC、Secret、exec probe、resources | `kubectl rollout restart` 後舊 session 能 `--resume` | 為什麼是 StatefulSet 不是 Deployment、liveness 和 readiness 的差別、terminationGracePeriod 對齊 |
-| **3. 能從遠端安全使用**（[計畫](cloud-native-phase3.md)） | 不同機器的 client 能連上 | WebSocket 傳輸（同一套 JSON-RPC 行）、token 驗證、TLS、workspace 由 hare-core 從 git clone | 從另一台機器 `hare chat` 連 `wss://...` 完成一輪 | 修訂 ADR 0002 的理由、驗證放在哪一層 |
-| **4. GitOps 與上雲**（[計畫](cloud-native-phase4.md)） | 合併到 main 就自動部署 | 映像推 GHCR、Trivy 掃描、Argo CD、Terraform 建託管 K8s、一鍵 destroy | 改一行設定，從 PR 到上線不用手動 `kubectl` | 回滾怎麼做、Terraform state 怎麼管、成本控制 |
-| **5. bash 沙箱（作品集的亮點）**（[計畫](cloud-native-phase5.md)） | 每個 session 的指令跑在自己的 Pod，session 只有擁有者能操作 | sandbox Pod 範本、NetworkPolicy、非 root、資源上限、逾時回收、session 擁有者、兩份 ADR | 兩個 session 互相看不到檔案；fork bomb 不影響別人 | 怎麼隔離不可信的指令、為什麼一個 session 一個 Pod、啟動延遲和隔離強度怎麼取捨；多租戶隔離延續既有的「兩個 run 互不干擾」e2e 測試 |
-| **6. 可觀測與擴展** | 看得見、撐得住 | OTel trace（對應既有 `core/trace.py` 的時間線）、指標、SLO、session 外部化、HPA/KEDA、k6 壓測、故障演練與事後檢討 | 一輪對話從 client 到 LLM 的完整 trace；殺掉 Pod 後的行為符合預期 | SLO 怎麼訂、擴展依據什麼指標 |
+| 階段 | 目標 | 主要產出 | 驗收 |
+|---|---|---|---|
+| **1. 容器化與 CI** | 一個指令就能在容器裡跑起 hare-core，每個 PR 自動驗證 | CI workflow、Dockerfile、compose、smoke 測試、ADR 0006 | PR 上 CI 綠燈；`make up` 後 `hare ping` 回 pong |
+| **2. 本機 K8s**（[計畫](cloud-native-phase2.md)） | 在 kind 上跑單副本 hare-core | Helm chart、StatefulSet + PVC、Secret、exec probe、resources | `kubectl rollout restart` 後舊 session 能 `--resume` |
+| **3. 能從遠端安全使用**（[計畫](cloud-native-phase3.md)） | 不同機器的 client 能連上 | WebSocket 傳輸（同一套 JSON-RPC 行）、token 驗證、TLS、workspace 由 hare-core 從 git clone | 從另一台機器 `hare chat` 連 `wss://...` 完成一輪 |
+| **4. GitOps 與上雲**（[計畫](cloud-native-phase4.md)） | 合併到 main 就自動部署 | 映像推 GHCR、Trivy 掃描、Argo CD、Terraform 建託管 K8s、一鍵 destroy | 改一行設定，從 PR 到上線不用手動 `kubectl` |
+| **5. bash 沙箱**（[計畫](cloud-native-phase5.md)） | 每個 session 的指令跑在自己的 Pod，session 只有擁有者能操作 | sandbox Pod 範本、NetworkPolicy、非 root、資源上限、逾時回收、session 擁有者、兩份 ADR | 兩個 session 互相看不到檔案；fork bomb 不影響別人 |
+| **6. 可觀測與擴展** | 看得見、撐得住 | OTel trace（對應既有 `core/trace.py` 的時間線）、指標、SLO、session 外部化、HPA/KEDA、k6 壓測、故障演練與事後檢討 | 一輪對話從 client 到 LLM 的完整 trace；殺掉 Pod 後的行為符合預期 |
 
 ## 5. 第一階段清單：容器化與 CI
 

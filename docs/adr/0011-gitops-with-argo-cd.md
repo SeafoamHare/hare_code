@@ -52,10 +52,10 @@
 
 - **CI 裡直接跑 `helm upgrade`（push 模式）**：最直覺、元件最少，但 CI 必須取得可寫入叢集的 kubeconfig 或 Azure OIDC 權限；且沒有自動漂移校正，線上實際狀態只能靠追查最近一次成功的 CI 紀錄，無法把 Git 當成唯一真相。
 - **Argo CD Image Updater**：能在叢集端偵測新映像並直接寫回 Git，省掉 CI 開 PR 的步驟；但這等於把 Git 寫入憑證交給叢集（與「叢集只讀 Git」的方向相反），而且直接 commit 到 `main` 會跳過 PR 與必要檢查。
-- **Flux**：同樣是成熟的 pull 模式 GitOps 工具，資源占用較輕、與 HelmController 整合緊密；選擇 Argo CD 是因為內建同步狀態視覺化 UI（透過 `port-forward` 即可檢視 sync wave、資源健康度與差異）且在業界與面試討論度較高。
+- **Flux**：同樣是成熟的 pull 模式 GitOps 工具，資源占用較輕、與 HelmController 整合緊密；選擇 Argo CD 是因為內建同步狀態視覺化 UI（透過 `port-forward` 即可檢視 sync wave、資源健康度與差異）且在業界討論度較高。
 - **用 GitHub App 的 token 開 digest PR**：必要檢查會自動開始，不必有人核准；但要在 Actions secret 裡保存一把長期有效、能寫入 repo 的私鑰，外洩時拿到的人能自己合併並部署，`main` 還得多要求一次核准才擋得住。這個 PR 本來就由人合併，省下一次按鈕不值得。上版頻繁或要自動合併時再考慮。
 - **讓 CI 直接 push commit 到 `main`**：必須替 bot 在 branch protection 開例外，等於在主幹上開出一條不經檢查的路。
-- **在 CI 自動 `terraform apply`**：需要把能建置 AKS 與指派 RBAC 的高權限 Azure 身分暴露給 CI，且單人作品集專案的基礎設施幾乎不動、每次 apply 都牽涉費用，收益遠低於風險。
+- **在 CI 自動 `terraform apply`**：需要把能建置 AKS 與指派 RBAC 的高權限 Azure 身分暴露給 CI，而這是單人維護的專案，基礎設施幾乎不動，每次 apply 又牽涉費用，收益遠低於風險。
 - **設 webhook 讓 GitHub 主動通知 Argo CD**：合併後不必等下一次輪詢，能省一兩分鐘；但要把 Argo CD 對外公開，不值得。
 
 ## 影響
