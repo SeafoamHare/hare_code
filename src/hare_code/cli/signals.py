@@ -11,8 +11,8 @@ after the first must therefore be bounded by timeouts; `kill -9` works regardles
 (Once the terminal is gone the exit code may be 120 instead: Python's own, for output it
 could not flush. No shell is left to see it.)
 
-`hare tui` always runs an event loop, so it takes the signals from that. `hare chat` also
-waits in input(), outside any loop, so it uses EndSignals.
+`hare tui` always runs an event loop, so it takes the signals from that. `hare chat` on a
+pipe waits in input(), with no loop in the main thread, so it uses EndSignals.
 """
 
 import asyncio

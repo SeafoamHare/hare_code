@@ -50,6 +50,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from collections.abc import Callable, Collection, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -248,7 +249,7 @@ def _remote(args: argparse.Namespace, config: Config) -> int:
                 read_line: ReadLine = _prompt_reader(loop, loop_ending, prompt_session)
             else:
                 assert sync_ending is not None
-                read_line = sync_ending.read_line
+                read_line = _reader_beside(loop, sync_ending.read_line)
             return _repl(turn, interactive, read_line)
         except Ended as exc:
             if interactive:
@@ -777,6 +778,28 @@ def _make_prompt_session() -> "PromptSession[str]":
     from prompt_toolkit.output.vt100 import Vt100_Output
 
     return PromptSession(output=Vt100_Output.from_pty(_QuietTerminal(sys.stdout)))  # type: ignore[arg-type]
+
+
+def _reader_beside(loop: asyncio.Runner, read_line: ReadLine) -> ReadLine:
+    """read_line, while `loop` goes on in another thread.
+
+    Whoever writes to the pipe may take minutes over the next line, and hare-core drops a
+    WebSocket that has not answered its ping within 20 seconds. read_line stays in the main
+    thread, the only one a signal can interrupt.
+    """
+
+    def read(prompt: str) -> str:
+        running = loop.get_loop()
+        # daemon: a second Ctrl+C may cut the join short, and must not keep the process.
+        beside = threading.Thread(target=running.run_forever, name="chat-loop", daemon=True)
+        beside.start()
+        try:
+            return read_line(prompt)
+        finally:
+            running.call_soon_threadsafe(running.stop)
+            beside.join()  # the caller runs the loop next
+
+    return read
 
 
 def _prompt_reader(

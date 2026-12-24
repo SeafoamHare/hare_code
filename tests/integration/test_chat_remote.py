@@ -6,11 +6,13 @@ CLI does.
 """
 
 import asyncio
+import functools
 import io
 import os
 import re
 import signal
 import threading
+import time
 from collections.abc import Callable, Coroutine, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
+from websockets.asyncio.server import serve
 
 from hare_code.agent.echo_llm import EchoLLM
 from hare_code.agent.llm import LLM, LLMReply
@@ -486,6 +489,45 @@ def test_hare_core_going_away_mid_turn_ends_the_chat(
     out, err = capsys.readouterr()
     assert out == "> hello\n"
     assert "lost the connection to hare-core" in err
+
+
+def test_a_piped_chat_answers_pings_while_it_waits_for_a_line(
+    home: Path,
+    start_daemon: StartDaemon,
+    git_host: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """hare-core drops a WebSocket that leaves its pings unanswered. The chat could not
+    close its session then, which would keep its sandbox."""
+
+    lines = ["hello", "still there?"]
+
+    def slow_input(_: str = "") -> str:
+        if not lines:
+            raise EOFError
+        if len(lines) == 1:
+            time.sleep(1.5)  # longer than hare-core waits for an answer to its ping
+        return lines.pop(0)
+
+    impatient = functools.partial(serve, ping_interval=0.2, ping_timeout=0.5)
+    monkeypatch.setattr("hare_code.core.server.serve", impatient)
+    url = git_host.publish({"README.md": "one\n"})
+    environ = {**os.environ, "GIT_SSL_CAINFO": str(git_host.ca_file)}
+    daemon = start_daemon(cloner=GitCloner(home / "clones", 20.0, ("GIT_SSL_CAINFO",), environ))
+    daemon.run(daemon.server.start_websocket("127.0.0.1", 0))
+    pipe(monkeypatch, "")
+    monkeypatch.setattr("builtins.input", slow_input)
+
+    ws = f"ws://127.0.0.1:{daemon.server.ws_port}"
+    code = main(["chat", "--url", ws, "--repo", url])
+
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert "(fake LLM) You said: hello\n" in out
+    assert "> still there?\n(fake LLM)" in out
+    (session_file,) = daemon.session_dir.glob("*.jsonl")
+    assert session_is_gone(daemon.port, session_id_of(session_file))
 
 
 # ---- Ctrl+C
