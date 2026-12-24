@@ -3,8 +3,8 @@
 # (docs/design/cloud-native-phase4.md 5.7), run by `make cloud-smoke`. It never runs in CI:
 # CI holds no cluster credentials, and its IP addresses are not on the allow list.
 #
-# It restarts the live hare-core once, which disconnects whoever is using it. The session and
-# clone it makes are deleted when it passes.
+# It restarts the live hare-core once, which disconnects whoever is using it. The sessions and
+# clones it makes are deleted when it passes.
 #
 #   1. The Pod runs the image digest that is on main.
 #   2. `hare ping` over wss:// with no --ca-file, so with the real certificate.
@@ -12,7 +12,12 @@
 #   4. No token -> 401.
 #   5. The Pod cannot reach Azure's IMDS and WireServer. Step 3 has shown that it does reach
 #      the internet, so a timeout here is the NetworkPolicy.
-#   6. `kubectl rollout restart`, then `--resume`: the session and its clone are still there.
+#   6. Sandboxes, once `sandbox.enabled` is on in main's values; until then this says SKIPPED.
+#      Two sessions' sandboxes see neither each other's files nor each other's runner; they
+#      have none of hare-core's secrets, and reach neither its ports, IMDS nor WireServer.
+#      The Kubernetes API is not in that list: here it has a public address, so they do
+#      reach it, with no ServiceAccount token (docs/design/cloud-native-phase5.md 3.7).
+#   7. `kubectl rollout restart`, then `--resume`: the session and its clone are still there.
 #
 # Needs: CONTEXT, this machine's address in infra/bootstrap/allowed-ips, and the token in
 # TOKEN_FILE (~/.hare/token).
@@ -22,12 +27,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/cloud-lib.sh
 source scripts/cloud-lib.sh
+# shellcheck source=scripts/smoke-lib.sh
+source scripts/smoke-lib.sh
 
 VALUES=deploy/envs/aks/hare-core.yaml
 POD=hare-core-0
 TOKEN_FILE="${TOKEN_FILE:-$HOME/.hare/token}"
 REPO_URL=https://github.com/octocat/Hello-World.git
-TOTAL_STEPS=6
+TOTAL_STEPS=7
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hare-cloud-smoke.XXXXXX")"
 CLUSTER_OK=""
@@ -44,6 +51,7 @@ fail() {
 cleanup() {
     local rc=$?
     set +e
+    exec 7>&- 8>&- # the open chats end, and hare-core deletes their sandboxes
     if [[ "$rc" -ne 0 && -n "$CLUSTER_OK" ]]; then
         printf '\n[cloud-smoke] --- applications, pods, events, log ---\n' >&2
         kctl -n argocd get applications >&2
@@ -56,8 +64,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+kctl_ns() {
+    kctl -n hare "$@"
+}
+
 kexec() {
-    kctl -n hare exec "$POD" -- "$@"
+    pod_exec "$POD" "$@"
 }
 
 # HARE_TOKEN would win over, or stand in for, what each step passes.
@@ -120,7 +132,59 @@ for address in ("169.254.169.254", "168.63.129.16"):
 blocked="$(kexec python3 -c "$probe")"
 [[ "$(grep -c 'TimeoutError$' <<<"$blocked")" == 2 ]] || fail "expected two timeouts: $blocked"
 
-step "6/$TOTAL_STEPS rollout restart, then --resume $session_id"
+sandboxes="$(awk '/^[^ #]/ { block = $1 } block == "sandbox:" && $1 == "enabled:" { print $2 }' <<<"$values")"
+if [[ "$sandboxes" != true ]]; then
+    step "6/$TOTAL_STEPS SKIPPED: sandboxes are off in $VALUES on main"
+else
+    step "6/$TOTAL_STEPS Two sessions' sandboxes"
+    node="$(kctl_ns get pod "$POD" -o jsonpath='{.spec.nodeName}')"
+    limit="$(kctl get --raw "/api/v1/nodes/$node/proxy/configz" \
+        | python3 -c 'import json, sys; print(json.load(sys.stdin)["kubeletconfig"]["podPidsLimit"])')"
+    [[ "$limit" == 1024 ]] || fail "expected 1024 processes per Pod at most on $node, got $limit"
+
+    # `ls` runs in the sandbox and needs no approval, which nobody could give here: a remote
+    # session's bash is `ask` at most. What a command could do is tried with kubectl exec.
+    open_chat 7 a --url "$URL" --token-file "$TOKEN_FILE" --llm echo --repo "$REPO_URL"
+    open_chat 8 b --url "$URL" --token-file "$TOKEN_FILE" --llm echo --repo "$REPO_URL"
+    say 7 ls
+    say 8 ls
+    heard a README 120
+    heard b README 120
+    id_a="$(session_of a)" id_b="$(session_of b)"
+    box_a="$(sandbox_of "$id_a")" box_b="$(sandbox_of "$id_b")"
+    [[ -n "$box_a" && -n "$box_b" && "$box_a" != "$box_b" ]] \
+        || fail "expected a sandbox each, got '$box_a' and '$box_b'"
+
+    # Its environment by name, not by value: the real key must not end up in an argument.
+    has_key='grep -lzs "^NVIDIA_API_KEY=" /proc/[0-9]*/environ'
+    kexec sh -c "$has_key" >/dev/null || fail "hare-core has no NVIDIA_API_KEY to look for"
+    for pair in "$box_a $id_a" "$box_b $id_b"; do
+        read -r box id <<<"$pair"
+        seen="$(pod_exec "$box" ls -A /workspace)"
+        [[ "$seen" == "$id" ]] || fail "$box sees more than its own workspace: $seen"
+        found="$(pod_exec "$box" sh -c "$has_key; ls -d /etc/hare-auth /var/run/secrets/kubernetes.io 2>/dev/null; true")"
+        [[ -z "$found" ]] || fail "$box has secrets of hare-core's: $found"
+    done
+
+    # The controls: the runners listen, and a sandbox does have a network.
+    expect_from "$POD" connected "hare-core to the runners" "$(pod_ip "$box_a"):7439" "$(pod_ip "$box_b"):7439"
+    expect_from "$box_a" connected "a sandbox to the internet" github.com:443
+    core_ip="$(pod_ip "$POD")"
+    expect_from "$box_a" TimeoutError "a sandbox to what it must not reach" \
+        "$(pod_ip "$box_b"):7439" "$core_ip:7437" "$core_ip:7438" 169.254.169.254:80 168.63.129.16:80
+    expect_from "$box_b" TimeoutError "one sandbox to the other" "$(pod_ip "$box_a"):7439"
+
+    exec 7>&- 8>&-
+    kctl_ns wait --for=delete "pod/$box_a" "pod/$box_b" --timeout=60s >/dev/null \
+        || fail "the sandboxes are still there after their sessions closed"
+    for id in "$id_a" "$id_b"; do
+        [[ "$id" =~ ^s-[0-9a-f]+$ ]] || fail "not a session id: '$id'"
+        kexec sh -c "rm -rf -- /workspace/$id /data/sessions/*-$id.jsonl"
+    done
+    step "    $box_a and $box_b were closed to each other and to hare-core"
+fi
+
+step "7/$TOTAL_STEPS rollout restart, then --resume $session_id"
 old_uid="$(kctl -n hare get pod "$POD" -o jsonpath='{.metadata.uid}')"
 kctl -n hare rollout restart statefulset/hare-core >/dev/null
 kctl -n hare rollout status statefulset/hare-core --timeout=180s >/dev/null

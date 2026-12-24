@@ -147,7 +147,11 @@ class RemoteSession:
                 command = TurnStartCommand(
                     session_id=self.session_id, text=request[1], skill=request[0]
                 )
-            started = await self._call(TurnStartCommand.METHOD, command, TurnStartResult)
+            # A project's skill may first need the session's sandbox to start, which hare-core
+            # puts a limit on. Giving up earlier would show a turn that starts as failed.
+            started = await self._call(
+                TurnStartCommand.METHOD, command, TurnStartResult, patient=request is not None
+            )
             await self._until_ended(started.turn)
         except asyncio.CancelledError:
             if not self._leaving:
@@ -178,9 +182,12 @@ class RemoteSession:
 
     # ---- inside ----
 
-    async def _call[R: BaseModel](self, method: str, params: BaseModel, result: type[R]) -> R:
+    async def _call[R: BaseModel](
+        self, method: str, params: BaseModel, result: type[R], *, patient: bool = False
+    ) -> R:
+        """patient: wait for the reply as long as the connection lasts."""
         assert self._client is not None
-        return await self._client.call(method, params, result, self._timeout)
+        return await self._client.call(method, params, result, None if patient else self._timeout)
 
     def _receive(self, params: EventParams) -> None:
         if self._created is None or params.session_id != self.session_id:

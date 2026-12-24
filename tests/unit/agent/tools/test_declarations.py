@@ -33,6 +33,11 @@ DECLARED: dict[str, tuple[Effect, bool]] = {
     "skill": (Effect.READ, True),
 }
 
+# What touches the workspace runs in the session's sandbox, when it has one; what is
+# hare-core's own state stays (docs/design/cloud-native-phase5.md 3.1). The skill tool is
+# hare-core's; the project skill's file it asks for is read in the sandbox.
+IN_SANDBOX = {"read_file", "list_dir", "write_file", "bash"}
+
 BUILT_IN: tuple[Tool[Any], ...] = built_in_tools()
 
 
@@ -63,3 +68,13 @@ def test_is_idempotent_reads_the_tools_own_declaration(name: str) -> None:
 
 def test_a_name_that_is_no_built_in_tool_is_not_idempotent() -> None:
     assert not is_idempotent("plugin_x")
+
+
+@pytest.mark.parametrize("tool", BUILT_IN, ids=lambda tool: tool.name)
+def test_every_tool_says_where_it_runs(tool: Tool[Any]) -> None:
+    assert tool.runs_in == ("sandbox" if tool.name in IN_SANDBOX else "core")
+
+
+def test_only_bash_and_skill_are_judged_by_their_input_alone() -> None:
+    """A sandbox that was tampered with must not say which command it was asked to run."""
+    assert sorted(tool.name for tool in BUILT_IN if tool.input_only) == ["bash", "skill"]

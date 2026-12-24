@@ -236,8 +236,13 @@ class RpcClient:
         return cls(WsLineReader(connection), WsLineWriter(connection), on_event=on_event)
 
     async def call[R: BaseModel](
-        self, method: str, params: BaseModel, result_model: type[R], timeout: float = 5.0
+        self,
+        method: str,
+        params: BaseModel,
+        result_model: type[R],
+        timeout: float | None = 5.0,
     ) -> R:
+        """timeout None: wait as long as the connection lasts."""
         if self._broken is not None:
             raise AgentUnavailable(
                 f"{method}: connection closed after it {self._broken}; reconnect"

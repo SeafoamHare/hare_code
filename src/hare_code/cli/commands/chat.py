@@ -625,9 +625,9 @@ async def _turn(runner: AgentRunner, text: str, skills: Collection[str] = ()) ->
     request = parse_skill_request(text, skills)
     try:
         if request is None:
-            runner.start_turn(text)
+            await runner.start_turn(text)
         else:
-            runner.start_turn(request[1], skill=request[0])
+            await runner.start_turn(request[1], skill=request[0])
     except SkillError as exc:  # the skill's file changed or went since the session began
         print(f"hare: {exc}", file=sys.stderr)
         return

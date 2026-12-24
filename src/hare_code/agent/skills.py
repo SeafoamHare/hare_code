@@ -16,6 +16,9 @@ nothing the user's rules and approvals do not allow.
     system = SYSTEM_PROMPT + "\n\n" + skills.render()   # render() is "" when there is nothing
     text = skills.read("pdf-report")                    # SkillError when it cannot be read
 
+With a sandbox, only it may read the workspace (docs/adr/0013): it reads a project skill's
+file (read_project_skill), and SkillSet.read_from makes of that what read() would.
+
 A skill that cannot be read or is malformed is left out, logged, and kept as a Found with
 its error: one broken file must not stop a session from starting. Loading only reads.
 """
@@ -93,6 +96,20 @@ class Found:
     size: int = 0
     sha256: str | None = None
     error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SkillFile:
+    """A SKILL.md as read, before its text is looked at.
+
+    target: where a project skill's file really is, links followed, relative to the
+    workspace; None for a global skill. head: its start, all that is used of it.
+    size: of the whole file.
+    """
+
+    target: str | None
+    head: bytes
+    size: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,14 +195,13 @@ class SkillSet:
             )
         return "\n\n".join(parts)
 
-    def turn_text(self, name: str, typed: str) -> str:
-        """What the model is sent when the user asks for skill `name` and types `typed`
-        after its name: the skill as read() gives it, then the user's words. SkillError as
-        for read()."""
-        parts = [f'The user asked you to use the skill "{name}".', self.read(name)]
-        if typed.strip():
-            parts.append(f"The user's words after the skill name:\n{typed.strip()}")
-        return "\n\n".join(parts)
+    def find(self, name: str) -> Found:
+        """The listed skill `name`, or SkillError naming those there are."""
+        found = next((f for f in self.listed if f.name == name), None)
+        if found is None:
+            names = ", ".join(f.name for f in self.listed) or "none"
+            raise SkillError(f"no skill named '{name}'. Skills: {names}")
+        return found
 
     def read(self, name: str) -> str:
         """The skill `name`, as the model is given it: a header, then the instructions.
@@ -194,19 +210,30 @@ class SkillSet:
         SkillError, whose message says what to do, for a name that is not listed and for a
         skill that cannot be read any more.
         """
-        found = next((f for f in self.listed if f.name == name), None)
-        if found is None:
-            names = ", ".join(f.name for f in self.listed) or "none"
-            raise SkillError(f"no skill named '{name}'. Skills: {names}")
+        found = self.find(name)
         try:
-            _check(found.layer, found.path, self.workspace, self.rules)
-            head, size, _ = read_head(found.path, FRONTMATTER_MAX_BYTES + BODY_MAX_BYTES + 1)
-            _, _, body = _parse(head, size > len(head), found.name)
+            target = _check(found.layer, found.path, self.workspace, self.rules)
+            file = _read(found.path, target)
+        except (SkillError, OSError) as exc:
+            raise unreadable(name, exc) from None
+        return self._text(found, file)
+
+    def read_from(self, name: str, file: SkillFile) -> str:
+        """What read() gives for the project skill `name`, from the `file` its sandbox
+        read. The rules are applied here: the sandbox does not know them."""
+        found = self.find(name)
+        try:
+            _refuse_denied(file.target or "", self.rules)
         except SkillError as exc:
-            raise SkillError(f"skill '{name}' cannot be read now: {exc}") from None
-        except OSError as exc:
-            reason = exc.strerror or str(exc)
-            raise SkillError(f"skill '{name}' cannot be read now: {reason}") from None
+            raise unreadable(name, exc) from None
+        return self._text(found, file)
+
+    def _text(self, found: Found, file: SkillFile) -> str:
+        name = found.name
+        try:
+            _, _, body = _parse(file.head, file.size > len(file.head), name)
+        except SkillError as exc:
+            raise unreadable(name, exc) from None
         body, cut = _cut(body, BODY_MAX_BYTES)
         parts = [SKILL_HEADER.format(name=name, layer=found.layer)]
         if found.layer == "project":
@@ -215,6 +242,29 @@ class SkillSet:
         if cut:
             parts.append(f"[the skill was cut at {BODY_MAX_BYTES // 1024} KiB]")
         return "\n\n".join(parts)
+
+
+def turn_text(name: str, skill: str, typed: str) -> str:
+    """What the model is sent when the user asks for skill `name` and types `typed` after
+    its name: the skill, as SkillSet.read gives it, then the user's words."""
+    parts = [f'The user asked you to use the skill "{name}".', skill]
+    if typed.strip():
+        parts.append(f"The user's words after the skill name:\n{typed.strip()}")
+    return "\n\n".join(parts)
+
+
+def unreadable(name: str, why: Exception | str) -> SkillError:
+    """The error for a skill that was there when the session started."""
+    reason = (why.strerror or str(why)) if isinstance(why, OSError) else str(why)
+    return SkillError(f"skill '{name}' cannot be read now: {reason}")
+
+
+def read_project_skill(workspace: Path, name: str) -> SkillFile:
+    """The project skill `name` of `workspace`, for the sandbox: no rules are applied and
+    its text is not looked at (SkillSet.read_from does both). SkillError or OSError."""
+    workspace = workspace.resolve()
+    path = workspace / PROJECT_SKILLS / name / SKILL_FILE
+    return _read(path, _locate("project", path, workspace))
 
 
 def parse_skill_request(text: str, names: Collection[str]) -> tuple[str, str] | None:
@@ -269,8 +319,9 @@ def _broken(
     return Found(layer, name, path, "error", None, size, sha256, error)
 
 
-def _check(layer: Layer, path: Path, workspace: Path, rules: Sequence[Rule]) -> None:
-    """Whether `path` may be read as a skill's SKILL.md, or SkillError.
+def _check(layer: Layer, path: Path, workspace: Path, rules: Sequence[Rule]) -> str | None:
+    """Whether `path` may be read as a skill's SKILL.md, or SkillError. Returns
+    SkillFile.target.
 
     Not a regular file (a folder, or a FIFO that would block the read) is refused. A
     project skill's SKILL.md that links outside the workspace would put that file in the
@@ -278,17 +329,33 @@ def _check(layer: Layer, path: Path, workspace: Path, rules: Sequence[Rule]) -> 
     a read_file deny rule names (SKILL.md -> .env) would get round that rule. A global
     skill is the user's own, so its links are followed.
     """
+    target = _locate(layer, path, workspace)
+    if target is not None:
+        _refuse_denied(target, rules)
+    return target
+
+
+def _locate(layer: Layer, path: Path, workspace: Path) -> str | None:
     if not path.is_file():
         raise SkillError("not a regular file")
     if layer == "global":
-        return
+        return None
     target = path.resolve()
     if not target.is_relative_to(workspace):
         raise SkillError("it links outside the workspace")
-    subject = Subject(target.relative_to(workspace).as_posix(), "path")
+    return target.relative_to(workspace).as_posix()
+
+
+def _refuse_denied(target: str, rules: Sequence[Rule]) -> None:
+    subject = Subject(target, "path")
     for rule in rules:
         if rule.kind == "deny" and rule.matches(READ_TOOL, subject):
             raise SkillError(f"denied by rule {rule}")
+
+
+def _read(path: Path, target: str | None) -> SkillFile:
+    head, size, _ = read_head(path, FRONTMATTER_MAX_BYTES + BODY_MAX_BYTES + 1)
+    return SkillFile(target, head, size)
 
 
 def _parse(head: bytes, more: bool, directory: str) -> tuple[str, str, str]:

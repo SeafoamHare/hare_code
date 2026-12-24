@@ -7,36 +7,51 @@
 # deleting the cluster.
 #
 # Verifies all 7 acceptance items in docs/design/cloud-native-phase2.md 5.4, plus the 4
-# remote items in docs/design/cloud-native-phase3.md 5.7 and the egress one in
-# docs/design/cloud-native-phase4.md 5.6:
+# remote items in docs/design/cloud-native-phase3.md 5.7, the egress one in
+# docs/design/cloud-native-phase4.md 5.6 and the 5 sandbox ones in
+# docs/design/cloud-native-phase5.md 5.6. Sandboxes are on (`sandbox.enabled`), so every
+# command and file tool below runs in a session's own Pod:
 #   1. Install Helm chart into a `restricted` namespace until Ready; confirm root
-#      filesystem is read-only and no ServiceAccount token is mounted.
+#      filesystem is read-only and hare-core's ServiceAccount may manage the namespace's
+#      Pods and nothing else. With sandboxes off the chart asks for no ServiceAccount token.
 #   2. Through `kubectl port-forward`, run `hare ping` -> pong and one round of
 #      `hare chat`, recording the session id.
-#   3. From another Pod in the same cluster, connecting to hare-core's Pod IP:7437 must fail.
+#   3. From another Pod in the same namespace, connecting to hare-core's Pod IP:7437 must
+#      fail. With sandboxes on, that Pod may not connect to anything: step 10 is what shows
+#      that hare-core's own rule holds.
 #   4. `kubectl rollout restart`, wait for the new Pod Ready, then `hare chat --resume`
 #      and confirm the same session file contains both turns.
 #   5. Crash simulation: send SIGKILL to hare-core inside the container, wait for kubelet
 #      to restart it, then `--resume` again.
 #   6. Restart the Pod while a command (ignoring SIGTERM) is running: old Pod terminates
 #      within 30s and the interrupted turn is recorded as `turn.cancelled`.
-#   7. Background grandchild reclamation: confirm `tini` is PID 1, a backgrounded bash
-#      child completes in < 1000ms, and `/proc` leaves 0 zombies.
+#   7. Background grandchild reclamation in a sandbox: confirm `tini` is PID 1, a
+#      backgrounded bash child completes in < 1000ms, and `/proc` leaves 0 zombies.
 #   8. From an external container on the `kind` Docker network (`--add-host hare.local:...`),
 #      complete `hare ping` and one `hare chat --repo` turn over `wss://` with token & CA.
 #   9. From the same external container: missing token -> 401, disallowed Origin -> 403,
 #      and `ws://` to a non-loopback host is rejected by the client.
-#  10. From a Pod in another namespace directly to Pod IP:7438: blocked by NetworkPolicy.
+#  10. From a Pod in another namespace directly to Pod IP:7437 and 7438: blocked by NetworkPolicy.
 #  11. `kubectl rollout restart`, then `hare chat --resume` over `wss://`: uncommitted
 #      workspace changes survive the restart without re-cloning.
 #  12. The Pod cannot reach the addresses of Azure's IMDS and WireServer, which a Pod
 #      without the egress NetworkPolicy can. (Step 8's `git clone` shows that DNS and HTTPS
 #      still work.)
+#  13. Two sessions' sandboxes see neither each other's files nor each other's runner.
+#  14. In a sandbox there is no LLM key, token hash or ServiceAccount token, and it reaches
+#      neither hare-core's ports, IMDS, WireServer nor the Kubernetes API.
+#  15. While one sandbox runs a fork bomb and another runs out of memory, a third session
+#      completes a turn, and hare-core does not restart.
+#  16. After its sandbox is deleted, a session goes on in a new one, with its uncommitted
+#      files.
+#  17. SIGKILL to hare-core, and `kubectl rollout restart`, leave no sandbox behind.
 #
 # Set SMOKE_NO_BUILD=1 in CI to test a pre-built `hare-core:local` image without building
 # a second time. Set K8S_SMOKE_KEEP_CLUSTER=1 when debugging locally to keep the cluster.
 
 set -euo pipefail
+# shellcheck source=scripts/smoke-lib.sh
+source "$(dirname "$0")/smoke-lib.sh"
 
 CLUSTER="${K8S_SMOKE_CLUSTER:-hare-smoke}"
 CONTEXT="kind-${CLUSTER}"
@@ -50,7 +65,7 @@ PEER_POD="smoke-peer-probe"
 OTHER_NAMESPACE="${K8S_SMOKE_OTHER_NAMESPACE:-${NAMESPACE}-other}"
 SMOKE_REPO_URL="${K8S_SMOKE_REPO_URL:-https://github.com/octocat/Hello-World.git}"
 EGRESS_NAMESPACE="${NAMESPACE}-egress"
-TOTAL_STEPS=12
+TOTAL_STEPS=17
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hare-k8s-smoke.XXXXXX")"
 export KUBECONFIG="${TMP_DIR}/kubeconfig"
@@ -58,6 +73,8 @@ PF_LOG="${TMP_DIR}/port-forward.log"
 PF_PID=""
 BG_CHAT_PID=""
 CLUSTER_CREATED=0
+# hare-core's LLM key here, so that step 14 has one to look for. Not a real one.
+FAKE_LLM_KEY="smoke-llm-key-$$-${RANDOM}${RANDOM}"
 
 step() {
     printf '[k8s-smoke] %s\n' "$*"
@@ -81,7 +98,7 @@ kctl_ns() {
 }
 
 kexec() {
-    kctl_ns exec "$POD" -- "$@"
+    pod_exec "$POD" "$@"
 }
 
 kexec_in() {
@@ -125,6 +142,38 @@ wait_wss_ping() {
     fail "timed out waiting for wss://hare.local ping to return pong (last stdout='${out}')"
 }
 
+all_sandboxes() {
+    kctl_ns get pods -l "hare-code/core=${POD}" -o name
+}
+
+# pids_of POD current|max: the processes in its cgroup on the node, or the limit on them.
+# Not from inside: the container's own cgroup does not show the Pod's limit, and nothing can
+# be run in a Pod that has reached it.
+pids_of() {
+    local uid
+    uid="$(kctl_ns get pod "$1" -o jsonpath='{.metadata.uid}')"
+    docker exec "${CLUSTER}-control-plane" sh -c '
+        dir="$(find /sys/fs/cgroup -type d -name "*pod$1.slice" | head -n 1)"
+        [ -n "$dir" ] && cat "$dir/pids.$2"
+    ' sh "${uid//-/_}" "$2"
+}
+
+restarts() {
+    kctl_ns get pod "$POD" -o jsonpath='{.metadata.uid} {.status.containerStatuses[0].restartCount}'
+}
+
+ZOMBIES='
+    for f in /proc/[0-9]*/stat; do
+        [ -r "$f" ] || continue
+        IFS= read -r stat < "$f" 2>/dev/null || continue
+        rest="${stat##*) }"
+        state="${rest%% *}"
+        if [ "$state" = "Z" ]; then
+            printf "%s: %s\n" "$f" "$stat"
+        fi
+    done
+'
+
 pick_free_port() {
     python3 -c '
 import socket
@@ -132,6 +181,56 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
     s.bind(("127.0.0.1", 0))
     print(s.getsockname()[1])
 '
+}
+
+# SIGKILL to hare-core inside its container; returns once kubelet has restarted it and it is
+# Ready. Stop the port-forward first.
+kill_hare_core() {
+    local HARE_PID RESTARTS_BEFORE restarts_now ready_now restarted
+    RESTARTS_BEFORE="$(kctl_ns get pod "$POD" -o jsonpath='{.status.containerStatuses[0].restartCount}')"
+    HARE_PID="$(kexec_in python3 - <<'PY'
+import os
+import sys
+
+matches = []
+for name in os.listdir("/proc"):
+    if not name.isdigit():
+        continue
+    pid = int(name)
+    if pid in (1, os.getpid()):
+        continue
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmdline = f.read().decode("utf-8", errors="replace").replace("\x00", " ")
+    except OSError:
+        continue
+    if "hare-core" in cmdline:
+        matches.append(pid)
+
+if len(matches) != 1:
+    sys.stderr.write(f"expected 1 hare-core pid, found: {matches}\n")
+    sys.exit(1)
+print(matches[0])
+PY
+    )"
+    [[ "$HARE_PID" =~ ^[0-9]+$ ]] || fail "could not find hare-core PID inside Pod"
+    step "    Sending SIGKILL to hare-core (PID ${HARE_PID}, restarts before=${RESTARTS_BEFORE})"
+
+    # Killing hare-core terminates the container immediately, so kubectl exec may exit non-zero.
+    kexec sh -c "kill -9 ${HARE_PID}" >/dev/null 2>&1 || true
+
+    restarted=0
+    for _ in $(seq 1 240); do
+        restarts_now="$(kctl_ns get pod "$POD" -o jsonpath='{.status.containerStatuses[0].restartCount}' 2>/dev/null || echo 0)"
+        ready_now="$(kctl_ns get pod "$POD" -o jsonpath='{.status.containerStatuses[0].ready}' 2>/dev/null || echo false)"
+        if [[ "$restarts_now" =~ ^[0-9]+$ ]] && (( restarts_now > RESTARTS_BEFORE )) && [[ "$ready_now" == "true" ]]; then
+            restarted=1
+            step "    Container auto-restarted (restartCount=${restarts_now}) and became Ready"
+            break
+        fi
+        sleep 0.5
+    done
+    [[ "$restarted" -eq 1 ]] || fail "container did not restart and become Ready after SIGKILL"
 }
 
 stop_port_forward() {
@@ -180,8 +279,8 @@ finally:
 }
 
 dump_diagnostics() {
-    printf '\n[k8s-smoke] --- kubectl get pods,pvc,sts,svc,httproute,networkpolicy ---\n' >&2
-    kctl_ns get pods,pvc,sts,svc,httproute,networkpolicy -o wide >&2 || true
+    printf '\n[k8s-smoke] --- kubectl get pods,pvc,sts,svc,httproute,networkpolicy,quota ---\n' >&2
+    kctl_ns get pods,pvc,sts,svc,httproute,networkpolicy,quota -o wide >&2 || true
     printf '\n[k8s-smoke] --- gateway & certificates ---\n' >&2
     kctl -n gateway get gateway,certificate -o wide >&2 || true
     kctl -n envoy-gateway-system get pods -o wide >&2 || true
@@ -193,6 +292,9 @@ dump_diagnostics() {
     kctl_ns logs "$POD" --all-containers --tail=200 >&2 || true
     printf '\n[k8s-smoke] --- pod logs (previous) ---\n' >&2
     kctl_ns logs "$POD" --all-containers --previous --tail=200 >&2 || true
+    printf '\n[k8s-smoke] --- sandboxes ---\n' >&2
+    kctl_ns describe pods -l "hare-code/core=${POD}" >&2 || true
+    kctl_ns logs -l "hare-code/core=${POD}" --tail=50 --prefix >&2 || true
     if [[ -s "$PF_LOG" ]]; then
         printf '\n[k8s-smoke] --- port-forward log ---\n' >&2
         cat "$PF_LOG" >&2 || true
@@ -202,6 +304,7 @@ dump_diagnostics() {
 cleanup() {
     local rc=$?
     set +e
+    exec 7>&- 8>&- 9>&- # the open chats end
     if [[ -n "$BG_CHAT_PID" ]]; then
         kill "$BG_CHAT_PID" >/dev/null 2>&1 || true
         wait "$BG_CHAT_PID" >/dev/null 2>&1 || true
@@ -225,6 +328,7 @@ for cmd in docker kind kubectl helm uv python3; do
 done
 
 LOCAL_PORT="${K8S_SMOKE_PORT:-$(pick_free_port)}"
+CHAT_ARGS=(--host 127.0.0.1 --port "$LOCAL_PORT")
 
 # 0. Prepare image, isolated kind cluster, and Gateway infrastructure.
 if [[ "${SMOKE_NO_BUILD:-0}" == "1" ]]; then
@@ -260,7 +364,7 @@ KIND_NODE_IP="$(docker inspect -f '{{with index .NetworkSettings.Networks "kind"
 [[ -n "$KIND_NODE_IP" ]] || fail "could not determine kind control-plane IP on Docker 'kind' network"
 step "    Gateway ready; kind node IP=${KIND_NODE_IP}"
 
-# 1. Install chart into restricted namespace; verify Ready, read-only rootfs, no SA token.
+# 1. Install chart into restricted namespace; verify Ready, read-only rootfs, SA permissions.
 step "1/${TOTAL_STEPS} Installing chart into restricted namespace and checking Pod security baseline"
 kctl create namespace "$NAMESPACE" --dry-run=client -o yaml | kctl apply -f -
 kctl label namespace "$NAMESPACE" \
@@ -273,10 +377,17 @@ CONTEXT="$CONTEXT" NAMESPACE="$NAMESPACE" RELEASE="$RELEASE" SECRET=hare-auth \
     TOKEN_OUT="${TMP_DIR}/token" bash scripts/k8s-token.sh
 (umask 077 && { printf 'HARE_TOKEN='; cat "${TMP_DIR}/token"; } >"${TMP_DIR}/remote.env")
 
+kctl_ns create secret generic hare-llm --from-literal="NVIDIA_API_KEY=${FAKE_LLM_KEY}" >/dev/null
+
+if helm template "$RELEASE" "$CHART" | grep -qE 'automountServiceAccountToken: true|serviceAccountName'; then
+    fail "with sandboxes off the chart still asks for a ServiceAccount token"
+fi
+
 helm --kube-context "$CONTEXT" upgrade --install "$RELEASE" "$CHART" \
     --namespace "$NAMESPACE" \
     --set-string "image.repository=${IMAGE_REPO}" \
     --set-string "image.tag=${IMAGE_TAG}" \
+    --set sandbox.enabled=true \
     --wait --timeout 3m
 
 kctl_ns wait --for=condition=Ready "pod/${POD}" --timeout=60s
@@ -290,9 +401,27 @@ fi
 if kexec sh -c 'touch /etc/hare/ro-smoke-test' >/dev/null 2>&1; then
     fail "/etc/hare is writable inside ${POD}"
 fi
-kexec sh -c '[ ! -e /var/run/secrets/kubernetes.io/serviceaccount ]' \
-    || fail "ServiceAccount token directory exists inside ${POD}"
-step "    Pod Ready, UID 10001, read-only rootfs & /etc/hare, no ServiceAccount token"
+
+# may ANSWER VERB RESOURCE ...: what the ServiceAccount hare-core runs as is allowed.
+# Not `pods/exec`, which kubectl takes for a Pod named "exec": --subresource=exec.
+SERVICE_ACCOUNT="$(kctl_ns get pod "$POD" -o jsonpath='{.spec.serviceAccountName}')"
+[[ "$SERVICE_ACCOUNT" == "$RELEASE" ]] || fail "hare-core runs as ServiceAccount '${SERVICE_ACCOUNT}'"
+may() {
+    local expected="$1" answer
+    shift
+    answer="$(kctl auth can-i "$@" --as="system:serviceaccount:${NAMESPACE}:${SERVICE_ACCOUNT}" 2>/dev/null || true)"
+    [[ "$answer" == "$expected" ]] || fail "can-i $*: expected ${expected}, got '${answer}'"
+}
+for verb in create get list delete; do
+    may yes "$verb" pods -n "$NAMESPACE"
+    may no "$verb" pods -n kube-system
+done
+may no create pods --subresource=exec -n "$NAMESPACE"
+may no get secrets -n "$NAMESPACE"
+may no list secrets -n "$NAMESPACE"
+may no create rolebindings.rbac.authorization.k8s.io -n "$NAMESPACE"
+may no list nodes
+step "    Pod Ready, UID 10001, read-only rootfs & /etc/hare; its ServiceAccount manages Pods here only"
 
 # 2. Through port-forward, run hare ping and one round of hare chat; record session id.
 step "2/${TOTAL_STEPS} Verifying hare ping and first hare chat turn over port-forward (127.0.0.1:${LOCAL_PORT})"
@@ -303,7 +432,7 @@ ping_out="$(hare_cli ping --host 127.0.0.1 --port "$LOCAL_PORT" --timeout 3)"
 
 TURN1_TEXT="k8s-smoke-turn-1"
 printf '%s\n' "$TURN1_TEXT" \
-    | hare_cli chat --host 127.0.0.1 --port "$LOCAL_PORT" --llm echo --workspace /workspace \
+    | hare_cli chat --host 127.0.0.1 --port "$LOCAL_PORT" --llm echo --repo "$SMOKE_REPO_URL" \
     >"${TMP_DIR}/turn1.out" 2>"${TMP_DIR}/turn1.err"
 cat "${TMP_DIR}/turn1.out"
 
@@ -441,52 +570,9 @@ step "    Verified both turns recorded in ${SESSION_FILE}"
 
 # 5. Simulate crash: SIGKILL hare-core inside container -> auto restart -> --resume again.
 step "5/${TOTAL_STEPS} Simulating crash (SIGKILL to hare-core) and verifying --resume after auto-restart"
-RESTARTS_BEFORE="$(kctl_ns get pod "$POD" -o jsonpath='{.status.containerStatuses[0].restartCount}')"
 stop_port_forward
 
-HARE_PID="$(kexec_in python3 - <<'PY'
-import os
-import sys
-
-matches = []
-for name in os.listdir("/proc"):
-    if not name.isdigit():
-        continue
-    pid = int(name)
-    if pid in (1, os.getpid()):
-        continue
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            cmdline = f.read().decode("utf-8", errors="replace").replace("\x00", " ")
-    except OSError:
-        continue
-    if "hare-core" in cmdline:
-        matches.append(pid)
-
-if len(matches) != 1:
-    sys.stderr.write(f"expected 1 hare-core pid, found: {matches}\n")
-    sys.exit(1)
-print(matches[0])
-PY
-)"
-[[ "$HARE_PID" =~ ^[0-9]+$ ]] || fail "could not find hare-core PID inside Pod"
-step "    Sending SIGKILL to hare-core (PID ${HARE_PID}, restarts before=${RESTARTS_BEFORE})"
-
-# Killing hare-core terminates the container immediately, so kubectl exec may exit non-zero.
-kexec sh -c "kill -9 ${HARE_PID}" >/dev/null 2>&1 || true
-
-restarted=0
-for _ in $(seq 1 240); do
-    restarts_now="$(kctl_ns get pod "$POD" -o jsonpath='{.status.containerStatuses[0].restartCount}' 2>/dev/null || echo 0)"
-    ready_now="$(kctl_ns get pod "$POD" -o jsonpath='{.status.containerStatuses[0].ready}' 2>/dev/null || echo false)"
-    if [[ "$restarts_now" =~ ^[0-9]+$ ]] && (( restarts_now > RESTARTS_BEFORE )) && [[ "$ready_now" == "true" ]]; then
-        restarted=1
-        step "    Container auto-restarted (restartCount=${restarts_now}) and became Ready"
-        break
-    fi
-    sleep 0.5
-done
-[[ "$restarted" -eq 1 ]] || fail "container did not restart and become Ready after SIGKILL"
+kill_hare_core
 
 start_port_forward
 
@@ -516,8 +602,9 @@ step "    Verified --resume succeeded after SIGKILL crash"
 
 # 6. Restart Pod while a command (ignoring SIGTERM) is running: < 30s stop, turn recorded as cancelled.
 step "6/${TOTAL_STEPS} Restarting Pod mid-command: must terminate in < 30s and record turn as cancelled"
-MARKER="/workspace/.smoke-mid-turn-marker"
-kexec rm -f "$MARKER"
+# In the sandbox's own /tmp, which hare-core does not have: finding it there shows where the
+# command runs.
+MARKER="/tmp/.smoke-mid-turn-marker"
 
 # Keep the command ignoring SIGTERM (like M5) so we prove SIGTERM->stop_group->SIGKILL
 # finishes well inside terminationGracePeriodSeconds (30s) and flushes turn.cancelled.
@@ -528,7 +615,8 @@ BG_CHAT_PID=$!
 
 marker_seen=0
 for _ in $(seq 1 120); do
-    if kexec test -f "$MARKER" >/dev/null 2>&1; then
+    box="$(sandbox_of "$SESSION_ID" 2>/dev/null || true)"
+    if [[ -n "$box" ]] && pod_exec "$box" test -f "$MARKER" >/dev/null 2>&1; then
         marker_seen=1
         break
     fi
@@ -539,7 +627,10 @@ for _ in $(seq 1 120); do
     fi
     sleep 0.25
 done
-[[ "$marker_seen" -eq 1 ]] || fail "mid-turn command did not create ${MARKER}"
+[[ "$marker_seen" -eq 1 ]] || fail "mid-turn command did not create ${MARKER} in its sandbox"
+if kexec test -e "$MARKER"; then
+    fail "the command ran in hare-core's Pod: ${MARKER} is there"
+fi
 
 OLD_POD_UID="$(kctl_ns get pod "$POD" -o jsonpath='{.metadata.uid}')"
 start_s="$(python3 -c 'import time; print(time.monotonic())')"
@@ -569,7 +660,6 @@ stop_port_forward
 
 kctl_ns rollout status "statefulset/${RELEASE}" --timeout=180s
 kctl_ns wait --for=condition=Ready "pod/${POD}" --timeout=60s
-kexec rm -f "$MARKER"
 
 start_port_forward
 
@@ -609,48 +699,35 @@ assert len(t5_started) == 1, "post-cancel turn not recorded"
 PY
 step "    Verified interrupted turn recorded as turn.cancelled and session resumed cleanly"
 
-# 7. Background process reclamation: confirm tini is PID 1, < 1000ms bash, 0 zombies.
-step "7/${TOTAL_STEPS} Verifying tini is PID 1 and background grandchildren are reaped (< 1000ms, 0 zombies)"
-pid1_comm="$(kexec cat /proc/1/comm)"
-[[ "$pid1_comm" == "tini" ]] || fail "expected PID 1 to be 'tini', got '${pid1_comm}'"
-
-bash_out="$(
-    printf '$ sleep 30 >/dev/null 2>&1 & echo ok\n' \
-        | hare_cli chat --host 127.0.0.1 --port "$LOCAL_PORT" --workspace /workspace --bash allow
-)"
-printf '%s\n' "$bash_out"
+# 7. Background process reclamation in a sandbox: tini is PID 1, < 1000ms bash, 0 zombies.
+step "7/${TOTAL_STEPS} Verifying a sandbox's tini is PID 1 and background grandchildren are reaped (< 1000ms, 0 zombies)"
+open_chat 7 reap "${CHAT_ARGS[@]}" --repo "$SMOKE_REPO_URL" --bash allow
+say 7 '$ echo warm' # the first command also waits for the sandbox to start
+heard reap '^    warm$' 90
+say 7 '$ sleep 30 >/dev/null 2>&1 & echo ok'
+heard reap '^    ok$'
+heard reap '\(fake LLM\) exit code 0'
+cat "${TMP_DIR}/reap.out"
 
 bash_line="$(
-    printf '%s\n' "$bash_out" \
-        | grep -E 'ok bash[[:space:]]+[0-9]+ms[[:space:]]+exit code 0' \
-        | head -n 1 || true
+    grep -E 'ok bash[[:space:]]+[0-9]+ms[[:space:]]+exit code 0' "${TMP_DIR}/reap.out" \
+        | sed -n 2p || true
 )"
-[[ -n "$bash_line" ]] || fail "bash command did not finish with exit code 0"
-printf '%s\n' "$bash_out" | grep -qE '^[[:space:]]*ok$' \
-    || fail "bash output did not contain 'ok'"
-
-duration_ms="$(printf '%s\n' "$bash_line" | sed -E 's/.*ok bash[[:space:]]+([0-9]+)ms.*/\1/')"
+[[ -n "$bash_line" ]] || fail "the second bash command did not finish with exit code 0"
+duration_ms="$(sed -E 's/.*ok bash[[:space:]]+([0-9]+)ms.*/\1/' <<<"$bash_line")"
 [[ "$duration_ms" =~ ^[0-9]+$ ]] || fail "could not parse bash duration from: ${bash_line}"
 if (( duration_ms >= 1000 )); then
     fail "bash call took ${duration_ms}ms (>= 1000ms); background child may not have been reaped"
 fi
-step "    PID 1: ${pid1_comm}; bash duration: ${duration_ms}ms (< 1000ms)"
 
-zombies="$(kexec sh -c '
-    for f in /proc/[0-9]*/stat; do
-        [ -r "$f" ] || continue
-        IFS= read -r stat < "$f" 2>/dev/null || continue
-        rest="${stat##*) }"
-        state="${rest%% *}"
-        if [ "$state" = "Z" ]; then
-            printf "%s: %s\n" "$f" "$stat"
-        fi
-    done
-')"
-if [[ -n "$zombies" ]]; then
-    fail "found zombie process(es) inside Pod:\n${zombies}"
-fi
-step "    zombies in /proc: 0"
+for pod in "$POD" "$(sandbox_of "$(session_of reap)")"; do
+    pid1_comm="$(pod_exec "$pod" cat /proc/1/comm)"
+    [[ "$pid1_comm" == "tini" ]] || fail "expected PID 1 of ${pod} to be 'tini', got '${pid1_comm}'"
+    zombies="$(pod_exec "$pod" sh -c "$ZOMBIES")"
+    [[ -z "$zombies" ]] || fail "found zombie process(es) in ${pod}: ${zombies}"
+done
+step "    bash duration: ${duration_ms}ms (< 1000ms); tini is PID 1 and no zombies, in the sandbox and in hare-core"
+exec 7>&-
 stop_port_forward
 
 # 8. From an external container on the `kind` Docker network, complete a turn over wss://.
@@ -744,8 +821,8 @@ grep -qi "loopback" "${TMP_DIR}/plain-ws.err" \
     || fail "expected client-side loopback rejection for ws://hare.local, got: $(cat "${TMP_DIR}/plain-ws.err")"
 step "    Verified 401 without token, 403 on disallowed Origin, and client rejection of ws://hare.local"
 
-# 10. From a Pod in another namespace directly to Pod IP:7438: blocked by NetworkPolicy.
-step "10/${TOTAL_STEPS} Verifying Pod in another namespace is blocked from Pod IP:7438 by NetworkPolicy"
+# 10. From a Pod in another namespace directly to Pod IP:7437 and 7438: blocked by NetworkPolicy.
+step "10/${TOTAL_STEPS} Verifying Pod in another namespace is blocked from Pod IP:7437 and 7438 by NetworkPolicy"
 POD_IP="$(kctl_ns get pod "$POD" -o jsonpath='{.status.podIP}')"
 [[ -n "$POD_IP" ]] || fail "could not determine Pod IP for ${POD}"
 
@@ -775,16 +852,16 @@ spec:
         - -c
         - |
           import socket, sys
-          ip, port = sys.argv[1], int(sys.argv[2])
-          try:
-              with socket.create_connection((ip, port), timeout=3):
-                  print(f"UNEXPECTED_CONNECT {ip}:{port}")
-                  sys.exit(0)
-          except OSError as exc:
-              print(f"BLOCKED_BY_NETPOL {ip}:{port} -> {type(exc).__name__}: {exc}")
-              sys.exit(1)
+          ip = sys.argv[1]
+          for port in (7437, 7438):
+              try:
+                  with socket.create_connection((ip, port), timeout=3):
+                      print(f"UNEXPECTED_CONNECT {ip}:{port}")
+                      sys.exit(0)
+              except TimeoutError:
+                  print(f"BLOCKED_BY_NETPOL {ip}:{port}")
+          sys.exit(1)
         - ${POD_IP}
-        - "7438"
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -806,13 +883,13 @@ other_log="$(kctl -n "$OTHER_NAMESPACE" logs "$PEER_POD" 2>/dev/null || true)"
 kctl delete namespace "$OTHER_NAMESPACE" --ignore-not-found >/dev/null 2>&1 || true
 
 if [[ "$other_phase" == "Succeeded" ]]; then
-    fail "cross-namespace Pod connected directly to hare-core Pod IP ${POD_IP}:7438: ${other_log}"
+    fail "cross-namespace Pod connected directly to hare-core Pod IP ${POD_IP}: ${other_log}"
 fi
 [[ "$other_phase" == "Failed" ]] \
     || fail "cross-namespace probe Pod did not finish cleanly (phase='${other_phase}'): ${other_log}"
-printf '%s\n' "$other_log" | grep -qF "BLOCKED_BY_NETPOL" \
+[[ "$(grep -c "^BLOCKED_BY_NETPOL" <<<"$other_log")" == "2" ]] \
     || fail "cross-namespace probe Pod failed for an unexpected reason: ${other_log}"
-step "    Cross-namespace probe blocked: ${other_log}"
+step "    Cross-namespace probe blocked: $(tr '\n' ';' <<<"$other_log")"
 
 # 11. kubectl rollout restart -> resume over wss:// -> uncommitted workspace edits survive.
 step "11/${TOTAL_STEPS} Verifying rollout restart and wss:// --resume keeps cloned workspace edits"
@@ -924,7 +1001,7 @@ for address in ("169.254.169.254", "168.63.129.16"):
 # The control: without the policy the same addresses answer, so a timeout below is the policy.
 kctl create namespace "$EGRESS_NAMESPACE" --dry-run=client -o yaml | kctl apply -f -
 kctl -n "$EGRESS_NAMESPACE" run "$PEER_POD" --image="${IMAGE_REPO}:${IMAGE_TAG}" \
-    --image-pull-policy=Never --restart=Never --command -- sleep 300
+    --image-pull-policy=Never --restart=Never --command -- sleep 1800
 kctl -n "$EGRESS_NAMESPACE" wait --for=condition=Ready "pod/${PEER_POD}" --timeout=60s
 open_out="$(kctl -n "$EGRESS_NAMESPACE" exec "$PEER_POD" -- python3 -c "$AZURE_PROBE")"
 [[ "$(grep -c 'ConnectionRefusedError$' <<<"$open_out")" == "2" ]] \
@@ -933,5 +1010,151 @@ blocked_out="$(kexec python3 -c "$AZURE_PROBE")"
 [[ "$(grep -c 'TimeoutError$' <<<"$blocked_out")" == "2" ]] \
     || fail "hare-core reached an address it must not: ${blocked_out}"
 step "    Blocked for hare-core: $(tr '\n' ';' <<<"$blocked_out")"
+
+# 13. Two sessions' sandboxes are closed to each other.
+step "13/${TOTAL_STEPS} Verifying two sandboxes see neither each other's files nor each other's runner"
+start_port_forward
+open_chat 7 a "${CHAT_ARGS[@]}" --repo "$SMOKE_REPO_URL" --bash allow
+open_chat 8 b "${CHAT_ARGS[@]}" --repo "$SMOKE_REPO_URL" --bash allow
+say 7 '$ echo of-a > note.txt; echo ready'
+say 8 '$ echo of-b > note.txt; echo ready'
+heard a '^    ready$' 90
+heard b '^    ready$' 90
+SID_A="$(session_of a)" SID_B="$(session_of b)"
+BOX_A="$(sandbox_of "$SID_A")" BOX_B="$(sandbox_of "$SID_B")"
+[[ -n "$BOX_A" && -n "$BOX_B" && "$BOX_A" != "$BOX_B" ]] \
+    || fail "expected a sandbox each, got '${BOX_A}' and '${BOX_B}'"
+RUNNER_A="$(pod_ip "$BOX_A"):7439" RUNNER_B="$(pod_ip "$BOX_B"):7439"
+
+for pair in "$BOX_A $SID_A of-a" "$BOX_B $SID_B of-b"; do
+    read -r box sid note <<<"$pair"
+    seen="$(pod_exec "$box" ls -A /workspace)"
+    [[ "$seen" == "$sid" ]] || fail "${box} sees more than its own workspace: ${seen}"
+    [[ "$(pod_exec "$box" cat "/workspace/${sid}/repo/note.txt")" == "$note" ]] \
+        || fail "${box} does not have its own file"
+done
+# The control: both runners do listen, and hare-core may connect.
+expect_from "$POD" connected "hare-core to the runners" "$RUNNER_A" "$RUNNER_B"
+expect_from "$BOX_A" TimeoutError "one sandbox to the other" "$RUNNER_B"
+expect_from "$BOX_B" TimeoutError "one sandbox to the other" "$RUNNER_A"
+step "    ${BOX_A} and ${BOX_B}: own files only, no connection between them"
+
+# 14. A sandbox has none of hare-core's secrets, and reaches nothing inside the cluster.
+step "14/${TOTAL_STEPS} Verifying a sandbox has no secrets and cannot reach hare-core, IMDS or the Kubernetes API"
+TOKEN_HASH="$(kexec cut -c1-64 /etc/hare-auth/tokens)"
+[[ "$TOKEN_HASH" =~ ^[0-9a-f]{64}$ ]] || fail "could not read the token hash from hare-core's Pod"
+# Every process's environment, and every file outside the image's own directories.
+SECRET_SEARCH='
+import os, sys
+wanted = [secret.encode() for secret in sys.argv[1:]]
+paths = [f"/proc/{pid}/environ" for pid in os.listdir("/proc") if pid.isdigit()]
+for top in ("/data", "/etc", "/home", "/run", "/tmp", "/var/run", "/workspace"):
+    for directory, _, names in os.walk(top):
+        paths += [os.path.join(directory, name) for name in names]
+searched = 0
+for path in paths:
+    try:
+        with open(path, "rb") as file:
+            content = file.read()
+    except OSError:
+        continue
+    searched += 1
+    for number, secret in enumerate(wanted, 1):
+        if secret in content:
+            print(f"FOUND secret {number} in {path}")
+print(f"searched {searched}")
+'
+# The control: the same search finds both in hare-core's Pod.
+in_core="$(kexec python3 -c "$SECRET_SEARCH" "$FAKE_LLM_KEY" "$TOKEN_HASH")"
+grep -q 'FOUND secret 1 in /proc/' <<<"$in_core" && grep -q 'FOUND secret 2 in /etc/hare-auth' <<<"$in_core" \
+    || fail "the search does not find hare-core's own secrets in hare-core's Pod: ${in_core}"
+in_box="$(pod_exec "$BOX_A" python3 -c "$SECRET_SEARCH" "$FAKE_LLM_KEY" "$TOKEN_HASH")"
+[[ "$in_box" =~ ^searched\ [1-9][0-9]*$ ]] || fail "secrets in ${BOX_A}: ${in_box}"
+pod_exec "$BOX_A" sh -c '[ ! -e /var/run/secrets/kubernetes.io ]' \
+    || fail "${BOX_A} has a ServiceAccount token"
+
+POD_IP="$(kctl_ns get pod "$POD" -o jsonpath='{.status.podIP}')"
+API=kubernetes.default.svc.cluster.local:443
+# The controls: the API answers a Pod without the rules (as the fake IMDS does, step 12),
+# and the sandbox does have a network.
+api_out="$(kctl -n "$EGRESS_NAMESPACE" exec "$PEER_POD" -- python3 -c "$CONNECT_PROBE" "$API")"
+[[ "$api_out" == "${API} connected" ]] \
+    || fail "a Pod without the rules should reach the Kubernetes API, got: ${api_out}"
+expect_from "$BOX_A" connected "a sandbox to the internet" github.com:443
+expect_from "$BOX_A" TimeoutError "a sandbox to what it must not reach" \
+    "${POD_IP}:7437" "${POD_IP}:7438" "$API" 169.254.169.254:80 168.63.129.16:80
+step "    No secrets (${in_box} places); hare-core, Kubernetes API, IMDS and WireServer blocked"
+
+# 15. A fork bomb and an out-of-memory sandbox stay their own problem.
+step "15/${TOTAL_STEPS} Verifying a fork bomb and an out-of-memory sandbox do not disturb a third session"
+open_chat 9 c "${CHAT_ARGS[@]}" --repo "$SMOKE_REPO_URL" --bash allow
+RESTARTS="$(restarts)"
+limit="$(pids_of "$BOX_A" max)"
+[[ "$limit" == "1024" ]] || fail "expected a limit of 1024 processes on ${BOX_A}, got '${limit}'"
+
+say 7 '$ bomb() { bomb | bomb & }; bomb; sleep 60'
+most=0
+for _ in $(seq 1 60); do
+    most="$(pids_of "$BOX_A" current)"
+    if (( most >= 1000 )); then break; fi
+    sleep 0.5
+done
+(( most >= 1000 )) || fail "the fork bomb only got to ${most} processes"
+say 8 '$ python3 -c "x = [b\"x\" * (64 << 20) for _ in range(40)]"'
+heard b 'ran out of memory' 60
+
+say 9 '$ echo still-here'
+heard c '^    still-here$' 90
+ping_out="$(hare_cli ping --host 127.0.0.1 --port "$LOCAL_PORT" --timeout 5)"
+[[ "$ping_out" == "pong" ]] || fail "no pong during the fork bomb, got '${ping_out}'"
+during="$(pids_of "$BOX_A" current)"
+(( during >= 1000 )) || fail "the fork bomb was over (${during} processes) before the third session's turn was"
+[[ "$(restarts)" == "$RESTARTS" ]] || fail "hare-core restarted: '${RESTARTS}' -> '$(restarts)'"
+step "    ${during} processes in ${BOX_A}, ${BOX_B} out of memory; the third session and hare-core went on"
+kctl_ns delete pod "$BOX_A" --grace-period=0 --force >/dev/null 2>&1 || true
+exec 7>&- 8>&-
+
+# 16. A deleted sandbox is replaced, and what was not committed is still there.
+step "16/${TOTAL_STEPS} Verifying a session goes on in a new sandbox, with its uncommitted files"
+say 9 '$ echo kept > keep.txt; echo saved'
+heard c '^    saved$'
+SID_C="$(session_of c)"
+OLD_BOX="$(sandbox_of "$SID_C")"
+kctl_ns delete pod "$OLD_BOX" --wait=true >/dev/null
+# hare-core finds out with the next command, which fails and says why; the one after that
+# gets a new sandbox.
+say 9 '$ echo finds-out'
+heard c 'its Pod was deleted|^    finds-out$'
+say 9 '$ cat keep.txt; hostname; echo went-on'
+heard c '^    went-on$' 90
+NEW_BOX="$(sandbox_of "$SID_C")"
+[[ -n "$NEW_BOX" && "$NEW_BOX" != "$OLD_BOX" ]] || fail "expected a new sandbox after ${OLD_BOX}, got '${NEW_BOX}'"
+grep -qE "^    ${NEW_BOX}\$" "${TMP_DIR}/c.out" || fail "the command did not run in ${NEW_BOX}"
+grep -qE '^    kept$' "${TMP_DIR}/c.out" || fail "keep.txt is gone: $(tail -n 20 "${TMP_DIR}/c.out")"
+step "    ${OLD_BOX} -> ${NEW_BOX}, keep.txt still there"
+
+# 17. However hare-core ends, no sandbox is left.
+step "17/${TOTAL_STEPS} Verifying SIGKILL and rollout restart leave no sandbox behind"
+[[ -n "$(all_sandboxes)" ]] || fail "expected a sandbox before the SIGKILL"
+stop_port_forward
+kill_hare_core
+exec 9>&-
+# Ready means it has deleted them: it takes no connection before.
+left="$(all_sandboxes)"
+[[ -z "$left" ]] || fail "sandboxes left after SIGKILL: ${left}"
+
+start_port_forward
+open_chat 9 d "${CHAT_ARGS[@]}" --repo "$SMOKE_REPO_URL" --bash allow
+say 9 '$ echo ready'
+heard d '^    ready$' 90
+[[ -n "$(all_sandboxes)" ]] || fail "expected a sandbox before the rollout restart"
+stop_port_forward
+kctl_ns rollout restart "statefulset/${RELEASE}"
+kctl_ns rollout status "statefulset/${RELEASE}" --timeout=180s
+kctl_ns wait --for=condition=Ready "pod/${POD}" --timeout=60s
+exec 9>&-
+left="$(all_sandboxes)"
+[[ -z "$left" ]] || fail "sandboxes left after the rollout restart: ${left}"
+step "    None left after either"
 
 step "PASS"

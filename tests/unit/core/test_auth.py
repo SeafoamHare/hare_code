@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from hare_code.core.auth import (
+    Identity,
     TokenFileError,
     TokenSet,
     WsGate,
@@ -31,21 +32,21 @@ def test_the_hash_is_sha256_hex_and_the_principal_its_start() -> None:
 def test_a_known_token_gets_its_principal() -> None:
     tokens = TokenSet([hash_token(OTHER), hash_token(TOKEN)])
 
-    assert tokens.principal(TOKEN) == hash_token(TOKEN)[:8]
-    assert tokens.principal(OTHER) == hash_token(OTHER)[:8]
+    assert tokens.identify(TOKEN) == Identity(hash_token(TOKEN)[:8], hash_token(TOKEN)[:8])
+    assert tokens.identify(OTHER) == Identity(hash_token(OTHER)[:8], hash_token(OTHER)[:8])
 
 
 def test_an_unknown_token_gets_none() -> None:
     tokens = TokenSet([hash_token(TOKEN)])
 
-    assert tokens.principal(OTHER) is None
-    assert tokens.principal("") is None
+    assert tokens.identify(OTHER) is None
+    assert tokens.identify("") is None
     # The hash itself is not a token.
-    assert tokens.principal(hash_token(TOKEN)) is None
+    assert tokens.identify(hash_token(TOKEN)) is None
 
 
 def test_an_empty_set_lets_no_token_in() -> None:
-    assert TokenSet([]).principal(TOKEN) is None
+    assert TokenSet([]).identify(TOKEN) is None
     assert len(TokenSet([])) == 0
 
 
@@ -58,7 +59,7 @@ def test_load_skips_blank_lines_comments_and_repeats(tmp_path: Path) -> None:
     tokens = TokenSet.load(path)
 
     assert len(tokens) == 2
-    assert tokens.principal(OTHER) is not None
+    assert tokens.identify(OTHER) is not None
 
 
 def test_load_of_a_missing_file_says_so(tmp_path: Path) -> None:
@@ -87,6 +88,51 @@ def test_load_refuses_a_line_that_is_not_a_hash_without_repeating_it(
     assert line not in str(caught.value)
 
 
+# ---- names: whose a token is ----
+
+
+def test_a_name_is_the_owner_of_every_token_that_has_it(tmp_path: Path) -> None:
+    path = tmp_path / "tokens"
+    path.write_text(f"{hash_token(TOKEN)} amy\n{hash_token(OTHER)}\t amy \n")
+
+    tokens = TokenSet.load(path)
+
+    assert tokens.identify(TOKEN) == Identity(hash_token(TOKEN)[:8], "amy")
+    assert tokens.identify(OTHER) == Identity(hash_token(OTHER)[:8], "amy")
+
+
+def test_a_line_without_a_name_belongs_to_its_principal(tmp_path: Path) -> None:
+    path = tmp_path / "tokens"
+    path.write_text(f"{hash_token(TOKEN)}\n{hash_token(OTHER)} amy\n")
+
+    tokens = TokenSet.load(path)
+
+    principal = hash_token(TOKEN)[:8]
+    assert tokens.identify(TOKEN) == Identity(principal, principal)
+    assert tokens.names == {hash_token(TOKEN): None, hash_token(OTHER): "amy"}
+
+
+@pytest.mark.parametrize("name", ["Amy", "../amy", ".amy", "a/b", "amy bob", "a" * 64, "é"])
+def test_a_bad_name_is_refused_by_its_line_number_only(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "tokens"
+    path.write_text(f"{hash_token(OTHER)}\n{hash_token(TOKEN)} {name}\n")
+
+    with pytest.raises(TokenFileError, match="line 2") as caught:
+        TokenSet.load(path)
+
+    assert "after the hash comes one name" in str(caught.value)
+    assert f" {name}" not in str(caught.value).removeprefix(str(path))
+
+
+@pytest.mark.parametrize("second", ["", " bob"], ids=["unnamed", "another-name"])
+def test_one_token_cannot_be_two_people_s(tmp_path: Path, second: str) -> None:
+    path = tmp_path / "tokens"
+    path.write_text(f"{hash_token(TOKEN)} amy\n{hash_token(TOKEN)}{second}\n")
+
+    with pytest.raises(TokenFileError, match="line 2"):
+        TokenSet.load(path)
+
+
 # ---- the handshake ----
 
 
@@ -98,7 +144,7 @@ def test_the_right_bearer_token_is_let_in_as_its_principal() -> None:
     verdict = gate().check(None, f"Bearer {TOKEN}")
 
     assert verdict.admitted
-    assert verdict.principal == hash_token(TOKEN)[:8]
+    assert verdict.identity == Identity(hash_token(TOKEN)[:8], hash_token(TOKEN)[:8])
 
 
 def test_the_scheme_is_case_insensitive() -> None:
@@ -151,5 +197,5 @@ def test_without_tokens_only_the_origin_is_checked() -> None:
 
     assert not open_gate.needs_token
     assert open_gate.check(None, None) == open_gate.check(None, "Bearer whatever")
-    assert open_gate.check(None, None).principal is None
+    assert open_gate.check(None, None).identity is None
     assert open_gate.check("http://localhost:3000", None).status == HTTPStatus.FORBIDDEN

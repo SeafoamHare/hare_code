@@ -8,7 +8,7 @@
 | `HARE_PORT` | `7437` | 同上的 port，0–65535 |
 | `HARE_WS_HOST` | 空白（不聽） | `hare-core` 另外用 WebSocket 監聽的位址，`hare --url ws://...`／`wss://...` 連它。loopback 以外的位址一定要有 `HARE_TOKENS_FILE`，而且檔案裡至少有一個雜湊，否則拒絕啟動（結束碼 2）。見 [ADR 0008](adr/0008-websocket-and-token-auth.md) |
 | `HARE_WS_PORT` | `7438` | 同上的 port，0–65535 |
-| `HARE_TOKENS_FILE` | 空白（不要 token） | `hare-core` 允許的 token 的 SHA-256 雜湊，一行一個（可以有多個，方便輪替），空行和 `#` 開頭的行略過；**放雜湊，不放 token 本身**。只在啟動時讀，換了要重啟。設了之後每個 WebSocket 握手都要帶對的 token，否則 HTTP 401；檔案讀不到或格式錯誤就拒絕啟動（結束碼 2）。產生方法見[從遠端連線](#從遠端連線) |
+| `HARE_TOKENS_FILE` | 空白（不要 token） | `hare-core` 允許的 token 的 SHA-256 雜湊，一行一個 `<雜湊> <名字>`，空行和 `#` 開頭的行略過；名字是 session 的擁有者（[ADR 0014](adr/0014-sessions-have-an-owner.md)），同一個名字可以有多個 token，方便輪替；沒寫名字時用雜湊的前 8 碼；**放雜湊，不放 token 本身**。只在啟動時讀，換了要重啟。設了之後每個 WebSocket 握手都要帶對的 token，否則 HTTP 401；檔案讀不到或格式錯誤就拒絕啟動（結束碼 2）。產生方法見[從遠端連線](#從遠端連線) |
 | `HARE_WS_ORIGINS` | 空白 | WebSocket 握手允許的 `Origin`，逗號分隔，例如 `https://hare.example`。瀏覽器一定會送 `Origin`，`hare` 不送；空白代表帶 `Origin` 的握手一律 HTTP 403，用來擋網頁冒用瀏覽器連進來 |
 | `HARE_TOKEN` | 空白 | `hare --url` 連 WebSocket 時出示的 token（放在 `Authorization` header）；`--token-file` 優先。沒有 `--token` 參數，因為命令列參數會出現在 `ps` 和 shell 歷史裡 |
 | `HARE_LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR`，大小寫不拘 |
@@ -24,13 +24,19 @@
 | `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_RULES` | `~/.hare/rules.toml` | 你自己的工具呼叫規則：哪些一律拒絕、哪些不問就放行。設成空字串就只用內建的規則；檔案不存在也一樣。`hare-core` 啟動時、`hare chat --local` 開始時讀一次。見下面的 [規則檔](#規則檔) |
 | `HARE_INSTRUCTIONS` | `~/.hare/HARE.md` | 你自己寫給模型的指示，每個 session 都看得到。設成空字串就不讀；檔案不存在也一樣。每個 session 開始或恢復時讀一次，所以改了不用重啟 `hare-core`。透過 `hare-core` 時讀的是 `hare-core` 那邊的檔案。見下面的 [指示檔](#指示檔) |
-| `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
+| `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。帶 token 的連線建立的 session 用 `owners/<名字>/` 底下自己的一份。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
 | `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
 | `HARE_MCP_CONFIG` | `~/.hare/mcp.toml` | 要啟動哪些 MCP server，模型就能用它們的工具。設成空字串就關閉；檔案不存在也一樣。和 `HARE_RULES` 一樣，`hare-core` 啟動時、`hare chat --local` 開始時讀一次，改了要重啟。透過 `hare-core` 時，server 在 `hare-core` 那邊執行。見下面的 [MCP](#mcp) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）不會傳給指令。這只防止不小心洩漏：指令和 `hare-core` 是同一個使用者，刻意去讀仍然拿得到（例如 Linux 的 `/proc/<pid>/environ`，或 `.env` 檔） |
 | `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | 經 WebSocket 建立或恢復的 session，`bash`、`write_file` 最多能拿到什麼（`off` < `ask` < `allow`）。`--bash allow` 超過就拒絕（`hare: --bash allow: ...`）；`HARE_BASH` 或 session 檔記下的值超過時降為這個值。TCP 不受限。見[從遠端連線](#從遠端連線)與 [ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md) |
 | `HARE_CLONE_DIR` | （空） | `hare chat --repo` 的 repo clone 到哪裡：每個 session 一個 `<這裡>/<session id>/repo`。設成空字串（預設）就不接受 `--repo`。K8s 裡是 `/workspace`。見下面的 [從 git repo 開始](#從-git-repo-開始) |
 | `HARE_CLONE_TIMEOUT` | `120` | 一次 clone 最多幾秒，超過就停下來、刪掉。`hare chat --repo` 等 session 的時間是這個值加上 `--timeout`，所以 client 那邊的值也要跟著調 |
+| `HARE_SANDBOX` | `off` | `k8s`：每個 session 的指令和檔案工具都在它自己的沙箱 Pod 裡執行（[ADR 0013](adr/0013-run-commands-in-a-sandbox-pod.md)），第一次用到才建立。這時只接受 `--repo`，不接受 workspace 路徑；恢復的 session 也必須是 `hare-core` 自己 clone 的。要同時設 `HARE_CLONE_DIR` 和下面兩個變數，而且 `hare-core` 要跑在 Pod 裡，否則不啟動。`hare chat --local` 不受影響。部署用的範本、RBAC 與網路規則還沒加進 chart |
+| `HARE_SANDBOX_TEMPLATE` | （無） | 沙箱 Pod 的範本，一個 JSON 檔：要有名為 `sandbox` 的 container 和名為 `workspace` 的 volume。啟動時讀一次 |
+| `HARE_SANDBOX_NETWORK_PROBE` | （無） | 一個只有網路規則才擋得住的 `host:port`。沙箱確認連不到它，才開始接受呼叫 |
+| `HARE_SANDBOX_MAX` | `3` | 最多同時幾個沙箱。滿了就回收閒置最久的；全都在忙，工具就回錯誤 `no sandbox is free` |
+| `HARE_SANDBOX_START_TIMEOUT` | `60` | 建立一個沙箱最多幾秒，超過就刪掉，工具回錯誤 `the sandbox did not start within ...`，後面是 Pod 在等什麼。不算進工具自己的時間 |
+| `HARE_SANDBOX_IDLE_MINUTES` | `15` | 沙箱閒置幾分鐘後刪除，下一次呼叫會再建立。只有 workspace 留著，家目錄和 `/tmp` 都不見 |
 | `HARE_APPROVAL_TIMEOUT` | `600` | `hare-core` 等核准最多幾秒，超過就當作拒絕（`denied (timeout)`），這一輪繼續 |
 | `HARE_MAX_STEPS` | `20` | 一輪最多呼叫幾次 LLM；`--max-steps` 優先。規劃也要花步數，多步驟的工作常常需要調高，見[故障排查](#turn-failed-maxstepsexceedederror-no-final-answer-after-n-llm-calls)。和 `HARE_BASH` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_SUBAGENTS` | `true` | 新的 session 能不能把工作交給子 agent（`agent` 和 `agent_result` 工具，角色有 planner、executor、reviewer）。`false` 就關閉。恢復的 session 照它開始時的設定，所以這之前的 session 檔恢復後也沒有子 agent。`hare chat --local` 的子 agent 不能在背景跑。透過 `hare-core` 時看 `hare-core` 的設定。見 [子 agent](#子-agent) |
@@ -632,6 +638,7 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
   `deny = ["memory_write(global/**)"]` 讓模型不能改全域的。`memory_write` 沒有 `--write` 那樣的模式，只有規則。
 - 讀不必核准。模型只碰得到 `global/` 和這個 workspace 的目錄，看不到別的專案的記憶。
 - 檔案都是 Markdown，可以直接用編輯器看、改、刪；目錄是 `0700`、檔案是 `0600`。
+- 帶 token 連線的人各有一份，在 `owners/<名字>/` 底下，裡面同樣是 `global/` 與 `projects/`；一個人存的不會出現在別人的 session（[ADR 0014](adr/0014-sessions-have-an-owner.md)）。
   每個檔案最多 16 KiB；索引放進 system prompt 時最多 200 行。
 - 記憶和指示檔一樣只是內容，不是權限，也會隨每個 session 送給 LLM 供應商：不要讓它記任何秘密。
 - 專案搬到別的路徑，目錄名的 hash 會變，記憶就找不到了；要沿用，把舊目錄改名成新的。
@@ -908,11 +915,11 @@ uv run hare chat --workspace /workspace     # --workspace 是 Pod 裡的路徑
 | 指令 | 做什麼 |
 |---|---|
 | `make k8s-up` | 建立 `hare` kind 叢集（若不存在）；裝 cert-manager、Envoy Gateway 與 `deploy/gateway/`；建立 `restricted` namespace；token 的 Secret 不存在時先執行 `make k8s-token`；建映像並以映像 ID 標 tag 載入；`helm upgrade --install --wait`。改了程式碼或 chart 再跑一次即可更新 |
-| `make k8s-token` | 產生新的 token（只印這一次，或設 `TOKEN_OUT=<檔案>` 寫進檔案），把它的雜湊寫進 Secret `hare-auth`、重啟 Pod；舊的 token 隨即失效。見[從 K8s 連線](#從-k8s-連線) |
+| `make k8s-token` | 產生新的 token（只印這一次，或設 `TOKEN_OUT=<檔案>` 寫進檔案），把它的雜湊寫進 Secret `hare-auth`、重啟 Pod。`TOKEN_NAME=<名字>` 指定給誰，預設 `default`；這個名字的舊 token 隨即失效，其他名字的不變。見[從 K8s 連線](#從-k8s-連線) |
 | `make k8s-ca` | 把 Gateway 憑證的 CA 寫成 `hare-ca.crt`，給 `--ca-file` 用（公開資訊，不是密鑰） |
 | `make k8s-forward` | 對 `pod/hare-core-0` 建立本機 `port-forward`（預設 `K8S_PORT=7437`） |
 | `make k8s-down` | **刪掉整個 `hare` kind 叢集**（含所有 PVC，執行前會詢問確認） |
-| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 11 項端到端驗收（含從叢集外經 `wss` 連線），不碰開發用的 `hare` 叢集與 `~/.kube/config` |
+| `make k8s-smoke` | 建立獨立的 `hare-smoke` kind 叢集跑 17 項端到端驗收（含從叢集外經 `wss` 連線，以及沙箱的隔離），約 4 分鐘，不碰開發用的 `hare` 叢集與 `~/.kube/config` |
 
 所有 `Makefile` 裡的 `kubectl` 和 `helm` 指令都固定指定 `--context kind-hare`（或 `K8S_CLUSTER` 對應的 context），不會誤用你目前的 `kubectl` context。
 
@@ -1100,7 +1107,7 @@ token 雜湊與 LLM 金鑰放在 Azure Key Vault，由 External Secrets 同步�
 
 | 指令 | 做什麼 |
 |---|---|
-| `make cloud-token` | 產生新的 token，寫進 `~/.hare/token`（蓋掉舊的，不印出來；用 `TOKEN_OUT=<檔案>` 換位置，`TOKEN_OUT=` 留空則只印一次），上傳雜湊、等它同步、重啟 hare-core。舊的 token 隨即失效，client 換上新 token 後用 `--resume` 接回 |
+| `make cloud-token` | 產生新的 token，寫進 `~/.hare/token`（蓋掉舊的，不印出來；用 `TOKEN_OUT=<檔案>` 換位置，`TOKEN_OUT=` 留空則只印一次），上傳雜湊、等它同步、重啟 hare-core。舊的 token 隨即失效，client 換上新 token 後用 `--resume` 接回。`TOKEN_NAME=<名字>` 替另一個人產生，寫進 `~/.hare/token-<名字>`，見[多個人使用](#多個人使用) |
 | `make cloud-llm-key` | 上傳 `.env` 的 `NVIDIA_API_KEY`，同樣等它同步再重啟 |
 
 兩者都需要 `az login` 和 `make cloud-kubeconfig`。`make cloud-up` 發現 Key Vault 缺少哪一個，就自動執行對應的指令；
@@ -1125,7 +1132,7 @@ kind 的 token 若也存在這個檔案（`TOKEN_OUT=~/.hare/token make k8s-up`�
 | 換設定 | 開 PR 改 `deploy/envs/aks/hare-core.yaml`，例如加上 `log: {level: DEBUG}`，合併 |
 | 上新版本 | 改到映像輸入的 PR 合併後，Release workflow 會開（或更新）一個 `chore: deploy hare-core sha-... on AKS` 的 PR。確認它只改一行 digest，按 **Approve workflows to run**，檢查通過後合併 |
 | 回滾 | revert 那個 PR 並合併。不要用 Argo CD UI 的 Rollback：它會關掉自動同步 |
-| 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線 |
+| 驗收 | `make cloud-smoke`，約 1 分鐘。**會重啟一次線上的 hare-core**，連線中的 client 會斷線。`sandbox.enabled` 打開後也檢查沙箱的隔離，會同時用掉兩個沙箱 |
 
 `make cloud-smoke` 只能在允許清單裡的機器上跑，token 讀 `~/.hare/token`（或 `TOKEN_FILE=<檔案>`）。它說 Pod 跑的不是 `main` 的 digest 時，多半是 Argo CD 還沒同步，等幾分鐘再試。
 
@@ -1160,7 +1167,7 @@ gh workflow run release.yml
 產生 token，`hare-core` 只拿到它的雜湊：
 
 ```bash
-uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), file=open('tokens', 'a'))" > ~/.hare/token
+uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), 'default', file=open('tokens', 'a'))" > ~/.hare/token
 chmod 600 ~/.hare/token
 ```
 
@@ -1174,8 +1181,9 @@ HARE_WS_HOST=127.0.0.1 HARE_TOKENS_FILE=tokens uv run hare-core
 uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
 ```
 
-- 輪替：把新 token 的雜湊加到檔案、重啟、換掉 client 的 token，再刪掉舊的雜湊、重啟。
-- log 和 trace 只記 `principal`，也就是雜湊的前 8 碼：`connection opened: ws 127.0.0.1:52144 as 3b1f09ac`。用它對照是哪一把 token。
+- 雜湊後面的 `default` 是名字，也就是 session 的擁有者（見[多個人使用](#多個人使用)）。
+- 輪替：把新 token 的雜湊加到檔案，用同一個名字；重啟、換掉 client 的 token，再刪掉舊的雜湊、重啟。名字相同，所以原來的 session 都接得回來。
+- log 記名字和 `principal`（雜湊的前 8 碼，用它對照是哪一把 token）：`connection opened: ws 127.0.0.1:52144 as default (3b1f09ac)`。trace 只記 `principal`。
 - `ws://` 只准連 loopback；連其他機器一定要 `wss://`（`--ca-file` 指定自簽的 CA）。
 
 ### 遠端連線能做的事
@@ -1192,6 +1200,32 @@ uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
 - `bash`、`write_file` 最多是 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`（預設 `ask`）：`--bash allow` 得到 `hare: --bash allow: over WebSocket bash may be ask at most (hare-core's HARE_REMOTE_BASH_MAX)`。
   `hare-core` 的 `HARE_BASH=allow` 對遠端的 session 也只算 `ask`。要讓遠端不經核准執行指令，只能由伺服器調高上限，這是刻意的。
 - `--resume` 只接得回 workspace 是 `hare-core` clone 的 session；在本機用路徑建立的 session 要經 TCP 接（`cannot resume ...: resume this one over TCP`）。接回時記下的 `allow` 一樣降為上限。
+
+### 多個人使用
+
+每個 session 屬於建立它的 token 的名字（[ADR 0014](adr/0014-sessions-have-an-owner.md)）。帶 token 的連線只看得到、也只能操作自己名字的 session，核准也一樣；記憶各自一份。
+別人的 session 一律當作不存在。本機 TCP 不受限制，看得到全部，留給管理使用。
+
+替另一個人產生 token（名字只能用小寫英數和 `.`、`_`、`-`，最長 63 字）：
+
+```bash
+TOKEN_NAME=amy TOKEN_OUT=~/.hare/token-amy make k8s-token
+```
+
+```bash
+TOKEN_NAME=amy make cloud-token
+```
+
+- 只換掉這個名字的 token，其他人的不變；hare-core 會重啟，所有人的連線都會斷一次。
+- 要停用某個人的 token：替他的名字再產生一次，不把新的交給他。
+- **沒有設定沙箱（`HARE_SANDBOX=off`）時，不要給互相不信任的人用。** 所有 session 的指令都在同一個 Pod 裡，讀得到彼此的檔案。
+
+從沒有名字的版本升級時：
+
+1. **先升級 hare-core，再產生 token。** 舊版讀不懂名字，會拒絕啟動。要退回舊版時，先把雜湊檔裡的名字拿掉。
+2. 沒有名字的舊 token 仍然可用，名字是它的 `principal`。執行一次不帶 `TOKEN_NAME` 的 `make k8s-token`（或 `cloud-token`），就換成 `default`，沒有名字的舊 token 同時失效。在升級之後、換 token 之前建立的 session 屬於那個 `principal`，換了之後要經 TCP 接。
+3. 升級之前建立的 session 沒有記錄擁有者，只能經 TCP 恢復（`make k8s-forward`，再用 `hare chat --port`）。
+4. 以前存的記憶不會自動搬。要給 `default` 繼續用，把 `global/`、`projects/` 移到 `owners/default/` 底下。
 
 ### 從 K8s 連線
 
@@ -1228,12 +1262,12 @@ uv run hare tui --url wss://hare.local:8443 --ca-file hare-ca.crt --token-file ~
 
 #### 輪替 token
 
-`make k8s-token` 產生新的 token、取代 Secret 裡的雜湊、重啟 Pod。舊的 token 立刻失效，連著的 client 會斷線，換上新 token 後用 `--resume` 接回。
+`make k8s-token` 產生新的 token、取代 Secret 裡同一個名字的雜湊、重啟 Pod。舊的 token 立刻失效，連著的 client 會斷線，換上新 token 後用 `--resume` 接回。
 
-需要新舊並存一陣子（例如有好幾台機器要換）時，把新的雜湊加在舊的後面（一行一個），重啟，等每個 client 都換好，再執行一次 `make k8s-token` 或刪掉舊的那一行：
+需要新舊並存一陣子（例如有好幾台機器要換）時，把新的雜湊加在舊的後面（一行一個，用同一個名字，這裡是 `default`），重啟，等每個 client 都換好，再執行一次 `make k8s-token` 或刪掉舊的那一行：
 
 ```bash
-uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), file=open('new.hash', 'w'))" > ~/.hare/token.new
+uv run python -c "from hare_code.core.auth import new_token, hash_token; t = new_token(); print(t); print(hash_token(t), 'default', file=open('new.hash', 'w'))" > ~/.hare/token.new
 chmod 600 ~/.hare/token.new
 kubectl --context kind-hare -n hare get secret hare-auth -o jsonpath='{.data.tokens}' | base64 -d > tokens
 cat new.hash >> tokens
@@ -1243,7 +1277,7 @@ kubectl --context kind-hare -n hare rollout restart statefulset/hare-core
 rm tokens new.hash
 ```
 
-`hare-core` 的 log 只記 `principal`（雜湊的前 8 碼），用它看還有誰在用舊的 token。
+`hare-core` 的 log 記名字和 `principal`（雜湊的前 8 碼），用後者看還有誰在用舊的 token。
 
 #### 讓區網的其他機器連進來
 
@@ -1480,6 +1514,14 @@ server 在呼叫進行中結束了，hare 不知道它做了多少，所以讓�
 
 回應是合法的 JSON-RPC，但 `result` 的形狀跟這個 client 預期的不同，通常是 client 和 agent 的版本不同。
 兩邊都在同一個專案裡執行 `uv sync`，然後重新啟動 `hare-core`。
+
+### `hare: hare-core has no session s-... to resume`
+
+`hare-core` 的 `HARE_SESSION_DIR` 裡沒有這個 session，或者它不是你的：帶 token 的連線只找得到自己名字的 session（[多個人使用](#多個人使用)），別人的也是這個訊息。
+
+- 沒有記錄擁有者的 session 只能經 TCP 恢復：加上擁有者之前的版本建立的，或是經 TCP 建立的。
+- 查它屬於誰，看 session 檔第一行 `session.started` 的 `owner`。
+- 換過 token 的名字：session 跟著名字走，不跟著 token。用原來的名字再產生一個 token 就接得回來。
 
 ### `hare: warning: agent is X, this client is Y`
 

@@ -1,20 +1,24 @@
 """hare-core's dispatch table, startup helpers, and non-loopback exposure warning."""
 
 import asyncio
+import json
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
+from tests.sandboxes import TEMPLATE
 
-from hare_code.config import Config
+from hare_code.config import Config, ConfigError
 from hare_code.core.app import (
     _serve,
     build_dispatch_table,
     format_uptime,
     load_ws_gate,
+    make_sandboxes,
     warn_if_non_loopback,
 )
-from hare_code.core.auth import TokenFileError, hash_token
+from hare_code.core.auth import Identity, TokenFileError, hash_token
 from hare_code.core.dispatch import DispatchTable
 from hare_code.core.server import SocketServer
 from hare_code.core.sessions import SessionRegistry
@@ -28,7 +32,7 @@ class _FakeServer(SocketServer):
     def __init__(self, port: int = 7437) -> None:
         self._fake_port = port
 
-    async def start(self) -> None:
+    async def start(self, prepare: Callable[[], Awaitable[None]] | None = None) -> None:
         pass
 
     @property
@@ -155,7 +159,9 @@ def test_a_tokens_file_makes_the_gate_ask_for_a_token(tmp_path: Path) -> None:
 
     assert gate is not None
     assert gate.needs_token
-    assert gate.check(None, "Bearer t").principal == hash_token("t")[:8]
+    assert gate.check(None, "Bearer t").identity == Identity(
+        hash_token("t")[:8], hash_token("t")[:8]
+    )
 
 
 def test_a_tokens_file_that_cannot_be_read_stops_the_start(tmp_path: Path) -> None:
@@ -180,3 +186,38 @@ def test_no_token_on_loopback_only_warns(tmp_path: Path, caplog: pytest.LogCaptu
     assert gate is not None
     assert gate.needs_token
     assert "every WebSocket handshake is refused" in caplog.text
+
+
+# ---- sandboxes ----
+
+
+def sandboxed(template: Path) -> Config:
+    return Config(
+        session_dir=None,
+        log_dir=None,
+        clone_dir=template.parent,
+        sandbox_template=template,
+        sandbox_network_probe="10.96.0.1:443",
+        sandbox="k8s",
+    )
+
+
+def test_no_sandboxes_unless_asked_for() -> None:
+    assert make_sandboxes(Config()) is None
+
+
+def test_sandboxes_that_cannot_be_had_stop_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    template = tmp_path / "pod.json"
+    with pytest.raises(ConfigError, match=r"HARE_SANDBOX_TEMPLATE=.*cannot read it"):
+        make_sandboxes(sandboxed(template))
+    template.write_text(json.dumps(TEMPLATE))
+    with pytest.raises(ConfigError, match=r"HARE_SANDBOX=k8s: .*KUBERNETES_SERVICE_HOST"):
+        make_sandboxes(sandboxed(template))
+
+
+def test_no_session_runs_its_tools_here_when_sandboxes_are_asked_for(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no sandboxes"):
+        SessionRegistry(sandboxed(tmp_path / "pod.json"))

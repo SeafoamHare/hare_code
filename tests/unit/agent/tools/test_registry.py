@@ -10,12 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hare_code.agent.messages import INVALID_ARGUMENTS_KEY, ToolResultBlock, ToolUseBlock
 from hare_code.agent.tools import Effect, Tool, ToolContext, ToolError, ToolRegistry
-from hare_code.agent.tools.registry import (
-    NO_RETRY_HINT,
-    RERUN_CHECK,
-    RERUN_SAFE,
-    SHOWN_ARGUMENT_CHARS,
-)
+from hare_code.agent.tools.base import RERUN_CHECK, RERUN_SAFE
+from hare_code.agent.tools.registry import NO_RETRY_HINT, SHOWN_ARGUMENT_CHARS
 
 
 class EchoInput(BaseModel):

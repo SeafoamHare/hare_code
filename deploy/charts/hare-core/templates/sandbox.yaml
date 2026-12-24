@@ -1,0 +1,48 @@
+{{- if .Values.sandbox.enabled }}
+{{- if not .Values.networkPolicy.enabled }}
+{{- fail "sandbox.enabled needs networkPolicy.enabled: a sandbox takes no call until the network rules close it in" }}
+{{- end }}
+# The Pod hare-core makes each session's sandbox from (HARE_SANDBOX_TEMPLATE). hare-core adds
+# the name, the token, the mount of the session's own repo and the owner (sandbox/template.py).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hare-core.fullname" . }}-sandbox
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+data:
+  pod.json: |-
+    {{- include "hare-core.sandboxPod" . | fromYaml | toPrettyJson | nindent 4 }}
+---
+# Below hare-core, which has none (0): a node short of memory evicts sandboxes first. It also
+# marks the Pods the quota counts. It belongs to the whole cluster, hence the long name.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ include "hare-core.sandboxPriorityClass" . }}
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+description: Sandboxes of hare-core in namespace {{ .Release.Namespace }}.
+value: -1
+preemptionPolicy: Never
+globalDefault: false
+---
+# A second limit, for when hare-core loses count. Twice sandbox.max, because the quota frees a
+# deleted Pod's place a moment after the Pod is gone: at exactly max, replacing a sandbox
+# could be refused.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "hare-core.fullname" . }}-sandbox
+  labels:
+    {{- include "hare-core.labels" . | nindent 4 }}
+spec:
+  hard:
+    pods: {{ mul 2 .Values.sandbox.max | quote }}
+  scopeSelector:
+    matchExpressions:
+      - scopeName: PriorityClass
+        operator: In
+        values:
+          - {{ include "hare-core.sandboxPriorityClass" . }}
+{{- end }}

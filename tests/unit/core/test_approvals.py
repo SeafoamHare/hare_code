@@ -5,9 +5,10 @@ start a process. Approved commands that really run are in tests/integration/core
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -29,7 +30,7 @@ from hare_code.protocol.commands import (
     TurnCancelCommand,
     TurnStartCommand,
 )
-from hare_code.protocol.envelope import SESSION_NOT_FOUND
+from hare_code.protocol.envelope import SESSION_NOT_FOUND, JsonRpcResponse
 
 REQUEST = ApprovalRequest(1, "t1", "bash", "ls", "list")
 
@@ -101,6 +102,7 @@ class Connection:
     """What a client sees of one session, and of the overview."""
 
     remote = False
+    owner: str | None = None
 
     def __init__(self, name: str = "c1") -> None:
         self.name = name
@@ -123,6 +125,9 @@ class Connection:
 
     def add_subscription(self, key: str, unsubscribe: Callable[[], None]) -> None:
         self.subscriptions[key] = unsubscribe
+
+    def answer_later(self, reply: Coroutine[Any, Any, JsonRpcResponse | None]) -> None:
+        raise NotImplementedError
 
     def drop_subscription(self, key: str) -> bool:
         return self.subscriptions.pop(key, None) is not None

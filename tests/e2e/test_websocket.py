@@ -187,6 +187,58 @@ def test_only_the_token_gets_in_and_it_is_written_nowhere(
     assert f'"principal":"{principal}"' in trace
 
 
+def test_a_session_is_its_owner_s_through_a_new_token(
+    start_agent: StartAgent,
+    free_port: Callable[[], int],
+    run_hare: RunHare,
+    tmp_path: Path,
+    git_host: Any,
+) -> None:
+    """Two people: neither resumes the other's session; amy resumes hers with a new token."""
+    url = git_host.publish({"README.md": "a\nb\nc\n"})
+    amy, amy_later, bob = new_token(), new_token(), new_token()
+    tokens = tmp_path / "tokens"
+
+    def serve(amys: str) -> tuple[subprocess.Popen[str], str]:
+        tokens.write_text(f"{hash_token(amys)} amy\n{hash_token(bob)} bob\n")
+        ws_port = free_port()
+        agent = start_agent(
+            port=free_port(),
+            env={
+                "HARE_WS_HOST": "127.0.0.1",
+                "HARE_WS_PORT": str(ws_port),
+                "HARE_TOKENS_FILE": str(tokens),
+                "HARE_CLONE_DIR": str(tmp_path / "clones"),
+                "HARE_SESSION_DIR": str(tmp_path / "core-sessions"),
+                **git_host.env,
+            },
+        )
+        wait_for_port(ws_port)
+        return agent, f"ws://127.0.0.1:{ws_port}"
+
+    agent, ws = serve(amy)
+    first = run_hare("chat", "--url", ws, "--repo", url, stdin="hello\n", env={"HARE_TOKEN": amy})
+    assert first.returncode == 0, first.stderr
+    (session_file,) = (tmp_path / "core-sessions").rglob("*.jsonl")
+    found = re.search(r"s-[0-9a-f]+", session_file.name)
+    assert found is not None
+    session_id = found[0]
+    agent.send_signal(signal.SIGTERM)
+    agent.wait(timeout=10)
+
+    _, ws = serve(amy_later)
+    resume = ("chat", "--url", ws, "--resume", session_id)
+    not_his = run_hare(*resume, stdin="hello\n", env={"HARE_TOKEN": bob})
+    old_token = run_hare(*resume, stdin="hello\n", env={"HARE_TOKEN": amy})
+    hers = run_hare(*resume, stdin="How long is README.md?\n", env={"HARE_TOKEN": amy_later})
+
+    assert not_his.returncode == 2
+    assert f"hare: hare-core has no session {session_id} to resume" in not_his.stderr
+    assert "HTTP 401" in old_token.stderr
+    assert hers.returncode == 0, hers.stderr
+    assert "(fake LLM) README.md: 3 lines" in hers.stdout
+
+
 def test_a_url_beyond_loopback_is_refused_before_connecting(run_hare: RunHare) -> None:
     result = run_hare("ping", "--url", "ws://192.0.2.1:7438")
 

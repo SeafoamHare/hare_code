@@ -23,7 +23,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hare_code.agent.approval import Shown
 from hare_code.agent.policy import Subject
-from hare_code.agent.tools.base import CURRENT_CALL_ID, Effect, Tool, ToolContext, ToolError
+from hare_code.agent.tools.base import (
+    CURRENT_CALL_ID,
+    CannotStart,
+    Effect,
+    Tool,
+    ToolContext,
+    ToolError,
+)
 from hare_code.agent.tools.shell import HEAD_CHARS, TAIL_CHARS, Finished, GuardError, run
 
 log = logging.getLogger(__name__)
@@ -32,7 +39,7 @@ MAX_COMMAND_CHARS = 10_000
 MAX_DESCRIPTION_CHARS = 200
 DEFAULT_TIMEOUT_S = 120
 MAX_TIMEOUT_S = 600
-# The registry's own timeout: only reached if stopping the command itself hangs.
+# The tool's own timeout: only reached if stopping the command itself hangs.
 BACKSTOP_TIMEOUT_S = MAX_TIMEOUT_S + 30
 
 MAY_OUTLIVE = "this command may leave processes running after it ends"
@@ -85,10 +92,10 @@ async def bash(args: BashInput, ctx: ToolContext) -> str:
         outcome = status(finished, args.timeout_s)
     except GuardError as exc:
         outcome = "not run"
-        raise ToolError(str(exc)) from None
+        raise CannotStart(str(exc)) from None
     except OSError as exc:
         outcome = "not run"
-        raise ToolError(f"cannot start bash: {exc.strerror or exc}") from None
+        raise CannotStart(f"cannot start bash: {exc.strerror or exc}") from None
     finally:
         log.info(
             "bash run",
@@ -152,4 +159,6 @@ BASH = Tool(
     timeout_s=BACKSTOP_TIMEOUT_S,
     describe=describe,
     subject=subject,
+    runs_in="sandbox",
+    input_only=True,
 )

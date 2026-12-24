@@ -9,9 +9,14 @@ refused one never reaches the Dispatcher. Two checks, in this order:
 
 Origin goes first, so a web page cannot even learn whether a token is right.
 
-hare-core knows only the tokens' SHA-256 hashes, one per line in HARE_TOKENS_FILE. A
-connection that gets in is known by its principal: the first 8 hex digits of its token's
-hash. Logs and the trace name that, never the token.
+hare-core knows only the tokens' SHA-256 hashes, one per line in HARE_TOKENS_FILE, each
+with the name of whose it is: `<hash> <name>`. A connection that gets in has an Identity:
+
+    principal   which token: the first 8 hex digits of its hash. Logs and the trace name
+                that, never the token.
+    owner       whose token: the name. Its sessions are that owner's (docs/adr/0014), and
+                stay so when the token is replaced by another with the same name. A line
+                without a name is from before names: the principal stands in for it.
 
 Nothing here knows about websockets or HTTP: core.server asks WsGate and answers with the
 status it gets.
@@ -21,7 +26,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -29,6 +34,8 @@ from pathlib import Path
 TOKEN_BYTES = 32  # secrets.token_urlsafe(32): 256 bits, too many to guess
 PRINCIPAL_LENGTH = 8
 _HASH = re.compile(r"[0-9a-f]{64}")
+# Also a directory name (the owner's memory), on file systems that ignore case too.
+_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 _BEARER = re.compile(r"bearer[ \t]+(\S+)[ \t]*", re.IGNORECASE)
 
 
@@ -51,18 +58,38 @@ def principal_of(digest: str) -> str:
     return digest[:PRINCIPAL_LENGTH]
 
 
-class TokenSet:
-    """The hashes of the tokens that may connect. Several, so a token can be rotated."""
+def is_name(text: str) -> bool:
+    """Whether HARE_TOKENS_FILE may give `text` as a token's name."""
+    return _NAME.fullmatch(text) is not None
 
-    def __init__(self, digests: Iterable[str]) -> None:
-        self._digests = tuple(dict.fromkeys(digests))  # without repeats, in order
-        for digest in self._digests:
+
+@dataclass(frozen=True, slots=True)
+class Identity:
+    """Who a token lets in: which token it was, and whose (module docstring)."""
+
+    principal: str
+    owner: str
+
+
+class TokenSet:
+    """The hashes of the tokens that may connect, and whose each is. One name may have
+    several, so a token can be rotated."""
+
+    def __init__(self, tokens: Iterable[str] | Mapping[str, str | None]) -> None:
+        """tokens: hash -> name, or hashes alone, which have no names."""
+        self._names: dict[str, str | None] = (
+            dict(tokens) if isinstance(tokens, Mapping) else dict.fromkeys(tokens)
+        )
+        for digest, name in self._names.items():
             if not _HASH.fullmatch(digest):
                 raise ValueError("a token hash is 64 lowercase hex digits (SHA-256)")
+            if name is not None and not is_name(name):
+                raise ValueError("a token's name is lowercase letters, digits, '.', '_', '-'")
 
     @classmethod
     def load(cls, path: Path) -> "TokenSet":
-        """Read HARE_TOKENS_FILE: one hash per line; blank lines and # comments are skipped.
+        """Read HARE_TOKENS_FILE: a hash per line, and a name after it; blank lines and
+        # comments are skipped.
 
         Raises TokenFileError. A bad line is named by its number only: if someone put a
         token there by mistake, repeating it would put it in the log.
@@ -72,47 +99,66 @@ class TokenSet:
         except (OSError, UnicodeDecodeError) as exc:
             reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
             raise TokenFileError(f"cannot read {path}: {reason}") from None
-        digests: list[str] = []
+        names: dict[str, str | None] = {}
         for number, raw in enumerate(text.splitlines(), start=1):
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
-            if not _HASH.fullmatch(line):
+            digest, *rest = line.split()
+            if not _HASH.fullmatch(digest):
                 raise TokenFileError(
                     f"{path} line {number}: not a token hash (64 lowercase hex digits, the "
                     "SHA-256 of the token; the file must never hold the token itself)"
                 )
-            digests.append(line)
-        return cls(digests)
+            if len(rest) > 1 or not all(map(is_name, rest)):
+                raise TokenFileError(
+                    f"{path} line {number}: after the hash comes one name at most, of up to 63 "
+                    "lowercase letters, digits, '.', '_' and '-', the first a letter or digit"
+                )
+            name = rest[0] if rest else None
+            if names.setdefault(digest, name) != name:
+                raise TokenFileError(
+                    f"{path} line {number}: an earlier line names this token's owner differently"
+                )
+            names[digest] = name
+        return cls(names)
 
     def __len__(self) -> int:
-        return len(self._digests)
+        return len(self._names)
 
-    def principal(self, token: str) -> str | None:
-        """The principal for `token`, or None when it is not one of ours.
+    @property
+    def names(self) -> Mapping[str, str | None]:
+        """hash -> name; None for one from before names."""
+        return self._names
+
+    def identify(self, token: str) -> Identity | None:
+        """Whom `token` lets in, or None when it is not one of ours.
 
         Compares against every hash, with compare_digest, without stopping at a match:
         how long it takes says nothing about which hash, or how much of one, matched.
         """
         digest = hash_token(token).encode()
         found: str | None = None
-        for known in self._digests:
+        for known in self._names:
             if hmac.compare_digest(known.encode(), digest):
                 found = known
-        return principal_of(found) if found is not None else None
+        if found is None:
+            return None
+        principal = principal_of(found)
+        return Identity(principal, self._names[found] or principal)
 
 
 @dataclass(frozen=True)
 class Verdict:
     """What WsGate says about one handshake.
 
-    status None: let it in, as `principal` (None when no token is required).
+    status None: let it in, as `identity` (None when no token is required).
     Otherwise refuse it with that status; `reason` is for the log and the response body,
     and never holds the token.
     """
 
     status: HTTPStatus | None
-    principal: str | None = None
+    identity: Identity | None = None
     reason: str = ""
 
     @property
@@ -146,7 +192,7 @@ class WsGate:
         match = _BEARER.fullmatch(authorization)
         if match is None:
             return Verdict(HTTPStatus.UNAUTHORIZED, reason="Authorization is not a Bearer token")
-        principal = self._tokens.principal(match.group(1))
-        if principal is None:
+        identity = self._tokens.identify(match.group(1))
+        if identity is None:
             return Verdict(HTTPStatus.UNAUTHORIZED, reason="unknown token")
-        return Verdict(None, principal=principal)
+        return Verdict(None, identity)

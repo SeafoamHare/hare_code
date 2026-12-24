@@ -37,7 +37,7 @@
 5. **沙箱不能用時，工具回錯誤，不退回 hare-core 的 Pod 裡執行。** 自動退回等於在最需要隔離的時候悄悄拿掉它。
 
 6. **hare-core 第一次有 K8s 權限，只限 namespace `hare` 的 Pod。**
-   - 專用的 ServiceAccount 只能對 `pods` 做 `create`、`get`、`list`、`watch`、`delete`；沒有 `pods/exec`、`secrets`，也沒有叢集層級的權限。
+   - 專用的 ServiceAccount 只能對 `pods` 做 `create`、`get`、`list`、`delete`；沒有 `pods/exec`、`secrets`，也沒有叢集層級的權限。
    - 沙箱 Pod 不掛 ServiceAccount token。
    - **能建立 Pod，就等於能使用這個 namespace 裡的任何 Secret、PVC 和 ServiceAccount。** 這裡的 Secret 與 PVC 本來就是 hare-core 的，所以沒有多給它資料；代價是 namespace `hare` 從此不能放別的服務的秘密，或權限更高的 ServiceAccount。
 
@@ -69,7 +69,7 @@
 | 利用 kernel 漏洞逃出容器 | **擋不住** | 和節點共用 kernel；非 root、seccomp、沒有 capability 只能縮小攻擊面 |
 | hare-core 本身被攻破 | **擋不住** | 它持有金鑰，也能建立 Pod。權限只限一個 namespace，PodSecurity 擋下特權與 hostPath |
 | MCP server 讀到金鑰與 K8s 權限 | **擋不住** | 它仍在 hare-core 的 Pod 裡。設定只來自 `/etc/hare`，預設沒有任何 server |
-| 持有 token 的人操作別人的 session，借用他的沙箱 | **這份 ADR 不處理** | session 的擁有者另寫 ADR 0014 |
+| 持有 token 的人操作別人的 session，借用他的沙箱 | **這份 ADR 不處理** | session 的擁有者見 [ADR 0014](0014-sessions-have-an-owner.md) |
 
 **所以沙箱限制的是核准之後會發生什麼，不能取代核准。**
 

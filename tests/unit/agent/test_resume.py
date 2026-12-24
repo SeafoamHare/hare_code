@@ -158,11 +158,11 @@ class Session:
         self.runner.subscribe(self.records.append, since_seq=0)
 
     async def turn(self, text: str) -> None:
-        self.runner.start_turn(text)
+        await self.runner.start_turn(text)
         await self.runner.wait()
 
     async def cancelled_turn(self, text: str, when: Callable[[], Awaitable[Any]]) -> None:
-        self.runner.start_turn(text)
+        await self.runner.start_turn(text)
         await when()
         self.runner.cancel()
         await self.runner.wait()
@@ -894,7 +894,7 @@ async def test_a_resumed_runner_goes_on_where_its_file_ends(tmp_path: Path) -> N
         ScriptedLLM([assistant(call("t1", "read_file", path="README.md")), assistant("1 line")]),
         JsonlRecorder(path),
     )
-    first.start_turn("first")
+    await first.start_turn("first")
     await first.wait()
     await first.aclose()
     before = list(read_records(path))
@@ -904,7 +904,7 @@ async def test_a_resumed_runner_goes_on_where_its_file_ends(tmp_path: Path) -> N
     resumed = runner_on(tools, llm, recorder, restored=restored)
     seen: list[Record] = []
     resumed.subscribe(seen.append, since_seq=0)
-    resumed.start_turn("second")
+    await resumed.start_turn("second")
     await resumed.wait()
     await resumed.aclose()
 
@@ -940,7 +940,7 @@ async def test_a_turn_a_crash_left_open_is_ended_before_the_resume(tmp_path: Pat
     recorder, restored = open_to_resume(path, tail_size=1000)
     llm = ScriptedLLM([assistant("fine")])
     resumed = runner_on(readme_tools(tmp_path), llm, recorder, restored=restored)
-    resumed.start_turn("go on")
+    await resumed.start_turn("go on")
     await resumed.wait()
     await resumed.aclose()
 

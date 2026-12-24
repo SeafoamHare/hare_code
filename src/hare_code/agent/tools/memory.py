@@ -157,6 +157,7 @@ MEMORY_READ = Tool(
     effect=Effect.READ,
     idempotent=True,
     subject=read_subject,
+    runs_in="core",
 )
 
 
@@ -343,4 +344,5 @@ MEMORY_WRITE = Tool(
     effect=Effect.SYSTEM,
     describe=describe,
     subject=write_subject,
+    runs_in="core",
 )

@@ -322,7 +322,7 @@ Enter 在看著的 session 開始一輪（還沒有 session 時會先建立一�
 | `make up`、`make down` | 在容器裡啟動、停止 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在容器裡執行) |
 | `make smoke` | 建映像，對容器跑端到端測試；需要 Docker，所以不在 `verify` 裡 |
 | `make k8s-up`、`make k8s-forward`、`make k8s-down` | 在本機 kind 叢集安裝（含 Gateway 與憑證）、連線、移除 `hare-core`，見 [RUNBOOK](docs/RUNBOOK.md#在-k8s-裡執行) |
-| `make k8s-token`、`make k8s-ca` | 換一把新的 token（只把雜湊交給叢集）、寫出給 `--ca-file` 用的 CA，見 [RUNBOOK](docs/RUNBOOK.md#從-k8s-連線) |
+| `make k8s-token`、`make k8s-ca` | 換一把新的 token（只把雜湊交給叢集；`TOKEN_NAME=<名字>` 替另一個人產生）、寫出給 `--ca-file` 用的 CA，見 [RUNBOOK](docs/RUNBOOK.md#從-k8s-連線) |
 | `make k8s-smoke` | 在獨立的 kind 叢集跑 K8s 端到端測試；需要 Docker、kind、kubectl、Helm，所以不在 `verify` 裡 |
 
 改了 `src/hare_code/protocol/` 裡的模型之後要執行 `make docs` 並一起 commit，
@@ -373,6 +373,7 @@ scripts/
   smoke.sh             容器的端到端測試（make smoke）
   smoke-k8s.sh         本機 K8s 的端到端測試（make k8s-smoke）
   smoke-cloud.sh       AKS 上的端到端測試（make cloud-smoke）
+  smoke-lib.sh         上面兩個腳本共用的函式
   cloud-*.sh           建立、連線與銷毀 AKS 環境（make cloud-up、cloud-down 等）
   open-digest-pr.sh    開「部署新映像」的 PR（Release workflow）
   k8s-gateway.sh       安裝 cert-manager、Envoy Gateway 與 deploy/gateway/（make k8s-up）
@@ -398,5 +399,5 @@ scripts/
 - [Subagents](docs/design/subagents.md)：父 agent 派 planner、executor、reviewer 子 agent，像呼叫函式一樣只拿回最後的文字
 - [Skills](docs/design/skills.md)：把「怎麼做某類工作」寫成 `SKILL.md`，索引常駐、本文按需載入；模型依說明觸發，或使用者用 `/名稱` 指定
 - [MCP](docs/design/mcp.md)：啟動使用者設定的 MCP server，把它們的工具交給模型；核准、規則和秘密怎麼處理
-- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)、[0007 在 Kubernetes 上執行 hare-core](docs/adr/0007-run-hare-core-on-kubernetes.md)、[0008 必須驗證的 WebSocket](docs/adr/0008-websocket-and-token-auth.md)、[0009 workspace 從 git clone](docs/adr/0009-workspace-from-git.md)、[0010 遠端連線的權限上限](docs/adr/0010-remote-connections-have-a-permission-cap.md)、[0011 以 Argo CD 實作 GitOps](docs/adr/0011-gitops-with-argo-cd.md)、[0012 hare-core 上公網的安全邊界](docs/adr/0012-hare-core-on-the-public-internet.md)
+- ADR：[0001 採用 JSON-RPC 2.0](docs/adr/0001-use-json-rpc-2.md)、[0002 TCP + NDJSON](docs/adr/0002-tcp-ndjson-transport.md)、[0003 以 notification 推送事件](docs/adr/0003-push-events-as-notifications.md)、[0004 工具權限模型](docs/adr/0004-tool-permission-model.md)、[0005 session 檔是唯一的事實來源](docs/adr/0005-session-file-is-the-source-of-truth.md)、[0006 用容器執行 hare-core](docs/adr/0006-run-hare-core-in-a-container.md)、[0007 在 Kubernetes 上執行 hare-core](docs/adr/0007-run-hare-core-on-kubernetes.md)、[0008 必須驗證的 WebSocket](docs/adr/0008-websocket-and-token-auth.md)、[0009 workspace 從 git clone](docs/adr/0009-workspace-from-git.md)、[0010 遠端連線的權限上限](docs/adr/0010-remote-connections-have-a-permission-cap.md)、[0011 以 Argo CD 實作 GitOps](docs/adr/0011-gitops-with-argo-cd.md)、[0012 hare-core 上公網的安全邊界](docs/adr/0012-hare-core-on-the-public-internet.md)、[0013 指令在沙箱 Pod 裡執行](docs/adr/0013-run-commands-in-a-sandbox-pod.md)、[0014 session 有擁有者](docs/adr/0014-sessions-have-an-owner.md)
 - 封存：[`hare ping` 一次往返](docs/archive/ping-round-trip.md)，S0 的教學圖解

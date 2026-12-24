@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -232,4 +233,69 @@ async def test_events_from_a_handler_reach_the_client_and_end_with_the_connectio
         writer.close()  # the client leaves: its subscription must end with it
         await asyncio.wait_for(unsubscribed.wait(), timeout=2)
     finally:
+        await server.close()
+
+
+async def test_what_must_come_first_is_done_before_anyone_can_connect(
+    free_port: Callable[[], int],
+) -> None:
+    port = free_port()
+    server = SocketServer(Dispatcher(DispatchTable()), port=port)
+
+    async def prepare() -> None:
+        with pytest.raises(OSError):
+            await asyncio.open_connection("127.0.0.1", port)
+
+    await server.start(prepare)
+    _, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.close()
+
+    async def must_not_run() -> None:
+        raise AssertionError("another hare-core has the address")
+
+    with pytest.raises(OSError):
+        await SocketServer(Dispatcher(DispatchTable()), port=port).start(must_not_run)
+    await server.close()
+
+
+async def test_a_failed_preparation_leaves_the_address_free(free_port: Callable[[], int]) -> None:
+    port = free_port()
+
+    async def prepare() -> None:
+        raise RuntimeError("no")
+
+    with pytest.raises(RuntimeError):
+        await SocketServer(Dispatcher(DispatchTable()), port=port).start(prepare)
+    again = SocketServer(Dispatcher(DispatchTable()), port=port)
+    await again.start()
+    await again.close()
+
+
+async def test_a_handler_that_waits_does_not_hold_up_the_next_request() -> None:
+    go = asyncio.Event()
+
+    async def wait(_: PingCommand, connection: Connection) -> PongResult:
+        await go.wait()
+        return PongResult(server_version="waited", uptime_ms=0)
+
+    async def ping(_: PingCommand, connection: Connection) -> PongResult:
+        go.set()
+        return PongResult(server_version="x", uptime_ms=0)
+
+    table = DispatchTable()
+    table.register("test.wait", PingCommand, wait, waits=True)
+    table.register("core.ping", PingCommand, ping)
+    server = SocketServer(Dispatcher(table), port=0)
+    await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        writer.write(b'{"jsonrpc": "2.0", "id": 1, "method": "test.wait"}\n')
+        writer.write(b'{"jsonrpc": "2.0", "id": 2, "method": "core.ping"}\n')
+        assert [(await read_message(reader))["id"] for _ in range(2)] == [2, 1]
+        # Nothing to wait for any more: answered in turn, like any other.
+        writer.write(b'{"jsonrpc": "2.0", "id": 3, "method": "test.wait"}\n')
+        writer.write(b'{"jsonrpc": "2.0", "id": 4, "method": "core.ping"}\n')
+        assert [(await read_message(reader))["id"] for _ in range(2)] == [3, 4]
+    finally:
+        writer.close()
         await server.close()

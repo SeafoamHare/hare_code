@@ -189,6 +189,7 @@ TASK_CREATE = Tool(
     params_model=TaskCreateInput,
     func=task_create,
     effect=Effect.SESSION,
+    runs_in="core",
 )
 
 TASK_GET = Tool(
@@ -198,6 +199,7 @@ TASK_GET = Tool(
     func=task_get,
     effect=Effect.READ,
     idempotent=True,
+    runs_in="core",
 )
 
 TASK_UPDATE = Tool(
@@ -212,6 +214,7 @@ TASK_UPDATE = Tool(
     func=task_update,
     effect=Effect.SESSION,
     idempotent=True,
+    runs_in="core",
 )
 
 TASK_LIST = Tool(
@@ -224,4 +227,5 @@ TASK_LIST = Tool(
     func=task_list,
     effect=Effect.READ,
     idempotent=True,
+    runs_in="core",
 )

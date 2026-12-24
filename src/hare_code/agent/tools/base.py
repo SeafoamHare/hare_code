@@ -1,13 +1,15 @@
 """What a tool is: its params model, the function that runs it, and the context it runs in.
 
 A tool only writes its own logic. ToolRegistry does the shared work around it: looks it
-up, validates the input against `params_model`, applies the timeout, turns failures into
-error results and caps the output.
+up, validates the input against `params_model`, has an Executor run it under its timeout,
+turns failures into error results and caps the output.
 
 Every tool also says what it is (docs/design/tool-safety.md): what its parameters look
 like (`params_model`), what it can change (`effect`) and whether running it twice is safe
 (`idempotent`). A tool that does not say is taken as the most dangerous kind:
-Effect.SYSTEM, not idempotent.
+Effect.SYSTEM, not idempotent. It also says where it runs when the session has a sandbox
+(`runs_in`, docs/adr/0013-run-commands-in-a-sandbox-pod.md); one that does not is not run
+there at all.
 
     class ReadFileInput(BaseModel):
         path: str = Field(description="File path, relative to the workspace root")
@@ -18,7 +20,7 @@ Effect.SYSTEM, not idempotent.
 
     READ_FILE = Tool(
         "read_file", "Read a text file", ReadFileInput, read_file,
-        effect=Effect.READ, idempotent=True,
+        effect=Effect.READ, idempotent=True, runs_in="sandbox",
     )
 """
 
@@ -28,7 +30,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -75,6 +77,11 @@ class Effect(IntEnum):
     SYSTEM = 4
 
 
+type Place = Literal["core", "sandbox"]
+"""Where a tool runs when its session has a sandbox: in hare-core's own process, or in the
+sandbox. Without a sandbox every tool runs in this process."""
+
+
 ASK_FROM = Effect.WORKSPACE
 """The least effect a person approves first (docs/design/tool-safety.md 6): files the
 user would find changed, or more. READ and SESSION run without asking."""
@@ -96,6 +103,21 @@ class ToolError(Exception):
     The message goes to the model verbatim, so say what went wrong and, where possible,
     what to do instead. Any other exception is treated as a bug in the tool.
     """
+
+
+class CannotStart(ToolError):
+    """The process that runs the tools can start no more processes. In a sandbox it never
+    will again (a fork bomb): only a new sandbox helps."""
+
+
+# After a call that stopped midway, whether running it again is safe: the tool's
+# `idempotent` (docs/design/tool-safety.md 7).
+RERUN_SAFE = "It is idempotent: running it again is safe."
+RERUN_CHECK = "It may have partly completed: check what it did before you run it again."
+
+
+def rerun_note(idempotent: bool) -> str:
+    return RERUN_SAFE if idempotent else RERUN_CHECK
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +146,10 @@ class ToolContext:
 
     `executor` is where the tools' own code runs (agent/tools/executor.py). None: in this
     process.
+
+    `sandboxed`: the workspace belongs to the session's sandbox (sandbox.client.sandboxed
+    sets it, with the executor). This process then never touches it: `resolve` raises, and
+    ToolRegistry keeps no working copy of what runs in the sandbox.
     """
 
     workspace: Path
@@ -135,8 +161,13 @@ class ToolContext:
     subagents: "Spawner | None" = None
     skills: "SkillSet | None" = None
     executor: "Executor | None" = None
+    sandboxed: bool = False
 
     def __post_init__(self) -> None:
+        if self.sandboxed:  # resolved before the sandbox was there; not looked at again
+            if self.executor is None:
+                raise ValueError("a sandboxed context needs an executor")
+            return
         resolved = self.workspace.resolve()
         if not resolved.is_dir():
             raise ValueError(f"workspace is not a directory: {self.workspace}")
@@ -147,6 +178,8 @@ class ToolContext:
 
         Symlinks are followed, so a link that points outside the workspace is refused too.
         """
+        if self.sandboxed:
+            raise RuntimeError("only the session's sandbox may touch its workspace")
         full = (self.workspace / path).resolve()
         if not full.is_relative_to(self.workspace):
             raise ToolError(f"path is outside the workspace: {path}")
@@ -191,6 +224,12 @@ class Tool[I: BaseModel]:
     `params_model` makes. For a tool whose schema comes from elsewhere, as an MCP
     server's does (docs/design/mcp.md 5.2); its `params_model` then accepts any object,
     and whoever runs the call checks the arguments.
+
+    `runs_in`: where the tool runs when the session has a sandbox (Place). None, not
+    declared: nowhere, the call is refused. `input_only`: its subject and describe look at
+    the input alone, never at the workspace, so they stay in hare-core even when the tool
+    runs in the sandbox: a sandbox that was tampered with must not get to say which command
+    it was asked to run.
     """
 
     name: str
@@ -203,6 +242,8 @@ class Tool[I: BaseModel]:
     describe: Callable[[I, "ToolContext"], Awaitable[Shown]] | None = None
     subject: Callable[[I, "ToolContext"], Awaitable[Subject]] | None = None
     input_schema: dict[str, JsonValue] | None = field(default=None, hash=False)
+    runs_in: Place | None = None
+    input_only: bool = False
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):

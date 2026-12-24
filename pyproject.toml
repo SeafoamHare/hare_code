@@ -15,6 +15,7 @@ dependencies = [
 [project.scripts]
 hare = "hare_code.cli.main:main"
 hare-core = "hare_code.core.app:run"
+hare-sandbox = "hare_code.sandbox.runner:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -66,6 +67,7 @@ explicit_package_bases = true # 明確包根，減少隱式命名空間誤判
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."] # tests/integration/sandbox runs the file tools' unit tests again, against a sandbox
 # importlib: test files in different folders may share a basename (e.g. unit/cli/test_ping.py and e2e/test_ping.py)
 addopts = ["-ra", "--strict-markers", "--import-mode=importlib"]
 asyncio_mode = "auto"

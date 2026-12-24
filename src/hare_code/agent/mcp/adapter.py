@@ -12,6 +12,8 @@ Each Tool:
   numbering would make a name depend on the order the server lists its tools.
 - shows the model the server's inputSchema as it is (Tool.input_schema). Its params model
   takes any object: the server checks the arguments, and says what is wrong.
+- runs in hare-core even when the session has a sandbox: the server does
+  (docs/design/cloud-native-phase5.md 3.1).
 - is Effect.SYSTEM and not idempotent, unless the user's config says otherwise or the
   user trusts the server's annotations (readOnlyHint, idempotentHint): the server's word
   alone never spares anyone a question.
@@ -37,8 +39,7 @@ from hare_code.agent.mcp.client import (
     ProtocolError,
     ServerExited,
 )
-from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError
-from hare_code.agent.tools.registry import rerun_note
+from hare_code.agent.tools.base import Effect, Tool, ToolContext, ToolError, rerun_note
 
 PREFIX = "mcp__"
 MAX_NAME = 64  # the tool-name rule of the Anthropic API, as Tool checks it
@@ -195,6 +196,7 @@ def _tool(
         timeout_s=timeout_s,
         describe=describe,
         input_schema=listed.input_schema,
+        runs_in="core",
     )
 
 

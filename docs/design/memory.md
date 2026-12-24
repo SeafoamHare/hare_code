@@ -146,6 +146,7 @@ comes from the repository and may have been written by someone else.
   路徑寫錯（`..`、絕對路徑、別的副檔名）是 `ToolError`，訊息說出規則。
 - 目錄 `0700`、檔案 `0600`，和 session 檔、trace 一樣只給使用者自己讀。
 - 每個檔案最多 16 KiB。
+- 帶 token 連線的人各有一份：session 有擁有者時，根目錄是 `<HARE_MEMORY_DIR>/owners/<名字>/`，裡面的結構相同（[ADR 0014](../adr/0014-sessions-have-an-owner.md)）。
 
 ### 5.2 放進 system prompt 的部分
 

@@ -20,12 +20,13 @@ hare_code.core.wire translates one into the other. Session files keep them, thou
 session is resumed from its file (docs/design/session-resume.md), so a change must still
 read the files recorded before it.
 
-Five events belong to no turn. session.started is the first record of every session and
+Six events belong to no turn. session.started is the first record of every session and
 holds what the session was built with; session.resumed is written each time it is resumed
 from its file, with the settings it goes on with. memory.loaded follows either one when
 the session found instruction or memory files: which, not what they said. skills.loaded
 follows that when it found skills (docs/design/skills.md 8), and mcp.loaded when MCP
-servers are set up (docs/design/mcp.md 9.1).
+servers are set up (docs/design/mcp.md 9.1). sandbox.changed comes at any time, in a tool
+call too: the session's sandbox started or ended.
 
 Every other event belongs to an agent, named by its `agent`: None for the session's own
 agent (the root), a path such as "1" or "1.2" for a subagent and the subagents it starts
@@ -99,6 +100,8 @@ class SessionSettings(_Model):
     has no such field: its session had none, and goes on without them.
     repo: the repo hare-core cloned into the workspace; None when the client named the
     workspace (and in every file from before repos).
+    owner: whose session it is (docs/adr/0014-sessions-have-an-owner.md); None when it was
+    created over a local connection, which shows no token (and in every file from before).
     The system prompt is not kept: it is made again from these, by the code of the day.
     """
 
@@ -112,6 +115,7 @@ class SessionSettings(_Model):
     task_list: str | None
     subagents: bool = False
     repo: ClonedRepo | None = None
+    owner: str | None = None
 
     def settings(self) -> "SessionSettings":
         """Only the settings, without the event's type."""
@@ -208,6 +212,22 @@ class McpLoaded(_Model):
 
     type: Literal["mcp.loaded"] = "mcp.loaded"
     servers: tuple[McpServer, ...] = Field(min_length=1)
+
+
+type SandboxState = Literal["starting", "ready", "failed", "stopped"]
+
+
+class SandboxChanged(_Model):
+    """The session's sandbox (docs/adr/0013-run-commands-in-a-sandbox-pod.md): its Pod is
+    starting, takes calls, could not be started, or is gone. The next call that needs one
+    starts another. Not written as the session closes.
+
+    detail: why, for failed and stopped.
+    """
+
+    type: Literal["sandbox.changed"] = "sandbox.changed"
+    state: SandboxState
+    detail: str | None = None
 
 
 class _Event(_Model):
@@ -450,6 +470,7 @@ type AgentEvent = Annotated[
     | MemoryLoaded
     | SkillsLoaded
     | McpLoaded
+    | SandboxChanged
     | TurnStarted
     | LLMRequested
     | LLMReplied
@@ -470,7 +491,8 @@ type AgentEvent = Annotated[
 
 def agent_of(event: AgentEvent) -> str | None:
     """The subagent `event` is of, by its path; None for the root agent's, and for those
-    of no agent at all (session.started, memory.loaded, skills.loaded, mcp.loaded)."""
+    of no agent at all (session.started, memory.loaded, skills.loaded, mcp.loaded,
+    sandbox.changed)."""
     return event.agent if isinstance(event, _Event) else None
 
 

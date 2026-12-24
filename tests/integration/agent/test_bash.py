@@ -3,20 +3,27 @@
 Every way a command can end is here (docs/design/bash.md 3.2): it exits, it leaves
 background processes, it times out, it ignores SIGTERM, the turn is cancelled (once, or
 again during the grace period), or something it started holds the output pipe.
+
+The tests that take `ctx` run twice: in this process, and in a sandbox (`hare-sandbox` as a
+subprocess, docs/design/cloud-native-phase5.md 5.3). Those about the inside of the local
+run, or about what a sandbox has no part in, take `local`.
 """
 
 import asyncio
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from tests.sandboxes import at
 
-from hare_code.agent.tools import ToolContext, ToolError
-from hare_code.agent.tools.bash import BashInput, bash
+from hare_code.agent.tools import BASH, ToolContext, ToolError
+from hare_code.agent.tools.bash import BashInput
+from hare_code.agent.tools.executor import LocalExecutor
 from hare_code.agent.tools.shell import TERM_GRACE_S, BashGuard, Shell
+from hare_code.sandbox.client import Endpoint, SandboxExecutor, sandboxed
 
 
 @pytest.fixture
@@ -44,15 +51,29 @@ ENVIRON = {
 
 
 @pytest.fixture
-def ctx(workspace: Path, guard: BashGuard) -> ToolContext:
+def local(workspace: Path, guard: BashGuard) -> ToolContext:
     return ToolContext(workspace, shell=Shell(guard, "s-test", environ=ENVIRON))
+
+
+@pytest.fixture(params=["here", "sandbox"])
+def ctx(
+    request: pytest.FixtureRequest,
+    local: ToolContext,
+    start_sandbox: Callable[..., Endpoint],
+) -> ToolContext:
+    if request.param == "here":
+        return local
+    endpoint = start_sandbox(local.workspace, session="s-test", environ=ENVIRON)
+
+    return sandboxed(local, SandboxExecutor(at(endpoint)))
 
 
 async def sh(ctx: ToolContext, command: str, timeout_s: int = 10) -> tuple[bool, str]:
     """(succeeded, content) as the model would get them."""
     args = BashInput(command=command, description="test", timeout_s=timeout_s)
     try:
-        return True, await bash(args, ctx)
+        executor = ctx.executor or LocalExecutor()
+        return True, await executor.run(BASH, args, ctx, call_id="-", turn=1, shown=None)
     except ToolError as exc:
         return False, str(exc)
 
@@ -74,7 +95,7 @@ def group_gone(pgid: int, within: float = 3.0) -> bool:
     while time.monotonic() < deadline:
         try:
             os.killpg(pgid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # macOS: EPERM for a group of zombies
             return True
         time.sleep(0.02)
     return False
@@ -209,7 +230,7 @@ async def test_cancel_ends_the_group(ctx: ToolContext, workspace: Path) -> None:
 
 
 async def test_cancel_while_connecting_the_pipe_ends_the_group(
-    ctx: ToolContext, workspace: Path, guard: BashGuard, monkeypatch: pytest.MonkeyPatch
+    local: ToolContext, workspace: Path, guard: BashGuard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The command has started and is watched, but its output pipe is not connected yet:
     # a cancel landing on that await must stop the group, and close the pipe, too.
@@ -223,7 +244,7 @@ async def test_cancel_while_connecting_the_pipe_ends_the_group(
     monkeypatch.setattr(loop, "connect_read_pipe", never_connects)
     guard.start()  # its pipe is not the one to count
     fds = len(os.listdir("/dev/fd"))
-    task = asyncio.create_task(sh(ctx, "echo $$ > pgid; sleep 100"))
+    task = asyncio.create_task(sh(local, "echo $$ > pgid; sleep 100"))
     await connecting.wait()
     pgid = int(await wait_for_file(workspace / "pgid"))
     task.cancel()
@@ -234,9 +255,9 @@ async def test_cancel_while_connecting_the_pipe_ends_the_group(
 
 
 async def test_a_second_cancel_during_the_grace_period_still_kills(
-    ctx: ToolContext, workspace: Path
+    local: ToolContext, workspace: Path
 ) -> None:
-    task = asyncio.create_task(sh(ctx, "trap '' TERM; echo $$ > pgid; sleep 100"))
+    task = asyncio.create_task(sh(local, "trap '' TERM; echo $$ > pgid; sleep 100"))
     pgid = int(await wait_for_file(workspace / "pgid"))
     task.cancel()
     await asyncio.sleep(0.2)  # inside the grace period: SIGTERM was ignored

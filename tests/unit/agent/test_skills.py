@@ -16,6 +16,8 @@ from hare_code.agent.skills import (
     SkillError,
     SkillSet,
     parse_skill_request,
+    read_project_skill,
+    turn_text,
 )
 
 
@@ -612,16 +614,29 @@ def test_a_slash_name_asks_for_a_skill_only_when_it_is_one(
 def test_the_turn_text_is_the_skill_then_the_words(workspace: Path, skills_dir: Path) -> None:
     add(skills_dir, "release")
     skills = load(workspace, skills_dir)
-    both = skills.turn_text("release", "  v1.2 ")
+    skill = skills.read("release")
+    both = turn_text("release", skill, "  v1.2 ")
     assert both.startswith('The user asked you to use the skill "release".\n\n')
-    assert skills.read("release") in both
+    assert skill in both
     assert both.endswith("The user's words after the skill name:\nv1.2")
-    alone = skills.turn_text("release", "   ")
-    assert alone == f'The user asked you to use the skill "release".\n\n{skills.read("release")}'
+    alone = turn_text("release", skill, "   ")
+    assert alone == f'The user asked you to use the skill "release".\n\n{skill}'
 
 
-def test_the_turn_text_of_a_skill_that_is_not_there_is_an_error(
-    workspace: Path, skills_dir: Path
-) -> None:
-    with pytest.raises(SkillError, match="no skill named 'nope'"):
-        load(workspace, skills_dir).turn_text("nope", "")
+def test_what_the_sandbox_read_gives_the_same_text(workspace: Path, skills_dir: Path) -> None:
+    add(project_dir(workspace), "release")
+    skills = load(workspace, skills_dir)
+    file = read_project_skill(workspace, "release")
+    assert skills.read_from("release", file) == skills.read("release")
+
+
+def test_the_rules_apply_to_what_the_sandbox_read(workspace: Path, skills_dir: Path) -> None:
+    path = add(project_dir(workspace), "x")
+    skills = load(workspace, skills_dir, "read_file(secrets/**)")
+    (workspace / "secrets").mkdir()
+    path.rename(workspace / "secrets" / "note")
+    path.symlink_to(workspace / "secrets" / "note")
+    file = read_project_skill(workspace, "x")
+    assert file.target == "secrets/note"
+    with pytest.raises(SkillError, match="denied by rule read_file"):
+        skills.read_from("x", file)

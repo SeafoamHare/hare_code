@@ -10,7 +10,8 @@ sees what went wrong and can try again:
    the context's Policy decides        read_file was not run: denied by rule read_file(**/.env).
                                        DENIED_BY_RULE_HINT
    ask for approval, if the tool needs it (below)
-3. run it under the tool's timeout     read_file timed out after 30s. RERUN_SAFE
+3. the Executor runs it, under the
+   tool's timeout                      read_file timed out after 30s. RERUN_SAFE
                                        (RERUN_CHECK for a tool that is not idempotent)
 4. ToolError                           its message, verbatim
 5. any other exception                 internal error in read_file: TypeError. NO_RETRY_HINT
@@ -19,7 +20,10 @@ sees what went wrong and can try again:
 
 Step 6 is a last line of defence; tools should page their own output (read_file does).
 The tool's own code (its subject, what the approver is shown, the call itself) runs
-through the context's Executor (agent/tools/executor.py); all the rest is done here.
+through the context's Executor (agent/tools/executor.py); all the rest is done here. In a
+session with a sandbox, the registry keeps only the declarations of the tools that run
+there: their functions are replaced by one that raises (without_code), so no mistake in
+this process can run them here (docs/design/cloud-native-phase5.md 3.1).
 
 CancelledError is not caught: cancelling a turn still cancels the tool, or the wait for
 its approval.
@@ -39,10 +43,10 @@ tool.finished, whoever decided:
                              input) is then allowed for the rest of the session
 """
 
-import asyncio
 import json
 import logging
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -67,22 +71,32 @@ MAX_RESULT_CHARS = 50_000
 SHOWN_ARGUMENT_CHARS = 200  # of arguments that were not JSON, in the error back
 NO_RETRY_HINT = "This is a bug in the tool, not in your input; retrying will not help."
 
-# After a call that stopped midway, whether running it again is safe: the tool's
-# `idempotent` (docs/design/tool-safety.md 7).
-RERUN_SAFE = "It is idempotent: running it again is safe."
-RERUN_CHECK = "It may have partly completed: check what it did before you run it again."
-
-
-def rerun_note(idempotent: bool) -> str:
-    return RERUN_SAFE if idempotent else RERUN_CHECK
-
-
 # After a refusal by one of the user's rules, so the model does not try bash instead.
 DENIED_BY_RULE_HINT = "The user's rules do not allow this; do not try to do it another way."
 
 
 def denied_by_rule(tool: str, rule: object) -> str:
     return f"{tool} was not run: denied by rule {rule}. {DENIED_BY_RULE_HINT}"
+
+
+async def _not_here(*_: object) -> Any:
+    raise RuntimeError("this tool's code runs in the session's sandbox, not in this process")
+
+
+def without_code(tool: Tool[Any]) -> Tool[Any]:
+    """What this process keeps of `tool` when the session has a sandbox: all of a tool that
+    runs here, else only its declaration, and its subject and describe if they look at the
+    input alone."""
+    if tool.runs_in == "core":
+        return tool
+    if tool.input_only:
+        return replace(tool, func=_not_here)
+    return replace(
+        tool,
+        func=_not_here,
+        subject=None if tool.subject is None else _not_here,
+        describe=None if tool.describe is None else _not_here,
+    )
 
 
 class ToolRegistry:
@@ -109,7 +123,7 @@ class ToolRegistry:
     def register(self, tool: Tool[Any]) -> None:
         if tool.name in self._tools:
             raise ValueError(f"tool {tool.name!r} is already registered")
-        self._tools[tool.name] = tool
+        self._tools[tool.name] = without_code(tool) if self._context.sandboxed else tool
 
     def idempotent(self, name: str) -> bool:
         """Whether running the tool `name` twice is safe; False for a tool it does not have."""
@@ -119,6 +133,11 @@ class ToolRegistry:
     def specs(self) -> tuple[ToolSpec, ...]:
         """In registration order, so the LLM sees the same tool list on every call."""
         return tuple(tool.spec() for tool in self._tools.values())
+
+    async def read_skill(self, name: str) -> str:
+        """The session's skill `name`, as the model is given it, read where its files are
+        (Executor.read_skill). SkillError when it has no such skill, or cannot read it."""
+        return await self._executor.read_skill(name, self._context)
 
     async def run(
         self, call: ToolUseBlock, *, events: "EventSink | None" = None, turn: int = 1
@@ -165,19 +184,12 @@ class ToolRegistry:
             if refused is not None:
                 return refused
 
-        deadline = asyncio.timeout(tool.timeout_s)
         try:
-            async with deadline:
-                output = await self._executor.run(
-                    tool, args, self._context, call_id=call.id, turn=turn, shown=shown
-                )
-        except ToolError as exc:
+            output = await self._executor.run(
+                tool, args, self._context, call_id=call.id, turn=turn, shown=shown
+            )
+        except ToolError as exc:  # a timeout is one
             return _error(call, str(exc))
-        except TimeoutError as exc:
-            if deadline.expired():
-                timed_out = f"{tool.name} timed out after {tool.timeout_s:g}s."
-                return _error(call, f"{timed_out} {rerun_note(tool.idempotent)}")
-            return _crashed(call, tool, exc)  # the tool raised TimeoutError itself
         except Exception as exc:
             return _crashed(call, tool, exc)
         return ToolResultBlock(tool_use_id=call.id, content=self._cap(output))

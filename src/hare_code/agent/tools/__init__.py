@@ -19,12 +19,20 @@ at least one skill in the context's `skills`; it only reads.
 from typing import Any
 
 from hare_code.agent.tools.agent import AGENT, AGENT_RESULT
-from hare_code.agent.tools.base import ASK_FROM, Effect, Tool, ToolContext, ToolError, ToolSpec
+from hare_code.agent.tools.base import (
+    ASK_FROM,
+    Effect,
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolSpec,
+    rerun_note,
+)
 from hare_code.agent.tools.bash import BASH
 from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.memory import MEMORY_READ, MEMORY_WRITE
 from hare_code.agent.tools.read_file import READ_FILE
-from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry, rerun_note
+from hare_code.agent.tools.registry import MAX_RESULT_CHARS, ToolRegistry
 from hare_code.agent.tools.skills import SKILL
 from hare_code.agent.tools.tasks import TASK_CREATE, TASK_GET, TASK_LIST, TASK_UPDATE
 from hare_code.agent.tools.write_file import WRITE_FILE

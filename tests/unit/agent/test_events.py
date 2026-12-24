@@ -23,6 +23,7 @@ from hare_code.agent.events import (
     MemorySource,
     Record,
     RecordingSink,
+    SandboxChanged,
     SessionResumed,
     SessionSettings,
     SessionStarted,
@@ -125,6 +126,8 @@ ONE_OF_EACH: list[AgentEvent] = [
             ),
         )
     ),
+    SandboxChanged(state="starting"),
+    SandboxChanged(state="stopped", detail="it ran out of memory"),
     MemoryLoaded(
         sources=(
             MemorySource(

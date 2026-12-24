@@ -13,7 +13,14 @@ is TURN_IN_PROGRESS, nim without its API key is LLM_UNAVAILABLE, an unusable wor
 is INVALID_PARAMS.
 
 A workspace is a path or a repo hare-core clones (ADR 0009); WebSocket connections are
-capped (ADR 0010).
+capped (ADR 0010). With sandboxes (ADR 0013) it is always such a repo, the session's own:
+that is all its sandbox is given. A session that ends has its sandbox deleted, and one is
+resumed only once no sandbox of its is left, as hare-core then reads the workspace itself.
+
+A session belongs to the owner of the token it was created with (ADR 0014). A connection
+that showed a token reaches its owner's sessions only: any other is SESSION_NOT_FOUND, as if
+it did not exist, is not in its overview, and is not resumed. A local connection reaches
+every session. Each owner's sessions have memory of their own.
 
 A session with bash in ask mode (session.create's `bash`, else HARE_BASH) waits before
 every command until a client answers tool.approve, or approval_timeout_s passes
@@ -27,11 +34,11 @@ and its progress and its end arrive as events (docs/design/s2-protocol.md).
 
 The registry also keeps a summary of each session (idle or running, turns, how the last
 one ended, tokens so far) by watching each session's turn.* events, and announces every
-change on its OverviewBus: session.created, session.updated, session.closed. core.subscribe
+change on an OverviewBus: session.created, session.updated, session.closed. core.subscribe
 returns every summary and subscribes in one step, with no await between, so a client
 never misses a change between the snapshot and the events.
 
-A client that crashed never closes its session, and sessions are shared, so hare-core
+A client that crashed never closes its session, and others may be using it, so hare-core
 cannot tell at once that nobody wants it. It closes a session on its own only after
 session_idle_hours in a row in which no turn ran, no connection was subscribed to it, and
 the connection that created it was gone. The last one matters: hare tui subscribes to the
@@ -74,7 +81,7 @@ from hare_code.agent.mcp.hub import McpHub, McpSnapshot
 from hare_code.agent.openai_chat import HttpObserver
 from hare_code.agent.policy import DEFAULT_RULES, Rule
 from hare_code.agent.recorder import FileInUseError, JsonlRecorder, session_files
-from hare_code.agent.resume import Restored, ResumeError, open_to_resume
+from hare_code.agent.resume import Restored, ResumeError, open_to_resume, recorded_owner
 from hare_code.agent.runner import (
     REPLAY_BUFFER_EVENTS,
     AgentRunner,
@@ -86,8 +93,9 @@ from hare_code.agent.tools import ToolContext
 from hare_code.agent_setup import LLMChoice
 from hare_code.config import Config, ToolMode
 from hare_code.core.approvals import PendingApprovals
+from hare_code.core.auth import is_name
 from hare_code.core.dispatch import Connection, DispatchTable, RpcError
-from hare_code.core.overview import OverviewBus
+from hare_code.core.overview import OverviewBus, OverviewEvent
 from hare_code.core.trace import Tracer
 from hare_code.core.wire import wire_usage
 from hare_code.core.workspaces import (
@@ -132,6 +140,8 @@ from hare_code.protocol.envelope import (
     TURN_IN_PROGRESS,
 )
 from hare_code.protocol.events import SessionClosedEvent, SessionCreatedEvent, SessionUpdatedEvent
+from hare_code.sandbox.client import sandboxed
+from hare_code.sandbox.manager import SandboxError, SandboxManager
 
 log = logging.getLogger(__name__)
 
@@ -186,6 +196,7 @@ class _Session:
     """A session's runner, and the summary the overview shows of it."""
 
     session_id: str
+    owner: str | None
     runner: AgentRunner
     use: _Use
     approvals: PendingApprovals
@@ -268,11 +279,16 @@ class SessionRegistry:
         skills_dir: Path | None = None,
         mcp: McpHub | None = None,
         cloner: GitCloner | None = None,
+        sandboxes: SandboxManager | None = None,
     ) -> None:
         """make_llm and clock (seconds) are for tests; by default the LLM comes from config,
         as in `hare chat`.
 
         cloner: defaults to one into config.clone_dir, if set.
+
+        sandboxes: started already, when sessions have sandboxes (ADR 0013); once a session
+        has started, hare-core leaves its workspace to its sandbox. None: every tool runs in
+        this process.
 
         rules: every session's allow and deny rules (agent_setup.load_rules); hare-core
         reads them once at start, so a test gets only the built-in ones unless it says so.
@@ -280,7 +296,8 @@ class SessionRegistry:
         instructions: the user's own HARE.md (config.instructions), read again by every
         session that starts or is resumed (docs/design/memory.md 4.1). hare-core passes it
         on; a test reads none unless it says so, never the HARE.md of whoever runs it.
-        memory_dir (config.memory_dir) likewise: the model's notes, and its memory tools.
+        memory_dir (config.memory_dir) likewise: the model's notes, and its memory tools. An
+        owner's sessions use owners/<name> in it.
         skills_dir (config.skills_dir) likewise: the user's skills, and the project ones.
         mcp: the process's MCP servers, started already; each session gets their tools as
         they are when it starts (docs/design/mcp.md 6). A test starts none unless it says so.
@@ -304,8 +321,12 @@ class SessionRegistry:
         if cloner is None and config.clone_dir is not None:
             cloner = GitCloner(config.clone_dir, config.clone_timeout_s, config.bash_env)
         self._cloner = cloner
+        if config.sandbox != "off" and sandboxes is None:
+            raise ValueError("HARE_SANDBOX is on, but there are no sandboxes to run the tools in")
+        self._sandboxes = sandboxes
         self._sessions: dict[str, _Session] = {}
-        self._overview = OverviewBus()
+        self._overview = OverviewBus()  # every session
+        self._overviews: dict[str, OverviewBus] = {}  # by owner, the owner's
         self._closed = False
 
     def register(self, table: DispatchTable) -> None:
@@ -321,7 +342,7 @@ class SessionRegistry:
         )
         table.register(SessionCloseCommand.METHOD, SessionCloseCommand, self.close)
         table.register(SessionCompactCommand.METHOD, SessionCompactCommand, self.compact)
-        table.register(TurnStartCommand.METHOD, TurnStartCommand, self.start_turn)
+        table.register(TurnStartCommand.METHOD, TurnStartCommand, self.start_turn, waits=True)
         table.register(TurnCancelCommand.METHOD, TurnCancelCommand, self.cancel_turn)
         table.register(ToolApproveCommand.METHOD, ToolApproveCommand, self.approve)
 
@@ -336,6 +357,12 @@ class SessionRegistry:
             raise _bad_workspace(
                 command.workspace,
                 "over WebSocket hare-core picks the workspace: give repo, not a path",
+            )
+        if self._sandboxes is not None and command.workspace is not None:
+            raise _bad_workspace(
+                command.workspace,
+                "this hare-core runs each session in a sandbox (HARE_SANDBOX), which is given "
+                "one repo: give repo, not a path",
             )
         # Before the clone, so a refused session costs none.
         bash = self._capped(connection, "bash", command.bash, self._config.bash)
@@ -359,6 +386,7 @@ class SessionRegistry:
             task_list=name,
             subagents=self._config.subagents,
             repo=repo,
+            owner=connection.owner,
         )
 
         def open_recorder() -> JsonlRecorder | None:
@@ -420,11 +448,15 @@ class SessionRegistry:
                 "Invalid params",
                 {"error": "hare-core keeps no session files (its HARE_SESSION_DIR is empty)"},
             )
-        recorder, restored, session_id = await self._open_to_resume(session_dir, command.session_id)
+        recorder, restored, session_id = await self._open_to_resume(
+            session_dir, command.session_id, connection
+        )
         try:
             recorded = restored.settings
             if recorded.session_id != session_id:
                 raise _cannot_resume(session_id, f"the file is of session {recorded.session_id}")
+            if not _reaches(connection, recorded.owner):  # what the session goes on with
+                raise _not_found(session_id)
             if self._closed or session_id in self._sessions:  # while the file was read
                 raise _open(session_id)
             if connection.remote and not (
@@ -435,6 +467,8 @@ class SessionRegistry:
                     "over WebSocket only a session whose workspace hare-core cloned can be "
                     "resumed; resume this one over TCP",
                 )
+            if self._sandboxes is not None:
+                await self._ready_for_sandbox(self._sandboxes, session_id, recorded.workspace)
             try:
                 context = self._workspace(recorded.workspace)
             except RpcError as exc:
@@ -455,6 +489,27 @@ class SessionRegistry:
         except BaseException:
             recorder.close()  # _start closed it already if it got that far: harmless
             raise
+
+    async def _ready_for_sandbox(
+        self, sandboxes: SandboxManager, session_id: str, workspace: str
+    ) -> None:
+        """Before a session is resumed with a sandbox: refuse a workspace that is not its
+        own repo, and see that no sandbox is left that could change it."""
+        # Strict: a session from before may name all of clone_dir, or another one's repo.
+        if self._cloner is None or not self._cloner.owns(session_id, Path(workspace)):
+            raise _cannot_resume(
+                session_id,
+                "this hare-core runs each session in a sandbox (HARE_SANDBOX), so only a "
+                "session whose workspace it cloned can be resumed",
+            )
+        try:
+            await sandboxes.gone(session_id)
+        except SandboxError as exc:
+            raise RpcError(
+                INTERNAL_ERROR, f"cannot resume yet: {exc}", {"session_id": session_id}
+            ) from exc
+        if self._closed or session_id in self._sessions:  # meanwhile
+            raise _open(session_id)
 
     def _start(
         self,
@@ -502,12 +557,18 @@ class SessionRegistry:
             )
             writes = write != "off"
             memory = agent_setup.load_memory(
-                self._instructions, self._memory_dir, context.workspace, self._rules
+                self._instructions,
+                self._memory_of(settings.owner),
+                context.workspace,
+                self._rules,
             )
             skills = agent_setup.load_skills(self._skills_dir, context.workspace, self._rules)
             context = replace(context, memory=memory, skills=skills)
-            mcp = self._mcp.snapshot(self._rules) if self._mcp is not None else McpSnapshot()
             bus = EventBus(last_seq=restored.last_seq if restored else 0)
+            if self._sandboxes is not None:  # last: the lines above read the workspace
+                executor = self._sandboxes.executor(session_id, context.workspace, bus)
+                context = sandboxed(context, executor)
+            mcp = self._mcp.snapshot(self._rules) if self._mcp is not None else McpSnapshot()
             runner = AgentRunner(
                 llm=llm,
                 tools=agent_setup.tool_registry(
@@ -524,6 +585,7 @@ class SessionRegistry:
                     tasks=tasks is not None,
                     bash=shell is not None,
                     write=writes,
+                    sandbox=self._sandboxes is not None,
                     memory=memory,
                     skills=skills,
                     subagents=settings.subagents,
@@ -544,7 +606,15 @@ class SessionRegistry:
                 recorder.close()
             raise
         use = _Use(self._clock)
-        session = _Session(session_id, runner, use, approvals, str(context.workspace), llm_name)
+        session = _Session(
+            session_id,
+            settings.owner,
+            runner,
+            use,
+            approvals,
+            str(context.workspace),
+            llm_name,
+        )
         opened_seq = runner.opening_seq
         assert opened_seq is not None  # every session here has an opening
         # From the opening on: what came before it is the file's, not this run's.
@@ -563,12 +633,13 @@ class SessionRegistry:
         self._sessions[session_id] = session
         # Not the key of a subscription: the creator may also subscribe, and unsubscribe.
         connection.add_subscription(f"created {session_id}", use.hold())
-        self._overview.emit(session_id, SessionCreatedEvent(summary=session.summary()))
+        self._announce(session, SessionCreatedEvent(summary=session.summary()))
         session_file = str(recorder.path) if recorder else None
         log.info(
             "session resumed" if restored else "session created",
             extra={
                 "session_id": session_id,
+                "owner": settings.owner,
                 "llm": llm_name,
                 "workspace": str(context.workspace),
                 "session_file": session_file,
@@ -586,15 +657,23 @@ class SessionRegistry:
         )
 
     async def _open_to_resume(
-        self, session_dir: Path, session_id: str | None
+        self, session_dir: Path, session_id: str | None, connection: Connection
     ) -> tuple[JsonlRecorder, Restored, str]:
         """The session file to resume, locked and restored, and its session's id.
 
         Without an id, the newest file nobody records to: one that another hare process
         holds (a second hare-core on the same session_dir) is passed over, as this
-        hare-core's own open sessions are. Asked for by id, it is SESSION_OPEN.
+        hare-core's own open sessions are. Asked for by id, it is SESSION_OPEN. A session
+        the connection does not reach is passed over too; by id, it is not found, before
+        anything else about its file could be told.
         """
-        for path, found in self._files_to_resume(session_dir, session_id):
+        for path, found in self._files_to_resume(session_dir, session_id, connection):
+            if connection.owner is not None:
+                owner = await asyncio.to_thread(recorded_owner, path)
+                if not _reaches(connection, owner):
+                    if session_id is None:
+                        continue
+                    raise _not_found(found)
             try:
                 # In a thread: a long session's file takes a while to read.
                 recorder, restored = await asyncio.to_thread(
@@ -618,7 +697,9 @@ class SessionRegistry:
             return recorder, restored, found
         raise RpcError(SESSION_NOT_FOUND, "No session to resume", {"session_dir": str(session_dir)})
 
-    def _files_to_resume(self, session_dir: Path, session_id: str | None) -> list[tuple[Path, str]]:
+    def _files_to_resume(
+        self, session_dir: Path, session_id: str | None, connection: Connection
+    ) -> list[tuple[Path, str]]:
         """The session files that may be resumed, newest first, each with its session's id.
 
         Only by id, within session_dir: a client never names a path, or hare-core would
@@ -630,6 +711,7 @@ class SessionRegistry:
             if not _SESSION_ID.fullmatch(session_id):
                 raise _not_found(session_id)
             if session_id in self._sessions:
+                self._session(session_id, connection)  # not found, when it is another's
                 raise _open(session_id)
         candidates: list[tuple[Path, str]] = []
         for path in session_files(session_dir):
@@ -646,7 +728,7 @@ class SessionRegistry:
     async def subscribe(
         self, command: SessionSubscribeCommand, connection: Connection
     ) -> SubscribedResult:
-        session = self._session(command.session_id)
+        session = self._session(command.session_id, connection)
         runner = session.runner
         # No await from here on: no record can slip between the replay and the subscription.
         subscription = runner.subscribe(
@@ -668,14 +750,16 @@ class SessionRegistry:
     async def unsubscribe(
         self, command: SessionUnsubscribeCommand, connection: Connection
     ) -> EmptyResult:
-        self._runner(command.session_id)
+        self._session(command.session_id, connection)
         connection.drop_subscription(command.session_id)
         return EmptyResult()
 
-    async def start_turn(self, command: TurnStartCommand, _: Connection) -> TurnStartResult:
-        runner = self._runner(command.session_id)
+    async def start_turn(
+        self, command: TurnStartCommand, connection: Connection
+    ) -> TurnStartResult:
+        runner = self._session(command.session_id, connection).runner
         try:
-            turn = runner.start_turn(command.text, skill=command.skill)
+            turn = await runner.start_turn(command.text, skill=command.skill)
         except SkillError as exc:
             raise RpcError(
                 INVALID_PARAMS,
@@ -688,8 +772,10 @@ class SessionRegistry:
             raise _not_found(command.session_id) from exc
         return TurnStartResult(turn=turn)
 
-    async def compact(self, command: SessionCompactCommand, _: Connection) -> SessionCompactResult:
-        runner = self._runner(command.session_id)
+    async def compact(
+        self, command: SessionCompactCommand, connection: Connection
+    ) -> SessionCompactResult:
+        runner = self._session(command.session_id, connection).runner
         details: dict[str, JsonValue] = {"session_id": command.session_id}
         try:
             turns = runner.start_compaction(command.focus)
@@ -702,13 +788,16 @@ class SessionRegistry:
         log.info("session.compact", extra={"session_id": command.session_id, "turns": turns})
         return SessionCompactResult(turns_summarized=turns)
 
-    async def cancel_turn(self, command: TurnCancelCommand, _: Connection) -> TurnCancelResult:
-        return TurnCancelResult(cancelled=self._runner(command.session_id).cancel())
+    async def cancel_turn(
+        self, command: TurnCancelCommand, connection: Connection
+    ) -> TurnCancelResult:
+        runner = self._session(command.session_id, connection).runner
+        return TurnCancelResult(cancelled=runner.cancel())
 
     async def approve(
         self, command: ToolApproveCommand, connection: Connection
     ) -> ToolApproveResult:
-        session = self._session(command.session_id)
+        session = self._session(command.session_id, connection)
         reason = command.reason if command.decision == "deny" else None
         approval = Approval(command.decision, by=connection.name, reason=reason)
         accepted = session.approvals.answer(command.call_id, approval, agent=command.agent)
@@ -725,11 +814,10 @@ class SessionRegistry:
         )
         return ToolApproveResult(accepted=accepted)
 
-    async def close(self, command: SessionCloseCommand, _: Connection) -> EmptyResult:
+    async def close(self, command: SessionCloseCommand, connection: Connection) -> EmptyResult:
+        session = self._session(command.session_id, connection)
         # Forget it first: from here on, every method on this id is SESSION_NOT_FOUND.
-        session = self._sessions.pop(command.session_id, None)
-        if session is None:
-            raise _not_found(command.session_id)
+        del self._sessions[command.session_id]
         await self._end(session)
         return EmptyResult()
 
@@ -737,9 +825,10 @@ class SessionRegistry:
         self, _: CoreSubscribeCommand, connection: Connection
     ) -> CoreSubscribedResult:
         # No await from here on: no change can slip between the snapshot and the subscription.
-        sessions = [session.summary() for session in self._sessions.values()]
-        connection.add_subscription(OVERVIEW_KEY, self._overview.subscribe(connection.send_event))
-        return CoreSubscribedResult(last_seq=self._overview.last_seq, sessions=sessions)
+        sessions = [s.summary() for s in self._sessions.values() if _reaches(connection, s.owner)]
+        overview = self._overview_of(connection.owner)
+        connection.add_subscription(OVERVIEW_KEY, overview.subscribe(connection.send_event))
+        return CoreSubscribedResult(last_seq=overview.last_seq, sessions=sessions)
 
     async def unsubscribe_overview(
         self, _: CoreUnsubscribeCommand, connection: Connection
@@ -792,22 +881,44 @@ class SessionRegistry:
         """Cancel the turn and close the file (the turn's end updates the overview), then
         announce the close."""
         await session.runner.aclose()
-        self._overview.emit(session.session_id, SessionClosedEvent())
+        # No await since its file was closed: whoever resumes it finds the sandbox given up.
+        if self._sandboxes is not None:
+            self._sandboxes.release(session.session_id)
+        self._announce(session, SessionClosedEvent())
         log.info("session closed", extra={"session_id": session.session_id})
 
     def _observe(self, session: _Session, record: Record) -> None:
         if session.observe(record):
             session.use.touch()  # a turn started, waits for an approval, or ended
-            self._overview.emit(session.session_id, SessionUpdatedEvent(summary=session.summary()))
+            self._announce(session, SessionUpdatedEvent(summary=session.summary()))
 
-    def _session(self, session_id: str) -> _Session:
+    def _overview_of(self, owner: str | None) -> OverviewBus:
+        if owner is None:
+            return self._overview
+        return self._overviews.setdefault(owner, OverviewBus())
+
+    def _announce(self, session: _Session, event: OverviewEvent) -> None:
+        """Tell the local connections that follow the overview, and the session's owner."""
+        self._overview.emit(session.session_id, event)
+        if session.owner is not None:
+            self._overview_of(session.owner).emit(session.session_id, event)
+
+    def _session(self, session_id: str, connection: Connection) -> _Session:
+        """The open session a message on `connection` is about. The only way to one, so that
+        no method forgets whose it is (ADR 0014)."""
         session = self._sessions.get(session_id)
-        if session is None:
+        if session is None or not _reaches(connection, session.owner):
             raise _not_found(session_id)
         return session
 
-    def _runner(self, session_id: str) -> AgentRunner:
-        return self._session(session_id).runner
+    def _memory_of(self, owner: str | None) -> Path | None:
+        """The memory directory of an owner's sessions. The global memory goes into every
+        system prompt, so what one person's model wrote must not reach another's."""
+        if self._memory_dir is None or owner is None:
+            return self._memory_dir
+        if not is_name(owner):  # from a session file: never a way out of the directory
+            raise RpcError(INTERNAL_ERROR, "the session's owner is not a name")
+        return self._memory_dir / "owners" / owner
 
     def _capped(
         self,
@@ -871,6 +982,11 @@ def _id_in_name(path: Path) -> str | None:
     if len(parts) == 3 and _SESSION_ID.fullmatch(parts[2]):
         return parts[2]
     return None
+
+
+def _reaches(connection: Connection, owner: str | None) -> bool:
+    """Whether a session of `owner`'s is there at all for this connection (ADR 0014)."""
+    return connection.owner is None or connection.owner == owner
 
 
 def _open(session_id: str) -> RpcError:

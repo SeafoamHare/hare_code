@@ -1,11 +1,13 @@
 """Executor: the registry runs a tool's own code only through it, with all it needs in the
 arguments, so that a call can run outside this process (docs/adr/0013)."""
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ConfigDict
+from tests.sandboxes import leased
 
 from hare_code.agent.approval import Shown, allow_all
 from hare_code.agent.events import RecordingSink, SubagentFinished
@@ -16,6 +18,8 @@ from hare_code.agent.subagents.spawner import Spawner
 from hare_code.agent.tools import READ_FILE, Effect, Tool, ToolContext, ToolError, ToolRegistry
 from hare_code.agent.tools.base import CURRENT_CALL_ID, CURRENT_SHOWN, CURRENT_TURN
 from hare_code.agent.tools.executor import LocalExecutor
+from hare_code.agent.tools.registry import without_code
+from hare_code.sandbox.client import Endpoint, SandboxExecutor, sandboxed
 
 
 class RunInput(BaseModel):
@@ -79,6 +83,9 @@ class FakeExecutor:
         if self._error is not None:
             raise self._error
         return "ran elsewhere"
+
+    async def read_skill(self, name: str, context: ToolContext) -> str:
+        return f"skill {name}, read elsewhere"
 
 
 def call(name: str = "elsewhere", **tool_input: Any) -> ToolUseBlock:
@@ -183,3 +190,65 @@ async def test_the_local_executor_answers_none_for_what_a_tool_does_not_have(
     executor, args, context = LocalExecutor(), RunInput(command="x"), ToolContext(tmp_path)
     assert await executor.subject(tool, args, context) is None
     assert await executor.describe(tool, args, context) is None
+
+
+# ---- in a session with a sandbox (docs/design/cloud-native-phase5.md 3.1) ----
+
+
+async def test_a_sandboxed_registry_keeps_no_code_of_what_runs_there(tmp_path: Path) -> None:
+    async def here(*_: Any) -> Any:
+        return "ran here"
+
+    there = Tool("there", "d", RunInput, here, subject=here, describe=here, runs_in="sandbox")
+    judged = replace(there, name="judged", input_only=True)
+    core = replace(there, name="core", runs_in="core")
+    undeclared = replace(there, name="undeclared", runs_in=None)
+    args, context = RunInput(command="x"), ToolContext(tmp_path)
+
+    kept = without_code(judged)
+    assert (kept.subject, kept.describe) == (judged.subject, judged.describe)
+    assert without_code(core) is core
+    for tool in (there, undeclared):
+        kept = without_code(tool)
+        assert kept.subject is not None and kept.describe is not None
+        assert kept.spec() == tool.spec() and kept.effect is tool.effect
+        for function in (kept.func, kept.subject, kept.describe):
+            with pytest.raises(RuntimeError, match="runs in the session's sandbox"):
+                await function(args, context)
+    with pytest.raises(RuntimeError):
+        await without_code(judged).func(args, context)
+
+
+async def test_a_tool_that_does_not_say_where_it_runs_is_not_run(tmp_path: Path) -> None:
+    async def nowhere() -> Endpoint:
+        raise AssertionError("the sandbox was asked for")
+
+    context = sandboxed(ToolContext(tmp_path, approver=allow_all), SandboxExecutor(leased(nowhere)))
+    result = await ToolRegistry([ELSEWHERE], context).run(call())
+    assert result.is_error
+    assert result.content.startswith("elsewhere was not run: it does not declare where it runs")
+
+
+async def test_what_is_hare_cores_runs_here_and_needs_no_sandbox(tmp_path: Path) -> None:
+    async def nowhere() -> Endpoint:
+        raise AssertionError("the sandbox was asked for")
+
+    async def mine(args: RunInput, _: ToolContext) -> str:
+        return f"{args.command} {CURRENT_CALL_ID.get()}"
+
+    tool = Tool("mine", "d", RunInput, mine, effect=Effect.SESSION, runs_in="core")
+    context = sandboxed(ToolContext(tmp_path), SandboxExecutor(leased(nowhere)))
+    assert (await ToolRegistry([tool], context).run(call("mine"))).content == "make t1"
+
+
+def test_a_sandboxed_context_leaves_the_workspace_alone(tmp_path: Path) -> None:
+    """Also when it is copied, as for each subagent."""
+    work = tmp_path / "work"
+    work.mkdir()
+    context = sandboxed(ToolContext(work), FakeExecutor())
+    work.rmdir()
+    assert replace(context, tasks=None).workspace == work.resolve()
+    with pytest.raises(RuntimeError, match="only the session's sandbox"):
+        context.resolve("a.txt")
+    with pytest.raises(ValueError, match="needs an executor"):
+        replace(context, executor=None)

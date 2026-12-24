@@ -46,6 +46,14 @@ resource "azurerm_kubernetes_cluster" "hare" {
     # Lets Terraform replace the pool when the VM or disk size changes.
     temporary_name_for_rotation = "systemtmp"
 
+    # No Pod gets more processes than this, so a fork bomb in one sandbox leaves the others
+    # and hare-core alone (docs/design/cloud-native-phase5.md 3.6); AKS sets no limit itself.
+    # Changing it replaces the node, about 9 minutes with hare-core down for part of them.
+    # Same as on kind (deploy/kind/cluster.yaml).
+    kubelet_config {
+      pod_max_pid = 1024
+    }
+
     upgrade_settings {
       max_surge = "10%"
     }

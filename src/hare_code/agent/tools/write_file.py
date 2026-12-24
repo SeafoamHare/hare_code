@@ -241,4 +241,5 @@ WRITE_FILE = Tool(
     effect=Effect.WORKSPACE,
     describe=describe,
     subject=subject,
+    runs_in="sandbox",
 )
