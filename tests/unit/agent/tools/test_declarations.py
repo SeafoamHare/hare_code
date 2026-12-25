@@ -20,6 +20,8 @@ DECLARED: dict[str, tuple[Effect, bool]] = {
     "task_create": (Effect.SESSION, False),
     "task_update": (Effect.SESSION, True),
     "write_file": (Effect.WORKSPACE, False),
+    # Not when new_string holds old_string: a second run would find it again.
+    "edit_file": (Effect.WORKSPACE, False),
     "bash": (Effect.SYSTEM, False),
     "memory_read": (Effect.READ, True),
     # Files outside the workspace, read by every later session (memory.md 5.4).
@@ -36,7 +38,7 @@ DECLARED: dict[str, tuple[Effect, bool]] = {
 # What touches the workspace runs in the session's sandbox, when it has one; what is
 # hare-core's own state stays (docs/design/cloud-native-phase5.md 3.1). The skill tool is
 # hare-core's; the project skill's file it asks for is read in the sandbox.
-IN_SANDBOX = {"read_file", "list_dir", "write_file", "bash"}
+IN_SANDBOX = {"read_file", "list_dir", "write_file", "edit_file", "bash"}
 
 BUILT_IN: tuple[Tool[Any], ...] = built_in_tools()
 
@@ -56,9 +58,15 @@ def test_tool_has_a_params_model(tool: Tool[Any]) -> None:
     assert tool.params_model.model_config.get("extra") == "forbid"
 
 
-def test_only_write_file_bash_and_memory_write_ask_first() -> None:
+def test_only_the_file_writers_bash_and_memory_write_ask_first() -> None:
     asking = sorted(tool.name for tool in BUILT_IN if tool.needs_approval)
-    assert asking == ["bash", "memory_write", "write_file"]
+    assert asking == ["bash", "edit_file", "memory_write", "write_file"]
+
+
+def test_only_edit_file_is_judged_as_another_tool() -> None:
+    """What the user set for write_file holds for it: rules, --write, "for this session"."""
+    judged_as = {tool.name: tool.judged_as for tool in BUILT_IN if tool.judged_as is not None}
+    assert judged_as == {"edit_file": "write_file"}
 
 
 @pytest.mark.parametrize("name", sorted(DECLARED))

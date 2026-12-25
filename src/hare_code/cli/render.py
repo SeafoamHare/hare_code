@@ -434,7 +434,7 @@ def describe_approval(decision: Decision, by: str, reason: str | None, tool: str
 
 def mode_flag(tool: str) -> str:
     """The flag that sets how `tool` is approved: --bash, --write (files.md 5.1)."""
-    return "--write" if tool == "write_file" else "--bash"
+    return "--write" if tool in ("write_file", "edit_file") else "--bash"
 
 
 def _cut_off_note(*, has_calls: bool) -> str:

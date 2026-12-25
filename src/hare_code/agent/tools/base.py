@@ -58,7 +58,8 @@ CURRENT_CALL_ID (the agent tool names it in subagent.started)."""
 
 CURRENT_SHOWN: ContextVar[Shown | None] = ContextVar("current_shown", default=None)
 """What the person approved for the call running in this task (None: it needed no
-approval), set by LocalExecutor; write_file checks its `base` before writing."""
+approval), set by LocalExecutor; write_file and edit_file check its `base` before
+writing."""
 
 
 class Effect(IntEnum):
@@ -230,6 +231,11 @@ class Tool[I: BaseModel]:
     the input alone, never at the workspace, so they stay in hare-core even when the tool
     runs in the sandbox: a sandbox that was tampered with must not get to say which command
     it was asked to run.
+
+    `judged_as`: another tool whose rules, mode and "for this session" hold for this one
+    too, for a second way to do the same thing (edit_file: write_file). So a user who
+    denied, or allowed, the first has said so for both. A rule may still name this tool
+    alone.
     """
 
     name: str
@@ -244,6 +250,7 @@ class Tool[I: BaseModel]:
     input_schema: dict[str, JsonValue] | None = field(default=None, hash=False)
     runs_in: Place | None = None
     input_only: bool = False
+    judged_as: str | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):

@@ -8,6 +8,7 @@ from hare_code.agent.approval import allow_all
 from hare_code.agent.compact import SUMMARY_PROMPT, compacted
 from hare_code.agent.echo_llm import (
     COMMAND_DESCRIPTION,
+    EDIT_DESCRIPTION,
     MAX_READS,
     PREFIX,
     WRITE_DESCRIPTION,
@@ -217,8 +218,26 @@ async def test_a_write_line_creates_the_file() -> None:
     )
 
 
-async def test_without_the_tools_ls_and_writes_are_text() -> None:
-    for text in ("ls", "> a.md: x"):
+async def test_an_edit_line_edits_the_file() -> None:
+    reply = await EchoLLM().complete(
+        system="s", messages=[user("~ notes/a.md: # Notes => # My: notes")], tools=_file_specs()
+    )
+    assert reply.message.tool_uses == (
+        ToolUseBlock(
+            id="toolu_001",
+            name="edit_file",
+            input={
+                "path": "notes/a.md",
+                "description": EDIT_DESCRIPTION,
+                "old_string": "# Notes",
+                "new_string": "# My: notes",
+            },
+        ),
+    )
+
+
+async def test_without_the_tools_ls_writes_and_edits_are_text() -> None:
+    for text in ("ls", "> a.md: x", "~ a.md: x => y"):
         reply = await EchoLLM().complete(system="s", messages=[user(text)], tools=[])
         assert reply.message.text == f"{PREFIX}You said: {text}"
 
@@ -231,7 +250,9 @@ async def test_write_then_list_with_real_tools(tmp_path: Path) -> None:
 
     wrote = await run_turn(history, "> a.md: hello", llm=llm, tools=tools, system="", turn=1)
     listed = await run_turn(history, "ls", llm=llm, tools=tools, system="", turn=2)
+    edited = await run_turn(history, "~ a.md: ell => ipp", llm=llm, tools=tools, system="", turn=3)
 
     assert wrote.text == f"{PREFIX}created a.md: 1 lines, 5 bytes"
     assert listed.text == f"{PREFIX}a.md  5"
-    assert (tmp_path / "a.md").read_text() == "hello"
+    assert edited.text == f"{PREFIX}edited a.md: 1 replacement, 1 lines -> 1 lines"
+    assert (tmp_path / "a.md").read_text() == "hippo"

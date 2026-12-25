@@ -36,7 +36,8 @@ from hare_code.sandbox.probe import parse_address
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["text", "json"]
 # Whether a session has a tool that changes things, and who decides each call: bash
-# (docs/design/bash.md 4.1) and write_file (docs/design/files.md 5.1) each have one.
+# (docs/design/bash.md 4.1) and write_file (docs/design/files.md 5.1; edit_file goes by it)
+# each have one.
 ToolMode = Literal["ask", "allow", "off"]
 TOOL_MODES: tuple[str, ...] = get_args(ToolMode)
 LOG_LEVELS: tuple[str, ...] = get_args(LogLevel)
@@ -144,7 +145,8 @@ class Config(BaseModel):
     # (agent/tools/shell.py). Comma-separated in HARE_BASH_ENV; exact names only.
     bash_env: tuple[str, ...] = ()
     write: ToolMode = "ask"
-    # The most a WebSocket session gets for bash and write_file (ADR 0010).
+    # The most a WebSocket session gets for bash and for write_file and edit_file
+    # (ADR 0010).
     remote_bash_max: ToolMode = "ask"
     remote_write_max: ToolMode = "ask"
     # Where session repos are cloned (ADR 0009); None refuses `repo`.

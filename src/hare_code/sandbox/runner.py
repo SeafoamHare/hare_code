@@ -227,7 +227,8 @@ class Runner:
 
     async def _run(self, step: RunStep) -> RunReply:
         tool, args = self._call(step)
-        # Of what the person saw, the tools need only what it was made from (write_file).
+        # Of what the person saw, the tools need only what it was made from
+        # (write_file, edit_file).
         shown = None if step.approved is None else Shown("", "", base=step.approved.base)
         output = await self._local.run(
             tool, args, self._context, call_id=step.call_id, turn=1, shown=shown

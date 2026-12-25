@@ -28,8 +28,8 @@ bash (docs/design/bash.md): with --bash ask (the default unless HARE_BASH says o
 each command the model wants to run is shown, and the chat asks y / a / n before it runs.
 Through hare-core the answer goes back with tool.approve, so another client (hare tui) may
 answer it first. With piped input nobody can answer, so every command is denied, saying to
-use --bash allow; --bash off gives the model no bash at all. write_file
-(docs/design/files.md) is the same with --write: the chat shows the change as a diff.
+use --bash allow; --bash off gives the model no bash at all. write_file and edit_file
+(docs/design/files.md) are the same with --write: the chat shows the change as a diff.
 
 Exit codes: 0 on Ctrl+D or end of input; 2 for a bad flag, an unwritable log or session
 file, or a session hare-core refuses (missing API key, bad workspace); 1 when hare-core

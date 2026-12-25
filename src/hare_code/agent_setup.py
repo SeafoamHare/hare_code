@@ -82,13 +82,16 @@ MEMORY_PROMPT = (
     "index, one line per topic file. Every write is shown to the user, who may refuse it."
 )
 
-# Added when the session has write_file (docs/design/files.md 3, 4).
+# Added when the session has write_file and edit_file (docs/design/files.md 3, 4, 11).
 WRITE_PROMPT = (
-    "You can write files with write_file. Read a file before you overwrite it. A reply cut "
-    "off by the output limit is not run, so write a long file in parts: mode=create with "
-    "the first part, then mode=append for the rest. Give every write a short description: "
-    "the user may have to approve it. If the user denies a write, do not make it another "
-    "way; ask them, or do something else."
+    "You can change a file with edit_file and write a new one with write_file. Read a file "
+    "before you change it. To change part of a file use edit_file, which takes only the old "
+    "text and the new; overwrite a file only when most of it changes. Do not edit files with "
+    "bash commands such as sed -i: the user would see the command, not a diff of the change. "
+    "A reply cut off by the output limit is not run, so write a long file in parts: "
+    "mode=create with the first part, then mode=append for the rest. Give every change a "
+    "short description: the user may have to approve it. If the user denies a change, do "
+    "not make it another way; ask them, or do something else."
 )
 
 # Added when the session may start subagents (docs/design/subagents.md 9).
@@ -228,7 +231,7 @@ def policy(rules: Sequence[Rule], modes: Mapping[str, ToolMode]) -> Policy:
     never decided about; a tool with no mode of its own asks (tool-safety.md 6.2).
 
     modes: tool name -> mode, for the tools that need approval ({"bash": ...,
-    "write_file": ...}).
+    "write_file": ...}); edit_file goes by write_file's (Tool.judged_as).
     """
     allowed = frozenset(tool for tool, mode in modes.items() if mode == "allow")
     return Policy(rules=tuple(rules), allowed_tools=allowed)
@@ -242,9 +245,9 @@ def session_tools(
     mcp: Sequence[Tool[Any]] = (),
 ) -> tuple[Tool[Any], ...]:
     """The built-in tools, the task tools when the session has a task list, bash when it
-    has a shell, write_file when it may write (its write mode is not off), the memory
-    tools when it has a memory directory, skill when it has a skill to load, and agent
-    and agent_result when it may start subagents. Then the MCP servers' tools
+    has a shell, write_file and edit_file when it may write (its write mode is not off),
+    the memory tools when it has a memory directory, skill when it has a skill to load, and
+    agent and agent_result when it may start subagents. Then the MCP servers' tools
     (McpHub.snapshot), last, in the order given: the same every time, so it caches well."""
     tools = default_tools()
     if context.tasks is not None:

@@ -37,7 +37,8 @@ type TurnOutcome = Literal["finished", "failed", "cancelled"]
 # A copy of hare_code.agent.approval.Decision; a unit test fails when they drift apart.
 type Decision = Literal["allow", "allow_session", "deny"]
 # Whether a session has a tool that changes things, and who decides each call: bash
-# (docs/design/bash.md 4.1) and write_file (docs/design/files.md 5.1) each have one.
+# (docs/design/bash.md 4.1) and write_file (docs/design/files.md 5.1; edit_file goes by it)
+# each have one.
 type ToolMode = Literal["ask", "allow", "off"]
 
 

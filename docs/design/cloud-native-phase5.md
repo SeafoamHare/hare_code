@@ -69,7 +69,7 @@
 | 工具 | 在哪裡執行 | 理由 |
 |---|---|---|
 | `bash` | 沙箱 | 這一階段的目的 |
-| `read_file`、`write_file`、`list_dir` | 沙箱 | 見下 |
+| `read_file`、`write_file`、`edit_file`、`list_dir` | 沙箱 | 見下 |
 | `skill` 讀取專案的 skill（`<workspace>/.hare/skills`） | 沙箱 | 同上；全域的 skill 來自 `/etc/hare`，留在 hare-core |
 | `task_*`、`memory_*`、`agent`、`agent_result` | hare-core | 只碰 hare-core 自己的狀態，不碰 workspace |
 | `mcp__*` | hare-core | 這一階段不動 |

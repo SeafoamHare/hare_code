@@ -28,6 +28,7 @@ from hare_code.agent.tools import (
     skill_tools,
 )
 from hare_code.agent.tools.bash import BashInput, bash
+from hare_code.agent.tools.edit_file import EditFileInput, edit_file
 from hare_code.agent.tools.read_file import ReadFileInput, read_file
 from hare_code.agent.tools.shell import BashGuard, Shell
 from hare_code.agent.tools.write_file import WriteFileInput, write_file
@@ -248,6 +249,11 @@ async def test_hare_core_cannot_run_the_tools_itself(tmp_path: Path, impostor: I
     write = WriteFileInput.model_validate({"path": "ran", "description": "d", "content": "x"})
     with pytest.raises(RuntimeError, match="only the session's sandbox"):
         await write_file(write, context)
+    edit = EditFileInput.model_validate(
+        {"path": "a.txt", "description": "d", "old_string": "x", "new_string": "y"}
+    )
+    with pytest.raises(RuntimeError, match="only the session's sandbox"):
+        await edit_file(edit, context)
     assert context.shell.guard.pid is None  # no bash_guard either
     assert not (tmp_path / "ran").exists()
 

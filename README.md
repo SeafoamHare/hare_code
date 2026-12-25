@@ -97,7 +97,7 @@ agent 在常駐的 `hare-core` 裡執行，`hare chat` 和 `hare tui` 透過 TCP
 LLM 可以用假的（預設，不需要金鑰）或 NVIDIA NIM 上的真模型。
 
 - **執行指令**：`bash` 的每個指令先給使用者看過、核准了才執行（`--bash ask`，預設）。逾時、取消、甚至 `hare-core` 被 `kill -9`，都不會留下還在跑的行程（[設計](docs/design/bash.md)）。
-- **讀寫檔案**：`read_file`、`list_dir`、`write_file`。寫檔也要核准（`--write ask`，預設），核准時看得到整段 diff；寫入是原子的，核准期間檔案被別人改過就不寫（[設計](docs/design/files.md)）。
+- **讀寫檔案**：`read_file`、`list_dir`、`write_file`、`edit_file`（只換掉檔案裡的一段）。寫檔也要核准（`--write ask`，預設），核准時看得到整段 diff；寫入是原子的，核准期間檔案被別人改過就不寫（[設計](docs/design/files.md)）。
 - **權限規則**：哪些呼叫一律拒絕、哪些不問就放行，寫在自己的規則檔 `~/.hare/rules.toml`（[設計](docs/design/tool-policy.md)）。
 - **任務清單**：遇到多步驟的工作，AI 先用 `task_create`、`task_get`、`task_update`、`task_list` 列出任務，再一邊做一邊更新；任務之間可以設定依賴（[設計](docs/design/tasks.md)）。
 - **壓縮對話**：快超過模型一次讀得進的量時，先清掉舊的工具結果，還不夠就把較早的對話換成摘要；記錄檔仍然一字不少（[設計](docs/design/compaction.md)）。
@@ -496,7 +496,7 @@ scripts/
 - [`hare trace`](docs/design/trace-cli.md)：讀 trace，能過濾、能即時追蹤，而且不會默默漏掉任何一筆
 - [任務清單](docs/design/tasks.md)：AI 自己列任務，一邊做一邊更新；依賴規則與測試
 - [`bash` 工具](docs/design/bash.md)：讓模型執行指令，並由使用者核准
-- [`list_dir` 與 `write_file`](docs/design/files.md)：看目錄、寫檔案，以及被截斷的工具呼叫
+- [`list_dir`、`write_file` 與 `edit_file`](docs/design/files.md)：看目錄、寫檔案、改檔案，以及被截斷的工具呼叫
 - [`hare tui` 改成滾屏風格](docs/design/tui-scrollback.md)：對話印進終端機的捲動紀錄，只有底部幾行即時重畫
 - [從 session 檔恢復 session](docs/design/session-resume.md)：關閉或當機後，從 session 檔重建歷史，接著對話
 - [工具的安全鎖](docs/design/tool-safety.md)：每個工具聲明會影響什麼、重做一次安不安全

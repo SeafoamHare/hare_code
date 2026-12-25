@@ -145,7 +145,7 @@ class SessionCreateCommand(_Payload):
     )
     write: ToolMode | None = Field(
         default=None,
-        description="The same for write_file: ask, allow, or off (no write_file tool). "
+        description="The same for write_file and edit_file: ask, allow, or off (neither tool). "
         "null: hare-core's HARE_WRITE",
     )
 

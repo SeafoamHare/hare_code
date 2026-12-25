@@ -102,11 +102,12 @@ read_file was not run: denied by rule read_file(**/.env). The user's rules do no
 
 | 工具 | subject | 例子 |
 |---|---|---|
-| `read_file`、`list_dir`、`write_file` | 解析後相對於 workspace 的路徑，`/` 分隔；workspace 本身是 `.` | `src/../.env` → `.env` |
+| `read_file`、`list_dir`、`write_file`、`edit_file` | 解析後相對於 workspace 的路徑，`/` 分隔；workspace 本身是 `.` | `src/../.env` → `.env` |
 | `bash` | 整個指令，原樣 | `git diff --stat` |
 | 其他（task 工具、沒宣告的工具） | 沒有 | 只有不帶樣式的規則能比對 |
 
 路徑的樣式用 glob：`*` 不跨 `/`，`**` 代表零層以上的目錄，`?` 一個字元。`**/.env` 符合 `.env` 和 `config/.env`；`.git/**` 符合 `.git` 底下所有東西。
+拒絕規則比對路徑時不分大小寫：macOS 的磁碟預設不分，`.ENV` 就是 `.env`。放行規則分大小寫，對不上就照常問人。
 
 `allow_session` 記住的改成 `(tool, subject)`，沒有 subject 的工具用輸入的 JSON（就是它現在顯示給人看的內容）。
 `bash` 的 subject 和現在記住的 `Shown.command` 相同；`write_file` 從 `write src/a.py` 變成 `src/a.py`，範圍不變（[files 5.2](files.md#52-allow_session-記住什麼)）。
@@ -136,6 +137,7 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
 - 啟動時讀一次（hare-core 啟動時，`hare chat --local` 開始時）。寫錯的規則讓啟動失敗，訊息指出是哪一條，和其他設定錯誤一樣：
   `hare: HARE_RULES: allow[1]: bash(git diff *: missing ")"`。
 - 每個 session 都用同一份規則；`session.create` 不能帶規則，client 不能替自己開放權限。
+- `write_file` 的規則也管 `edit_file`，包括內建的；`edit_file(...)` 的規則只管它自己（[files 11.3](files.md#113-權限跟著-write_file)）。
 - 內建規則不能被使用者的 `allow` 蓋過（拒絕優先）。真的要讀 `.env`，用 bash 並經過核准。
 - 恢復的 session 用的是現在的規則，不是當初的；和 `allow_session` 不恢復是同一個道理：恢復的是對話，不是授權。
 

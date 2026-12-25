@@ -9,9 +9,9 @@ for, any warning); this only reads the answer:
       allow? [y] once  [a] this command for the session  [n] no > n
       why not? (the model reads this; Enter to skip) > use uv instead
 
-For write_file, [a] says what it covers there: writes to this file for the session; for
-memory_write, writes to this memory file. A subagent's call says whose it is, with the
-label the renderer marks its lines with (TerminalRenderer.label):
+For write_file and edit_file, [a] says what it covers there: writes to this file for the
+session, with either; for memory_write, writes to this memory file. A subagent's call says
+whose it is, with the label the renderer marks its lines with (TerminalRenderer.label):
 
       [1.2 reviewer] allow? [y] once  [a] this command for the session  [n] no >
 
@@ -71,7 +71,10 @@ def no_terminal(tool: str) -> str:
 def prompt_for(tool: str, label: str | None = None) -> str:
     """The y / a / n question, saying what [a] covers for `tool`, and which subagent asks:
     its label, `[1.2 reviewer]` (None: the session's own agent)."""
-    prompt = {"write_file": WRITE_PROMPT, "memory_write": MEMORY_PROMPT}.get(tool, PROMPT)
+    if tool == "memory_write":
+        prompt = MEMORY_PROMPT
+    else:
+        prompt = WRITE_PROMPT if mode_flag(tool) == "--write" else PROMPT
     return prompt if label is None else f"  {label} {prompt.lstrip()}"
 
 

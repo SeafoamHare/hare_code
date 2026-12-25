@@ -19,7 +19,13 @@ from hare_code.agent.tools import (
     write_tools,
 )
 from hare_code.agent.tools.registry import DENIED_BY_RULE_HINT
-from hare_code.agent.tools.write_file import MAX_CONTENT_CHARS, MAX_EXISTING_BYTES, OVERWRITES
+from hare_code.agent.tools.write_file import (
+    HIDDEN_BREAKS,
+    MAX_CONTENT_CHARS,
+    MAX_EXISTING_BYTES,
+    OVERWRITES,
+    unified_diff,
+)
 
 
 class Approver:
@@ -84,7 +90,7 @@ def test_needs_approval_and_is_not_a_default_tool() -> None:
     assert WRITE_FILE.needs_approval
     assert not WRITE_FILE.read_only
     assert WRITE_FILE not in default_tools()
-    assert write_tools() == (WRITE_FILE,)
+    assert WRITE_FILE in write_tools()
 
 
 # ---- create
@@ -369,3 +375,30 @@ async def test_allow_session_covers_writes_to_the_same_path_only(
     await write(registry, "b.py", "3", id="t3")
     assert [request.command for request in approver.asked] == ["write a.py", "write b.py"]
     assert (workspace / "a.py").read_text() == "2"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "noted"),
+    [
+        ("a\r\nb\r\n", "a\nB\n", True),  # `a` is shown as unchanged
+        ("a\r\n", "b\n", True),
+        ("a\n", "a\nb\r\n", True),
+        ("a\r\nb\r\n", "a\r\nB\r\n", False),
+        ("a", "a\nb\n", False),
+        ("a\nb\n", "a", False),
+        (None, "a\r\nb\n", False),
+    ],
+)
+def test_the_diff_says_when_line_breaks_change_too(old: str | None, new: str, noted: bool) -> None:
+    diff = unified_diff("a.txt", old, new)
+    assert diff.startswith("--- ")
+    assert diff.endswith(f"\n{HIDDEN_BREAKS}") == noted
+
+
+@pytest.mark.parametrize("path", [".GIT/config", "sub/.Git/hooks/x"])
+async def test_git_is_refused_whatever_its_case(
+    workspace: Path, placed: Callable[[ToolContext], ToolContext], path: str
+) -> None:
+    context = ToolContext(workspace, approver=Approver(), policy=Policy(rules=()))
+    result = await write(ToolRegistry([WRITE_FILE], placed(context)), path, "x")
+    assert "is inside .git" in result.content

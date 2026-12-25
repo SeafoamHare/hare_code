@@ -10,10 +10,11 @@ default_tools, and to the table in tests/unit/agent/tools/test_declarations.py.
 
 The task tools (tasks.py) are kept apart: a session offers them only when it has a task
 list, that is when its ToolContext has `tasks`. bash (bash.py) likewise needs `shell`, and
-write_file (write_file.py) a session whose --write is not off. Both ask for approval. The
-memory tools (memory.py) need a memory directory; memory_write asks too. agent and
-agent_result (agent.py) need a Spawner, the context's `subagents`. skill (skills.py) needs
-at least one skill in the context's `skills`; it only reads.
+write_file and edit_file (write_file.py, edit_file.py) a session whose --write is not off.
+All three ask for approval. The memory tools (memory.py) need a memory directory;
+memory_write asks too. agent and agent_result (agent.py) need a Spawner, the context's
+`subagents`. skill (skills.py) needs at least one skill in the context's `skills`; it only
+reads.
 """
 
 from typing import Any
@@ -29,6 +30,7 @@ from hare_code.agent.tools.base import (
     rerun_note,
 )
 from hare_code.agent.tools.bash import BASH
+from hare_code.agent.tools.edit_file import EDIT_FILE
 from hare_code.agent.tools.list_dir import LIST_DIR
 from hare_code.agent.tools.memory import MEMORY_READ, MEMORY_WRITE
 from hare_code.agent.tools.read_file import READ_FILE
@@ -54,8 +56,8 @@ def bash_tools() -> tuple[Tool[Any], ...]:
 
 
 def write_tools() -> tuple[Tool[Any], ...]:
-    """write_file, for a session that may write files (its --write is not off)."""
-    return (WRITE_FILE,)
+    """write_file and edit_file, for a session that may write files (its --write is not off)."""
+    return (WRITE_FILE, EDIT_FILE)
 
 
 def memory_tools() -> tuple[Tool[Any], ...]:
@@ -102,6 +104,7 @@ __all__ = [
     "AGENT_RESULT",
     "ASK_FROM",
     "BASH",
+    "EDIT_FILE",
     "LIST_DIR",
     "MAX_RESULT_CHARS",
     "MEMORY_READ",
