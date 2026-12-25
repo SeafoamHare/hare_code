@@ -259,11 +259,13 @@ async def test_a_subagent_has_no_skill_tool_when_its_parent_has_none(tmp_path: P
     assert "skill" not in started.tools
 
 
-def test_write_file_only_when_writing_is_on(tmp_path: Path) -> None:
+def test_the_write_tools_only_when_writing_is_on(tmp_path: Path) -> None:
     tools = session_tools(ToolContext(tmp_path), write=True)
-    assert [t.name for t in tools] == ["read_file", "list_dir", "write_file"]
+    assert [t.name for t in tools] == ["read_file", "list_dir", "write_file", "edit_file"]
     assert system_prompt(tasks=False, write=True) == f"{SYSTEM_PROMPT}\n\n{WRITE_PROMPT}"
     assert "mode=append" in WRITE_PROMPT
+    assert "edit_file" in WRITE_PROMPT
+    assert "sed -i" in WRITE_PROMPT
 
 
 def test_the_mcp_tools_come_last_and_bring_their_prompt(tmp_path: Path) -> None:

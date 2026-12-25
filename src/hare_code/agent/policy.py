@@ -22,6 +22,10 @@ An allow rule only ever matches a simple command (no ; & | ` $( > < or line brea
 deny rule also matches each part of a command split at ; && || | & and line breaks. That
 is a guard rail, not a sandbox: bash can always hide a command from a text match.
 
+A tool may be judged as another (Tool.judged_as): what 3, 4 and 5 allow the other, and what
+1 denies it, holds for it too. edit_file is judged as write_file, so `write_file(src/**)`
+is about both, and `edit_file(src/**)` about edit_file only.
+
 DEFAULT_RULES are always there; a user's allow rule cannot override them, as no allow
 rule overrides a deny.
 """
@@ -96,7 +100,9 @@ class Rule:
         if subject is None:
             return False
         if subject.kind in ("path", "memory"):  # memory paths match as file paths do
-            return _path_glob(self.pattern).fullmatch(subject.text) is not None
+            # On a disk that ignores case, .ENV is .env: a deny rule holds for both.
+            pattern = _path_glob(self.pattern, ignore_case=self.kind == "deny")
+            return pattern.fullmatch(subject.text) is not None
         if subject.kind in ("role", "skill"):  # a name, matched as it is
             return self.pattern.strip() == subject.text
         if self.kind == "allow":
@@ -138,7 +144,8 @@ class Ruling:
 @dataclass(slots=True)
 class Policy:
     """One session's: its rules, the tools its user set to allow (their mode is allow),
-    and the (tool, key) pairs allowed for the rest of the session."""
+    and the (tool, key) pairs allowed for the rest of the session; a tool judged as another
+    is remembered under the other's name."""
 
     rules: Sequence[Rule] = DEFAULT_RULES
     allowed_tools: frozenset[str] = frozenset()
@@ -146,22 +153,25 @@ class Policy:
 
     def decide(self, tool: "Tool[Any]", subject: Subject | None, key: str) -> Ruling:
         """key: what allow_session remembers the call by (call_key)."""
+        judged_as = tool.judged_as or tool.name
+        names = {tool.name, judged_as}
         for rule in self.rules:
-            if rule.kind == "deny" and rule.matches(tool.name, subject):
+            if rule.kind == "deny" and any(rule.matches(name, subject) for name in names):
                 return Ruling("deny", "rule", rule)
         if not tool.needs_approval:
             return Ruling("allow")
-        if (tool.name, key) in self._remembered:
+        if (judged_as, key) in self._remembered:
             return Ruling("allow", "session")
         for rule in self.rules:
-            if rule.kind == "allow" and rule.matches(tool.name, subject):
+            if rule.kind == "allow" and any(rule.matches(name, subject) for name in names):
                 return Ruling("allow", "rule", rule)
-        if tool.name in self.allowed_tools:
+        if names & self.allowed_tools:
             return Ruling("allow", "mode")
         return Ruling("ask")
 
     def remember(self, tool: str, key: str) -> None:
-        """allow_session: the same call of this tool runs without asking from now on."""
+        """allow_session: the same call of this tool (the one it is judged as, if any) runs
+        without asking from now on."""
         self._remembered.add((tool, key))
 
 
@@ -195,7 +205,7 @@ def _command_glob(pattern: str) -> re.Pattern[str]:
 
 
 @functools.cache
-def _path_glob(pattern: str) -> re.Pattern[str]:
+def _path_glob(pattern: str, *, ignore_case: bool = False) -> re.Pattern[str]:
     parts = []
     i = 0
     while i < len(pattern):
@@ -217,4 +227,4 @@ def _path_glob(pattern: str) -> re.Pattern[str]:
         else:
             parts.append(re.escape(pattern[i]))
             i += 1
-    return re.compile("".join(parts), re.DOTALL)
+    return re.compile("".join(parts), re.DOTALL | (re.IGNORECASE if ignore_case else 0))

@@ -487,10 +487,9 @@ def test_a_write_to_approve_shows_its_whole_diff() -> None:
     assert len(lines) == 2 + len(diff.splitlines()) + 1  # never shortened
 
 
-def test_allowed_by_mode_names_the_flag_of_its_tool() -> None:
-    asked = ApprovalRequested(
-        turn=1, call_id="w1", tool="write_file", command="write a", description="d"
-    )
+@pytest.mark.parametrize("tool", ["write_file", "edit_file"])
+def test_allowed_by_mode_names_the_flag_of_its_tool(tool: str) -> None:
+    asked = ApprovalRequested(turn=1, call_id="w1", tool=tool, command="write a", description="d")
     resolved = ApprovalResolved(turn=1, call_id="w1", decision="allow", by="mode")
     assert render(asked, resolved).endswith("  approved (--write allow)\n")
 

@@ -78,6 +78,7 @@ READ_FILE = Tool(
 | `task_create` | `SESSION` | `False` | 每做一次就多一個任務 |
 | `task_update` | `SESSION` | `True` | 設定的是值；`add_blocked_by` / `remove_blocked_by` 重複時維持原樣（[tasks 3.2](tasks.md#32-由不變量推出的決定)） |
 | `write_file` | `WORKSPACE` | `False` | `mode=append` 重做會多接一段；`create` 第二次會失敗 |
+| `edit_file` | `WORKSPACE` | `False` | `new_string` 包含 `old_string` 時，重做會再改一次（[files 11](files.md#11-edit_file)） |
 | `bash` | `SYSTEM` | `False` | 任何指令都可能執行 |
 | `memory_read` | `READ` | `True` | 只讀記憶檔（[memory](memory.md)） |
 | `memory_write` | `SYSTEM` | `False` | 改的是 workspace 以外、之後每個 session 都會讀的檔案 |
@@ -126,7 +127,7 @@ class Tool:
 |---|---|---|
 | `READ` | 不問 | `read_file`、`list_dir`、`task_get`、`task_list`、`memory_read`、`agent_result` |
 | `SESSION` | 不問：只改這次對話自己的狀態，看得到、改得回來 | `task_create`、`task_update`、`agent`（[6.3](#63-委派effect-只算工具自己做的事)） |
-| `WORKSPACE` | 問，照 session 的模式 | `write_file` |
+| `WORKSPACE` | 問，照 session 的模式 | `write_file`、`edit_file`（用 `write_file` 的模式） |
 | `SYSTEM` | 問，照 session 的模式 | `bash`、`memory_write`（沒有自己的模式，見 6.2），以及所有沒聲明的工具 |
 
 `ToolRegistry.run` 的步驟不變，仍然是「驗證輸入之後、執行之前，`needs_approval` 的工具先問」，只是答案改由 `effect` 決定。

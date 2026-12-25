@@ -981,7 +981,7 @@ There is no API key field on purpose: keys live only in hare-core's environment.
         }
       ],
       "default": null,
-      "description": "The same for write_file: ask, allow, or off (no write_file tool). null: hare-core's HARE_WRITE"
+      "description": "The same for write_file and edit_file: ask, allow, or off (neither tool). null: hare-core's HARE_WRITE"
     }
   },
   "title": "SessionCreateCommand",
@@ -2976,8 +2976,9 @@ The LLM answered. `text` joins the reply's text blocks; `tool_uses` are its call
 A tool call waits for someone to approve it: answer with tool.approve.
 
 Follows the call's tool.started. `command` is what is approved, whole: show all of it
-(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as
-a command that may leave processes running, or a write that replaces a file.
+(bash: the command; write_file: `write <path>`; edit_file: `edit <path>`). `warnings`
+are for the person, such as a command that may leave processes running, or a write that
+replaces a file.
 
 | 欄位 | 型別 | 必填 | 預設 | 限制 |
 |---|---|---|---|---|
@@ -2997,7 +2998,7 @@ a command that may leave processes running, or a write that replaces a file.
 ```json
 {
   "additionalProperties": false,
-  "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
+  "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`; edit_file: `edit <path>`). `warnings`\nare for the person, such as a command that may leave processes running, or a write that\nreplaces a file.",
   "properties": {
     "turn": {
       "description": "1 for the first turn of a session, or of a subagent",
@@ -3069,7 +3070,7 @@ a command that may leave processes running, or a write that replaces a file.
         }
       ],
       "default": null,
-      "description": "write_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
+      "description": "write_file and edit_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
       "title": "Diff"
     }
   },
@@ -4727,7 +4728,7 @@ session.close, or hare-core shutting down, ended the session.
   "$defs": {
     "ApprovalRequestedEvent": {
       "additionalProperties": false,
-      "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`). `warnings` are for the person, such as\na command that may leave processes running, or a write that replaces a file.",
+      "description": "A tool call waits for someone to approve it: answer with tool.approve.\n\nFollows the call's tool.started. `command` is what is approved, whole: show all of it\n(bash: the command; write_file: `write <path>`; edit_file: `edit <path>`). `warnings`\nare for the person, such as a command that may leave processes running, or a write that\nreplaces a file.",
       "properties": {
         "turn": {
           "description": "1 for the first turn of a session, or of a subagent",
@@ -4799,7 +4800,7 @@ session.close, or hare-core shutting down, ended the session.
             }
           ],
           "default": null,
-          "description": "write_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
+          "description": "write_file and edit_file: the change as a unified diff (3 lines of context), to show whole under the command. null for a tool that changes no file",
           "title": "Diff"
         }
       },

@@ -31,9 +31,9 @@ its approval.
 Whether a call runs is the context's Policy's to say (agent/policy.py,
 docs/design/tool-policy.md): refused by a deny rule, run, or put to the context's
 approver, a person. A call refused by a rule emits no approval events: its result says
-why. A tool with needs_approval (its effect is ASK_FROM or more: write_file, bash, and any
-tool that does not declare its effect) that is not refused shows up in `events` as
-approval.requested and approval.resolved, between the call's tool.started and
+why. A tool with needs_approval (its effect is ASK_FROM or more: write_file, edit_file,
+bash, and any tool that does not declare its effect) that is not refused shows up in
+`events` as approval.requested and approval.resolved, between the call's tool.started and
 tool.finished, whoever decided:
 
     by rule, session, mode   runs; the Policy allowed it without asking
@@ -268,7 +268,7 @@ class ToolRegistry:
         if approval.decision == "deny":
             return _error(call, f"{tool.name} was not run: {approval.reason or DENIED}")
         if approval.decision == "allow_session":
-            self._context.policy.remember(tool.name, key)
+            self._context.policy.remember(tool.judged_as or tool.name, key)
         return None
 
     def _cap(self, output: str) -> str:

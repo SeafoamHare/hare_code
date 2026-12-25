@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from hare_code.agent.policy import (
     DEFAULT_RULES,
+    Kind,
     Policy,
     Rule,
     Ruling,
@@ -14,7 +15,7 @@ from hare_code.agent.policy import (
     call_key,
     parse_rules,
 )
-from hare_code.agent.tools import BASH, READ_FILE, WRITE_FILE, Tool, ToolContext
+from hare_code.agent.tools import BASH, EDIT_FILE, READ_FILE, WRITE_FILE, Tool, ToolContext
 from hare_code.agent.tools.tasks import TASK_CREATE
 
 
@@ -269,6 +270,8 @@ def test_a_deny_rule_does_not_see_inside_substitutions() -> None:
         (READ_FILE, "config/.env"),
         (WRITE_FILE, ".env"),
         (WRITE_FILE, ".git/config"),
+        (EDIT_FILE, ".env"),
+        (EDIT_FILE, ".git/config"),
     ],
 )
 def test_the_built_in_rules_refuse(tool: Tool[Any], subject: str) -> None:
@@ -285,6 +288,24 @@ def test_a_users_allow_rule_does_not_override_a_built_in_deny() -> None:
 def test_the_built_in_rules_let_the_rest_through() -> None:
     assert decide(Policy(), READ_FILE, path(".env.example")) == Ruling("allow")
     assert decide(Policy(), WRITE_FILE, path(".github/ci.yml")) == Ruling("ask")
+
+
+# ---- edit_file is judged as write_file (Tool.judged_as)
+
+
+@pytest.mark.parametrize("kind", ["deny", "allow"])
+def test_a_rule_for_write_file_is_one_for_edit_file_not_the_reverse(kind: Kind) -> None:
+    for_writes, for_edits = Rule(kind, "write_file", "src/**"), Rule(kind, "edit_file", "src/**")
+    a_file = path("src/a.py")
+    assert decide(Policy((for_writes,)), EDIT_FILE, a_file) == Ruling(kind, "rule", for_writes)
+    assert decide(Policy((for_edits,)), EDIT_FILE, a_file) == Ruling(kind, "rule", for_edits)
+    assert decide(Policy((for_edits,)), WRITE_FILE, a_file) == Ruling("ask")
+
+
+def test_edit_file_follows_the_mode_of_write_file() -> None:
+    policy = Policy(allowed_tools=frozenset({"write_file"}))
+    assert decide(policy, EDIT_FILE, path("src/a.py")) == Ruling("allow", "mode")
+    assert decide(Policy(), EDIT_FILE, path("src/a.py")) == Ruling("ask")
 
 
 # ---- the examples of tool-policy.md 5
@@ -328,3 +349,12 @@ def test_with_bash_allowed_only_deny_rules_stand_guard() -> None:
 def test_a_call_is_remembered_by_its_subject_or_else_its_input() -> None:
     assert call_key(path("src/a.py"), {"path": "./src/a.py"}) == "src/a.py"
     assert call_key(None, {"b": 1, "a": "é"}) == '{"a": "é", "b": 1}'
+
+
+def test_a_deny_rule_for_a_path_ignores_case_and_an_allow_rule_does_not() -> None:
+    """On a disk that ignores case, .ENV is .env."""
+    for tool in (READ_FILE, WRITE_FILE, EDIT_FILE):
+        assert decide(Policy(), tool, path("config/.ENV")).verdict == "deny"
+    policy = Policy(rules=parse_rules(allow=["write_file(src/**)"]))
+    assert decide(policy, WRITE_FILE, path("src/a.py")).verdict == "allow"
+    assert decide(policy, WRITE_FILE, path("SRC/a.py")).verdict == "ask"

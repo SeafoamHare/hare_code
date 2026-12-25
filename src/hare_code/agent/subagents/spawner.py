@@ -66,7 +66,7 @@ MAX_BACKGROUND = 4
 CUT_OFF_NOTE = "[the subagent's answer was cut off by the output limit]"
 
 # Tools whose effects stay when a subagent stops midway.
-_LEAVES_CHANGES = frozenset({"write_file", "bash"})
+_LEAVES_CHANGES = frozenset({"write_file", "edit_file", "bash"})
 CHECK_CHANGES = "It may have changed files or run commands: check before you start another."
 
 

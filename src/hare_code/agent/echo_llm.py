@@ -8,10 +8,12 @@ itself:
 - the message is "ls" or "ls PATH" and list_dir is offered: one list_dir call
 - the message is "> PATH: text" and write_file is offered: one write_file call that
   creates PATH holding the text, for trying writes and their approval
+- the message is "~ PATH: OLD => NEW" and edit_file is offered: one edit_file call that
+  replaces OLD with NEW
 - the message has text naming files ("How long is README.md?"): one read_file call per
   file, at most MAX_READS; a file that does not exist shows the tool's error path
 - the message has tool results: one line per result ("README.md: 120 lines"); for bash,
-  list_dir and write_file, the whole result
+  list_dir, write_file and edit_file, the whole result
 - a summary call (agent/compact.py's SUMMARY_PROMPT): a one-line summary that says how
   long the text was
 
@@ -46,10 +48,13 @@ PREFIX = "(fake LLM) "
 COMMAND = "$ "
 COMMAND_DESCRIPTION = "Run the command the user typed"
 WRITE_DESCRIPTION = "Write the file the user asked for"
-SHOWN_WHOLE = frozenset({"bash", "list_dir", "write_file"})  # results reported as they are
+EDIT_DESCRIPTION = "Edit the file the user asked for"
+# Results reported as they are.
+SHOWN_WHOLE = frozenset({"bash", "list_dir", "write_file", "edit_file"})
 _WORD = re.compile(r"[A-Za-z0-9_./-]+")
 _LIST = re.compile(r"ls(?:\s+(\S+))?")
 _WRITE = re.compile(r">\s*([^\s:]+):\s?(.*)", re.DOTALL)
+_EDIT = re.compile(r"~\s*([^\s:]+):\s?(.+?) => (.*)", re.DOTALL)
 
 
 class EchoLLM:
@@ -81,6 +86,16 @@ class EchoLLM:
                 "content": content,
             }
             return _reply(assistant(_call("write_file", tool_input, messages)))
+        editing = _EDIT.fullmatch(text.strip())
+        if editing and "edit_file" in offered:
+            path, old, new = editing.groups()
+            tool_input = {
+                "path": path,
+                "description": EDIT_DESCRIPTION,
+                "old_string": old,
+                "new_string": new,
+            }
+            return _reply(assistant(_call("edit_file", tool_input, messages)))
         if text:
             paths = file_paths(text)
             if paths and "read_file" in offered:

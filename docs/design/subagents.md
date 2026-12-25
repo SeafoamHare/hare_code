@@ -88,7 +88,7 @@ ROLES: Mapping[RoleName, Role]
 | 角色 | `allowed_tools` | `max_steps` | 背景 | 用途 |
 |---|---|---|---|---|
 | planner | `read_file`, `list_dir` | 15 | 可 | 讀程式、寫出計畫，什麼都不改 |
-| executor | `read_file`, `list_dir`, `write_file`, `bash`, `agent`, `agent_result` | 30 | 不可 | 照指示動手做 |
+| executor | `read_file`, `list_dir`, `write_file`, `edit_file`, `bash`, `agent`, `agent_result` | 30 | 不可 | 照指示動手做 |
 | reviewer | `read_file`, `list_dir`, `bash` | 15 | 可 | 檢查改動、跑測試、回報問題 |
 
 - 只有 executor 能再派子 agent。常見的用法是做完之後派一個 reviewer 檢查自己的改動，或先派一個 planner 規劃其中一塊。planner 和 reviewer 都不改檔，沒有需要再委派的工作。

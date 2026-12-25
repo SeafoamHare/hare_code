@@ -74,7 +74,8 @@ networkPolicy:
     - 169.254.169.254/32
     - 168.63.129.16/32
 
-# The most a WebSocket connection gets for bash and write_file (ADR 0010): off, ask or allow.
+# The most a WebSocket connection gets for bash, and for write_file and edit_file (ADR 0010):
+# off, ask or allow.
 remote:
   bashMax: ask
   writeMax: ask

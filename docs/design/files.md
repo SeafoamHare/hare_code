@@ -1,6 +1,6 @@
-# `list_dir` 與 `write_file`：看目錄、寫檔案
+# `list_dir`、`write_file` 與 `edit_file`：看目錄、寫檔案、改檔案
 
-狀態：已實作（實作時的決定見 [10](#10-實作時的決定)）。
+狀態：已實作（實作時的決定見 [10](#10-實作時的決定)）。`edit_file` 是之後加的，全部寫在 [11](#11-edit_file)。
 
 前提：工具由 `ToolRegistry` 統一查找、驗證、核准、限時（`agent/tools/registry.py`）；需要核准的工具會發出
 `approval.requested` / `approval.resolved`，任何觀看 session 的 client 都能回答（[bash 4](bash.md#4-核准)）；
@@ -106,7 +106,7 @@ appended 10 lines to src/a.py: now 52 lines
 |---|---|
 | 預設 `create`，覆寫要明說 `overwrite` | 模型以為檔案不存在、其實存在時，不會默默蓋掉；錯誤訊息要它先讀 |
 | 有 `append` | 大檔分次寫的唯一方法：第一段 `create`，其餘 `append`。見 4 |
-| 不做「改其中一段」 | 那是 `edit_file`（舊字串換新字串）的工作，見 6。這一版先讓模型能寫新檔、能整檔改小檔 |
+| 不做「改其中一段」 | 那是 `edit_file`（舊字串換新字串）的工作，見 [11](#11-edit_file)。這一版先讓模型能寫新檔、能整檔改小檔 |
 | `content` 最多 64,000 字元 | 約一次回覆的上限的 5 倍，夠大；也讓核准時的 diff 一定放得進一行事件（5） |
 | 覆寫時，原本的檔案最多 128 KB | diff 要包含舊內容；更大的檔案應該用 `edit_file` 或 bash。錯誤訊息照實說 |
 | 原本的檔案是二進位（前 8 KiB 有 NUL，或不是 UTF-8）就拒絕 | 和 `read_file` 判斷二進位的方式相同；覆蓋圖片這類檔案很少是本意 |
@@ -213,8 +213,7 @@ registry 用 `(工具, Shown.command)` 記住「這個 session 都允許」。`w
 
 ## 6. 不涵蓋的部分
 
-- **`edit_file`（把一段舊文字換成新文字）**：改大檔的一小段時，`overwrite` 要重寫整個檔案，超過輸出上限就做不到。
-  這是下一步，核准方式和 `write_file` 相同（`describe` 算出 diff），所以這次的 3.1、3.2、5 都是為它鋪路。
+- **`edit_file`（把一段舊文字換成新文字）**：之後已經加上，見 [11](#11-edit_file)。這次的 3.1、3.2、5 都是為它鋪路。
 - **刪除、搬移檔案**：用 bash。
 - **讀 `.gitignore`**：見 2。如果之後發現固定清單不夠，再考慮用 `git ls-files` 而不是自己解析規則。
 - **搜尋（glob、grep）**：用 bash，或之後另外設計。
@@ -273,3 +272,141 @@ EchoLLM 新增：`ls PATH` 呼叫 `list_dir`；`> PATH: 內容` 呼叫 `write_fi
 - **`.git` 的判斷**：路徑裡任何一段是 `.git` 就拒絕，包括子模組的 `.git`。
 - **測試預設關掉寫檔**：和 `HARE_BASH=off` 一樣，測試的環境和 `Config` 預設 `HARE_WRITE=off`，需要的測試自己打開，
   原有的工具清單測試不受影響。
+
+## 11. `edit_file`
+
+```text
+edit_file  path="src/a.py"  description="Fix the off-by-one in count_lines"
+           old_string="    return text.count(\"\\n\")"
+           new_string="    return text.count(\"\\n\") + 1"
+-> edited src/a.py: 1 replacement, 40 lines -> 40 lines
+```
+
+**為什麼需要**：`overwrite` 要模型把整個檔案再輸出一次。輸出上限預設 4096 token，回覆被截斷時裡面的呼叫一個都不執行（4），
+所以幾百行以上的檔案，連改一行都做不到。`edit_file` 只需要輸出要改的那一段。
+
+### 11.1 輸入與結果
+
+| 輸入 | 型別 | 說明 |
+|---|---|---|
+| `path` | 1–1000 字元 | 相對於 workspace 根目錄 |
+| `description` | 1–200 字元，必填 | 和 `write_file` 相同，顯示在核准提示上 |
+| `old_string` | 1–64,000 字元 | 要被換掉的文字，和檔案裡一字不差 |
+| `new_string` | 0–64,000 字元 | 換成什麼；空字串就是刪掉 |
+| `replace_all` | 預設 `false` | 換掉每一處，例如改名 |
+
+| 情況 | 模型收到的錯誤（都在問人之前） |
+|---|---|
+| 找不到 `old_string` | `old_string is not in src/a.py: read the file again and copy the text exactly, ...` |
+| 不只一處，又沒有 `replace_all` | `old_string is in src/a.py 3 times (lines 1, 3, 4): add the lines around the one you mean, or set replace_all ...` |
+| 新舊相同 | `old_string and new_string are the same: nothing would change` |
+| 檔案不存在 | `file not found: src/a.py (write_file makes a new file)` |
+| 檔案改之前或改之後超過 1 MiB、diff 超過 256 KiB、二進位或不是 UTF-8、在 `.git/` 裡、跑出 workspace | 各自說明原因 |
+
+### 11.2 決定
+
+| 決定 | 理由 |
+|---|---|
+| `old_string` 必須剛好出現一次 | 猜是哪一處，猜錯了就改到別的地方。錯誤附上行號（最多五個），模型知道要多帶哪幾行 |
+| 重疊的也算兩處 | `}\n}\n}` 裡有兩個 `}\n}`，在中間插入一行時，選哪一個結果不同 |
+| 比對一字不差，不忽略縮排或空白 | 模糊比對會改到不是模型所指的地方；找不到時請模型重讀，只多花一步 |
+| 比對時所有換行都當成 `\n`；寫回時沿用被換掉那段的換行，多出來的行用最後一種 | `read_file` 把 CRLF 顯示成 `\n`，模型不可能知道。換行混用的檔案也改得到，沒改到的行保持原樣 |
+| 檔案上限 1 MiB，不是 `write_file` 的 128 KB | diff 只有改到的地方和前後三行，和檔案大小無關。只比對改到的那幾行，不拿整個檔案去比：重複的行很多時，`difflib` 比 170 KB 的檔案要一分鐘。改到的一段太長時（前後行數相乘超過 400 萬），整段顯示成換掉 |
+| diff 上限 256 KiB，超過就拒絕 | 一行事件最多 1 MiB，超過會被截斷，核准的人就看不到全部（5.3）。`replace_all` 可能改到幾千處，所以直接量 diff（以 JSON 的長度計） |
+| 寫入前先比對 SHA-256，再找 `old_string` | 核准期間檔案變了，就算 `old_string` 還在，核准的也是另一個 diff；不在的話，「檔案變了」才是真正的原因 |
+| `idempotent=False` | `new_string` 包含 `old_string` 時（在一行後面加東西），重做會再加一次 |
+| 改到不只一處時有警告 `changes 3 places` | 提醒看 diff 的人不只一段 |
+
+其他都和 `write_file` 相同，共用同一份程式碼（`write_file.py` 裡公開的函式）：原子寫入、保留權限、寫 symlink 指向的檔案、
+log `file write`（`mode` 是 `edit`）。在沙箱裡執行也一樣：`subject`、`describe`、`run` 三步都送到 runner，hare-core 不碰 workspace。
+
+### 11.3 權限跟著 `write_file`
+
+對使用者來說，`edit_file` 是另一種寫檔的方法，不是另一種權限。`Tool` 新增 `judged_as`，`edit_file` 宣告
+`judged_as="write_file"`，`Policy` 判定時：
+
+| 使用者設定的 | 對 `edit_file` |
+|---|---|
+| `write_file(...)` 的拒絕與放行規則，包括內建的 `**/.env`、`.git/**` | 一樣適用 |
+| `--write`、`HARE_WRITE`、遠端的 `HARE_REMOTE_WRITE_MAX` | 一樣適用；`off` 時兩個工具都沒有 |
+| 在 `write_file` 或 `edit_file` 按 `a` | 這個 session 裡，兩個工具寫這個檔案都不再問。提示本來就是 `writes to this file for the session` |
+| `edit_file(...)` 的規則 | 只管 `edit_file`，不影響 `write_file` |
+
+| 沒採用 | 理由 |
+|---|---|
+| 為 `edit_file` 各加一條內建規則、一個模式 | 使用者既有的 `deny = ["write_file(...)"]` 不會擋住 `edit_file`，等於升級之後護欄悄悄開了一個洞 |
+| 併進 `write_file`，加一個 `mode="edit"` | 參數會變成「這個模式才需要這幾個」，JSON Schema 說不清楚，模型容易填錯 |
+| 一次呼叫帶多個修改，或收 unified diff | 模型算錯行號很常見；一次改一處，錯了只影響那一處。真的不夠用再加 |
+
+### 11.4 已知的限制
+
+- diff 不顯示檔案最後有沒有換行，`write_file` 也一樣。整個修改只差換行時，會寫 `(only line breaks change in ...)`，
+  不再說 `(no change to ...)`；`write_file` 一起修正。
+- 顯示成沒變的行如果換行變了，或多了檔案原本沒有的換行種類，diff 最後會加一行
+  `(line breaks change too, which this diff does not show)`，`write_file` 也一樣。
+- 模型可以從「找不到」「有幾處」的錯誤推測檔案內容。不想讓模型讀的檔案，除了拒絕 `read_file`，也要拒絕 `write_file`；
+  內建的 `.env` 規則兩者都有。
+- 模型可以用 `bash` 的 `sed -i` 改檔，這時核准的人看到的是指令，不是 diff（驗收時發生過，見 11.6）。驗收之後，`WRITE_PROMPT` 加了一句
+  請模型不要這樣做；這只是提示，擋不住，有沒有效也還不知道（見 11.6）。
+
+### 11.5 測試
+
+`tests/unit/agent/tools/test_edit_file.py`，在沙箱裡再跑一次同一份（`tests/integration/sandbox/test_edit_file.py`）；規則在
+`tests/unit/agent/test_policy.py`；e2e 用 EchoLLM 的 `~ PATH: 舊 => 新`。
+
+### 11.6 用真的模型驗收（2026-12-24、25）
+
+在獨立的 kind 叢集裡，每題一個 session、一個沙箱 Pod，`--bash ask --write ask`，由腳本代為核准。題目不提工具名稱，結果由模型看不到的檢查判定，
+並限制改到的檔案和行數。模型是 NIM 的 `qwen/qwen4-35b-a3b`：預設的 `z-ai/glm-5.3-flash` 當天一直回 429，**還沒有驗收過**。
+
+| 題目 | 結果 | 步數 | 改檔的方法 |
+|---|---|---|---|
+| 短檔案，改一處 | 通過 | 5 | `edit_file` |
+| 八個幾乎相同的函式，只改一個 | 通過 | 5 | `edit_file`，自己多帶一行來區分 |
+| 兩個檔案改類別名稱 | 通過 | 4 | `bash`：`sed -i` |
+| CRLF 檔案改兩處 | 通過，CRLF 保留 | 4 | `edit_file` |
+| Tab 縮排的 Makefile，刪掉一段 | 通過 | 6 | `edit_file` 兩次 |
+| 397 行的 `config.py` 和 `.env.example` 加一個設定 | 通過 | 6 | `edit_file` 四次 |
+| 參數穿過三個檔案、YAML 重複區塊、中文與反斜線、477 行的 `render.py` | 沒有結果 | – | NIM 逾時，turn 中斷；隔天換模型補跑，見下 |
+
+- 有結果的 6 題全部通過，共用了 187,787 個輸入 token（大多是快取）、3,685 個輸出 token；每題 115 到 301 秒，幾乎都在等 NIM。
+- `edit_file` 一共被呼叫 10 次（含中斷的 YAML 那題 1 次），全部一次成功，核准時的 diff 都是完整的。`write_file` 一次都沒用到。
+
+隔天 NIM 的兩個模型都回 429，剩下的 4 題改用 Google AI Studio 的 `gemini-3.5-flash-lite`。模型不同，結果不能和上表合併成一個成功率：
+
+| 題目 | 結果 | 步數 | 改檔的方法 |
+|---|---|---|---|
+| 參數穿過三個檔案 | **失敗**：到 20 步上限，第三個檔案沒改到 | 20 | `edit_file` 兩次；有 10 步花在待辦清單 |
+| YAML 重複區塊，只改中間一個 | 通過 | 9 | `edit_file` |
+| 中文與反斜線 | 通過 | 10 | `edit_file` |
+| 477 行的 `render.py` 和它的測試 | 通過 | 8 | `edit_file` 兩次 |
+
+同一個模型再用改名那題比較 `WRITE_PROMPT` 加上「不要用 `sed -i`」前後，各跑 3 次：
+
+| 提示 | 用 `sed` 改檔 | 通過 |
+|---|---|---|
+| 舊 | 0 / 3 | 1 / 3 |
+| 新 | 0 / 3 | 1 / 3 |
+
+- **看不出新提示的效果**：這個模型本來就不用 `sed`。
+- 沒通過的 4 次改名都不是 `edit_file` 出錯：漏改說明或訊息裡的 `Cart`、留下題目沒要求的測試檔，或到了 20 步上限。
+- 這 10 次裡 `edit_file` 被呼叫 19 次，全部一次成功。共用了 1,035,512 個輸入 token（約六成是快取）、14,264 個輸出 token。
+- `OpenAIChatLLM` 還不能直接接 Gemini：Gemini 要求把工具呼叫附帶的 `thought_signature` 送回去，我們沒有保留，第二步就會得到 400。
+  驗收時用測試專用的轉接器補回，產品程式沒有改。
+- 樣本都很小，只能說明流程走得通、模型會用這個工具，不能當成成功率。預設的 `z-ai/glm-5.3-flash` 仍然沒有驗收過。
+
+最後用 Groq 再比一次新舊提示。限額不夠跑完整題，所以只重現 qwen 當時決定用 `sed -i` 的那一步（改名題，剛 `grep` 完），看模型第一次改檔用什麼。
+system prompt 只留檔案、bash 和沙箱的部分，兩組相同；每個模型、每種提示各 10 次：
+
+| 模型 | 提示 | `edit_file` | `write_file` | `sed -i` | 還沒改檔 | 回應無效（400） |
+|---|---|---|---|---|---|---|
+| `qwen/qwen3.8-27b` | 舊 | 7 | 1 | 1 | 1 | 0 |
+| | 新 | 7 | 2 | 0 | 1 | 0 |
+| `openai/gpt-oss-120b` | 舊 | 8 | 0 | 0 | 0 | 2 |
+| | 新 | 9 | 0 | 0 | 0 | 1 |
+| `openai/gpt-oss-20b` | 舊 | 8 | 0 | 0 | 0 | 2 |
+| | 新 | 3 | 0 | 0 | 1 | 6 |
+
+- `sed -i` 合計舊提示 1 / 30、新提示 0 / 30：**差距太小，不能說新提示有效**，只能說這些模型就算用舊提示也很少這樣做。
+- 回應無效是模型把工具名稱或參數寫壞，Groq 直接回 400；`OpenAIChatLLM` 不重試 400，真的 session 裡那個 turn 會失敗。
+- Groq 上的 `qwen3.8-27b` 有時給出殘缺的參數或內容，和前面的 `qwen4-35b-a3b` 也不是同一個模型。

@@ -16,7 +16,7 @@
   （送出 workspace = client 的 cwd）                     │
                                                          ├─ SessionRegistry：session 全在記憶體裡
                                                          │    └─ AgentRunner ─▶ LLM（Echo / NVIDIA NIM, httpx）
-                                                         ├─ 工具：read_file / write_file / bash / tasks / memory / skills / agent
+                                                         ├─ 工具：read_file / write_file / edit_file / bash / tasks / memory / skills / agent
                                                          │    └─ bash：新的 process group，BashGuard 守護行程收尾
                                                          ├─ MCP server：stdio 子行程
                                                          └─ 本機檔案：~/.hare/{sessions,tasks,memory,skills,logs}、trace

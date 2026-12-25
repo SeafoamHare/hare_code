@@ -46,8 +46,9 @@ def test_the_planner_only_reads() -> None:
 
 
 def test_only_the_executor_writes_files() -> None:
-    writers = {role.name for role in ROLES.values() if "write_file" in role.allowed_tools}
-    assert writers == {"executor"}
+    for tool in ("write_file", "edit_file"):
+        writers = {role.name for role in ROLES.values() if tool in role.allowed_tools}
+        assert writers == {"executor"}
 
 
 def test_only_the_executor_starts_subagents() -> None:
@@ -58,7 +59,7 @@ def test_only_the_executor_starts_subagents() -> None:
 
 def test_the_reviewer_can_run_tests_but_not_write() -> None:
     assert "bash" in ROLES["reviewer"].allowed_tools
-    assert "write_file" not in ROLES["reviewer"].allowed_tools
+    assert not {"write_file", "edit_file"} & ROLES["reviewer"].allowed_tools
 
 
 def test_background_roles() -> None:

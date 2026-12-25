@@ -51,6 +51,10 @@ REVIEWER_PROMPT = (
 )
 
 
+_READ = frozenset({"read_file", "list_dir", "skill"})
+_WRITE = frozenset({"write_file", "edit_file"})
+
+
 @dataclass(frozen=True, slots=True)
 class Role:
     """One kind of subagent.
@@ -59,7 +63,7 @@ class Role:
     system: the role's own part of the system prompt; system_prompt() puts it together.
     allowed_tools: tool names, the most it may have. The subagent gets those of its
     parent's tools that are in here, so the session's settings still apply: with --write
-    off an executor has no write_file.
+    off an executor has no write_file or edit_file.
     max_steps: run_turn's limit for the subagent's one turn.
     background: whether the agent tool may start it in the background. Never for a role
     that can write files: two agents writing one workspace at once could undo each
@@ -78,11 +82,9 @@ class Role:
             raise ValueError("max_steps must be at least 1")
         if not self.allowed_tools:
             raise ValueError(f"role {self.name} allows no tools")
-        if self.background and "write_file" in self.allowed_tools:
+        if self.background and _WRITE & self.allowed_tools:
             raise ValueError(f"role {self.name} can write files, so it cannot run in background")
 
-
-_READ = frozenset({"read_file", "list_dir", "skill"})
 
 ROLES: Mapping[RoleName, Role] = MappingProxyType(
     {
@@ -101,7 +103,7 @@ ROLES: Mapping[RoleName, Role] = MappingProxyType(
                 "and may start a planner or reviewer of its own."
             ),
             system=EXECUTOR_PROMPT,
-            allowed_tools=_READ | {"write_file", "bash"} | SPAWN_TOOLS,
+            allowed_tools=_READ | _WRITE | {"bash"} | SPAWN_TOOLS,
             max_steps=30,
             background=False,
         ),

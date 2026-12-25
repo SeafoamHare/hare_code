@@ -29,14 +29,16 @@ REQUEST = ApprovalRequest(turn=1, call_id="t1", tool="bash", command="ls", descr
 
 
 def test_each_tool_that_asks_has_its_own_words() -> None:
-    assert [prompt_for(t) for t in ("bash", "write_file", "memory_write")] == [
+    assert [prompt_for(t) for t in ("bash", "write_file", "edit_file", "memory_write")] == [
         PROMPT,
+        WRITE_PROMPT,
         WRITE_PROMPT,
         MEMORY_PROMPT,
     ]
     assert "this memory file" in MEMORY_PROMPT
-    assert [no_terminal(t) for t in ("bash", "write_file", "memory_write")] == [
+    assert [no_terminal(t) for t in ("bash", "write_file", "edit_file", "memory_write")] == [
         NO_TERMINAL,
+        NO_TERMINAL_WRITE,
         NO_TERMINAL_WRITE,
         NO_TERMINAL_MEMORY,
     ]

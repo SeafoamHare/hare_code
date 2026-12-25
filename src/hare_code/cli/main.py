@@ -84,9 +84,9 @@ def _session_options(config: Config) -> argparse.ArgumentParser:
     options.add_argument(
         "--write",
         choices=TOOL_MODES,
-        help="the same for write_file: ask: approve every file the model wants to write; "
-        "allow: write without asking; off: no write_file (default: HARE_WRITE where the "
-        "session runs; else ask)",
+        help="the same for write_file and edit_file: ask: approve every change the model wants "
+        "to make to a file; allow: write without asking; off: neither (default: HARE_WRITE "
+        "where the session runs; else ask)",
     )
     options.add_argument(
         "--max-steps",

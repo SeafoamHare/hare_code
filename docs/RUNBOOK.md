@@ -21,14 +21,14 @@
 | `HARE_TRACE_DIR` | （空：關閉） | `hare-core` 的 trace：每次啟動在這裡開一個 `<時間>-<pid>/` 目錄，把連線、請求與回應、事件、推送和 LLM 的 HTTP 請求寫在同一條時間線上，見下面的 [trace](#trace)。內容包含對話和 LLM 的完整 body，只在查問題時打開 |
 | `HARE_TASK_DIR` | `~/.hare/tasks` | 每個 session 的任務清單：一個 session 一個 `<時間>-<session_id>/` 目錄（`--local` 是 `<時間>-<pid>/`），一個任務一個 JSON 檔，見下面的[任務清單](#任務清單)。設成空字串就關閉：模型看不到任務工具。和 `HARE_SESSION_DIR` 一樣，透過 `hare-core` 時看 `hare-core` 的設定 |
 | `HARE_BASH` | `ask` | 模型的 `bash` 工具：`ask` 每個指令都先問人，`allow` 不問就執行，`off` 不給模型 `bash`。`hare chat`、`hare tui` 的 `--bash` 優先；透過 `hare-core` 時，沒給 `--bash` 就看 `hare-core` 的設定。見下面的 [bash 與核准](#bash-與核准) |
-| `HARE_WRITE` | `ask` | 模型的 `write_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
+| `HARE_WRITE` | `ask` | 模型的 `write_file` 和 `edit_file` 工具，三種值和 `HARE_BASH` 相同，兩者各自設定，例如 `HARE_BASH=ask HARE_WRITE=allow` 是寫檔不問、指令要問。`--write` 優先；透過 `hare-core` 時，沒給 `--write` 就看 `hare-core` 的設定。見下面的 [寫檔與核准](#寫檔與核准) |
 | `HARE_RULES` | `~/.hare/rules.toml` | 你自己的工具呼叫規則：哪些一律拒絕、哪些不問就放行。設成空字串就只用內建的規則；檔案不存在也一樣。`hare-core` 啟動時、`hare chat --local` 開始時讀一次。見下面的 [規則檔](#規則檔) |
 | `HARE_INSTRUCTIONS` | `~/.hare/HARE.md` | 你自己寫給模型的指示，每個 session 都看得到。設成空字串就不讀；檔案不存在也一樣。每個 session 開始或恢復時讀一次，所以改了不用重啟 `hare-core`。透過 `hare-core` 時讀的是 `hare-core` 那邊的檔案。見下面的 [指示檔](#指示檔) |
 | `HARE_MEMORY_DIR` | `~/.hare/memory` | 模型自己記下的筆記：`global/` 給每個專案，`projects/<目錄名>-<hash>/` 給各個專案。帶 token 的連線建立的 session 用 `owners/<名字>/` 底下自己的一份。設成空字串就關閉：模型沒有記憶，也看不到記憶工具。和 `HARE_INSTRUCTIONS` 一樣，每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [模型的記憶](#模型的記憶) |
 | `HARE_SKILLS_DIR` | `~/.hare/skills` | 你自己的 skill：每個 `<名稱>/SKILL.md` 是一份「怎麼做某類工作」的說明，session 開始時只把一行說明放進 system prompt，用到才載入本文。workspace 的 `.hare/skills/` 也一起讀，同名時 workspace 的優先。設成空字串就關閉：兩個地方都不讀，模型沒有 `skill` 工具。和 `HARE_MEMORY_DIR` 一樣每個 session 開始時讀，透過 `hare-core` 時看 `hare-core` 的設定。見下面的 [Skills](#skills) |
 | `HARE_MCP_CONFIG` | `~/.hare/mcp.toml` | 要啟動哪些 MCP server，模型就能用它們的工具。設成空字串就關閉；檔案不存在也一樣。和 `HARE_RULES` 一樣，`hare-core` 啟動時、`hare chat --local` 開始時讀一次，改了要重啟。透過 `hare-core` 時，server 在 `hare-core` 那邊執行。見下面的 [MCP](#mcp) |
 | `HARE_BASH_ENV` | （空） | 除了固定的 `PATH`、`HOME`、`USER`、`LOGNAME`、`LANG`、`LC_*`、`TMPDIR` 以外，還要傳給指令的環境變數，逗號分隔，例如 `JAVA_HOME,GOPATH`。只接受完整的名字，不接受萬用字元。其他變數（包括 `NVIDIA_API_KEY`）不會傳給指令。這只防止不小心洩漏：指令和 `hare-core` 是同一個使用者，刻意去讀仍然拿得到（例如 Linux 的 `/proc/<pid>/environ`，或 `.env` 檔） |
-| `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | 經 WebSocket 建立或恢復的 session，`bash`、`write_file` 最多能拿到什麼（`off` < `ask` < `allow`）。`--bash allow` 超過就拒絕（`hare: --bash allow: ...`）；`HARE_BASH` 或 session 檔記下的值超過時降為這個值。TCP 不受限。見[從遠端連線](#從遠端連線)與 [ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md) |
+| `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX` | `ask` | 經 WebSocket 建立或恢復的 session，`bash`、寫檔（`write_file`、`edit_file`）最多能拿到什麼（`off` < `ask` < `allow`）。`--bash allow` 超過就拒絕（`hare: --bash allow: ...`）；`HARE_BASH` 或 session 檔記下的值超過時降為這個值。TCP 不受限。見[從遠端連線](#從遠端連線)與 [ADR 0010](adr/0010-remote-connections-have-a-permission-cap.md) |
 | `HARE_CLONE_DIR` | （空） | `hare chat --repo` 的 repo clone 到哪裡：每個 session 一個 `<這裡>/<session id>/repo`。設成空字串（預設）就不接受 `--repo`。K8s 裡是 `/workspace`。見下面的 [從 git repo 開始](#從-git-repo-開始) |
 | `HARE_CLONE_TIMEOUT` | `120` | 一次 clone 最多幾秒，超過就停下來、刪掉。`hare chat --repo` 等 session 的時間是這個值加上 `--timeout`，所以 client 那邊的值也要跟著調 |
 | `HARE_SANDBOX` | `off` | `k8s`：每個 session 的指令和檔案工具都在它自己的沙箱 Pod 裡執行（[ADR 0013](adr/0013-run-commands-in-a-sandbox-pod.md)），第一次用到才建立。這時只接受 `--repo`，不接受 workspace 路徑；恢復的 session 也必須是 `hare-core` 自己 clone 的。要同時設 `HARE_CLONE_DIR` 和下面兩個變數，而且 `hare-core` 要跑在 Pod 裡，否則不啟動。`hare chat --local` 不受影響。部署用的範本、RBAC 與網路規則還沒加進 chart |
@@ -97,7 +97,7 @@ cp .env.example .env
 | `--record FILE` | 只能和 `--local` 一起用：記錄到指定檔案，取代預設的 `$HARE_SESSION_DIR/<時間>-<pid>.jsonl`。透過 `hare-core` 時檔案由它決定（`<時間>-<session_id>.jsonl`），開始時會印出路徑 |
 | `--no-record` | 這次不記錄 |
 | `--bash ask\|allow\|off` | 這個 session 的 `bash` 模式，取代 `HARE_BASH`，見 [bash 與核准](#bash-與核准) |
-| `--write ask\|allow\|off` | 這個 session 的 `write_file` 模式，取代 `HARE_WRITE`，見 [寫檔與核准](#寫檔與核准) |
+| `--write ask\|allow\|off` | 這個 session 的 `write_file` 和 `edit_file` 模式，取代 `HARE_WRITE`，見 [寫檔與核准](#寫檔與核准) |
 
 - 按 Ctrl+C 會停掉正在跑的這一輪，對話繼續；在提示字元按 Ctrl+C 才會結束（結束碼 130）。
   透過 `hare-core` 時，Ctrl+C 會送出 `turn.cancel`，等 `hare-core` 回報這一輪已取消才回到提示字元。
@@ -535,7 +535,8 @@ symlink 不追進去；最多 500 筆，超過時最後一行說還有幾筆沒�
 ### 寫檔與核准
 
 `write_file` 有三種 `mode`：`create`（預設，檔案已存在就失敗）、`overwrite`（取代已存在的檔案）、
-`append`（加在檔案最後）。核准時看到的是要寫的路徑和整段 diff：
+`append`（加在檔案最後）。`edit_file` 只換掉檔案裡的一段文字（`replace_all` 時換掉每一處），改長檔案時模型不必重寫整個檔。
+核准時看到的是要寫的路徑和整段 diff，`edit_file` 的第一行是 `edit src/a.py`：
 
 ```text
   ? write_file wants to: Fix the off-by-one in count_lines
@@ -550,14 +551,15 @@ symlink 不追進去；最多 500 筆，超過時最後一行說還有幾筆沒�
   allow? [y] once  [a] writes to this file for the session  [n] no >
 ```
 
-- `a` 的範圍是**這個路徑**：之後這個 session 寫同一個檔案不再問，寫別的檔案還是會問。全部都不想問就用 `--write allow`。
+- `a` 的範圍是**這個路徑**：之後這個 session 寫同一個檔案不再問（兩個工具都算），寫別的檔案還是會問。全部都不想問就用 `--write allow`。
 - 不會寫的情況，模型會直接收到錯誤，不會來問你：workspace 外面、`.git/` 裡面和 `.env`（[規則檔](#規則檔)的內建規則）、二進位或不是 UTF-8 的檔案、
-  超過 128 KB 的現有檔案（diff 顯示不完）、超過 64000 字元的內容。
+  超過 64000 字元的內容、太大的檔案（`write_file` 改現有檔案最多 128 KB，`edit_file` 最多 1 MiB）、超過 256 KiB 的 `edit_file` diff；
+  `edit_file` 要換的文字找不到，或不只一處又沒有 `replace_all`，也是。
 - 寫入是原子的：先寫到同一個目錄裡的 `.<檔名>.hare-<亂數>`，再一次換掉原檔，所以不會出現寫到一半的檔案；
   原檔的權限保留，寫 symlink 時寫的是它指向的檔案。
 - 問你之前會記下檔案的 SHA-256，你核准後、真正寫入前再比一次；這段時間檔案被改過（例如你在編輯器裡存檔），
   就不寫，模型會收到 `changed while waiting for approval`。
-- 每一次寫入在 log 裡是一行 `file write`（路徑、`mode`、位元組數）。
+- 每一次寫入在 log 裡是一行 `file write`（路徑、`mode`、位元組數；`edit_file` 的 `mode` 是 `edit`）。
 
 ### 規則檔
 
@@ -576,6 +578,7 @@ allow = ["bash(git status)", "bash(git diff *)", "bash(uv run pytest*)"]
 - bash 的放行規則只認「單純」的指令：有 `;`、`&&`、`|`、`` ` ``、`$(`、`>`、`<`、換行的指令一律照常問，
   所以 `git status && rm -rf build` 不會因為 `bash(git status)` 就放行。拒絕規則則會把指令切段，逐段比對。
 - 這是護欄，不是沙箱：`eval`、`sh -c`、變數都能讓 bash 指令躲過文字比對。真正的把關仍然是核准。
+- `write_file` 的規則也管 `edit_file`：拒絕了 `write_file(docs/**)`，兩個工具都改不了 `docs/`。`edit_file(...)` 的規則只管它自己。
 - 內建的規則一直都在，放行規則蓋不過：不讀、不寫 `.env`（API key 會原樣送給 LLM 供應商），不寫 `.git/` 裡的檔案。
 - 改了規則檔要重新啟動 `hare-core`；`hare chat --local` 下一次開始就會讀到。
 - 依規則放行時，`hare chat` 顯示 `approved (rule bash(git status))`；依規則拒絕時沒有核准提示，模型直接收到
@@ -756,7 +759,7 @@ args = ["mcp-server-fetch"]
 | 角色 | 做什麼 | 工具 | 最多幾步 | 背景 |
 |---|---|---|---|---|
 | `planner` | 讀程式碼，寫出計畫 | `read_file`、`list_dir` | 15 | 可以 |
-| `executor` | 照計畫改檔、跑指令，可以再派子 agent | 再加 `write_file`、`bash`、`agent`、`agent_result` | 30 | 不行 |
+| `executor` | 照計畫改檔、跑指令，可以再派子 agent | 再加 `write_file`、`edit_file`、`bash`、`agent`、`agent_result` | 30 | 不行 |
 | `reviewer` | 檢查改動，回報問題 | `read_file`、`list_dir`、`bash` | 15 | 可以 |
 
 - **工具只會更少，不會更多。** 子 agent 拿到的是 session 的工具裡、角色允許的那些：`--bash off` 的 session，reviewer 也沒有 `bash`。
@@ -1305,7 +1308,7 @@ uv run hare ping --url ws://127.0.0.1:7438 --token-file ~/.hare/token
   ```
 
   沒給 `--repo` 時 `hare chat` 會送出目前的目錄，得到 `hare: --workspace: over WebSocket hare-core picks the workspace: give repo, not a path`。
-- `bash`、`write_file` 最多是 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`（預設 `ask`）：`--bash allow` 得到 `hare: --bash allow: over WebSocket bash may be ask at most (hare-core's HARE_REMOTE_BASH_MAX)`。
+- `bash`、寫檔（`write_file`、`edit_file`）最多是 `HARE_REMOTE_BASH_MAX`、`HARE_REMOTE_WRITE_MAX`（預設 `ask`）：`--bash allow` 得到 `hare: --bash allow: over WebSocket bash may be ask at most (hare-core's HARE_REMOTE_BASH_MAX)`。
   `hare-core` 的 `HARE_BASH=allow` 對遠端的 session 也只算 `ask`。要讓遠端不經核准執行指令，只能由伺服器調高上限，這是刻意的。
 - `--resume` 只接得回 workspace 是 `hare-core` clone 的 session；在本機用路徑建立的 session 要經 TCP 接（`cannot resume ...: resume this one over TCP`）。接回時記下的 `allow` 一樣降為上限。
 
@@ -1679,7 +1682,7 @@ agent 沒有回應就斷線了。
 
 ### `write_file was not run: no one can approve writes: hare chat reads from a pipe, ...`
 
-和上面相同，只是對象是寫檔：要讓它不問就寫，加上 `--write allow`；不想讓模型寫檔，用 `--write off`。
+（`edit_file` 也是同一段。）和上面相同，只是對象是寫檔：要讓它不問就寫，加上 `--write allow`；不想讓模型寫檔，用 `--write off`。
 
 ### `memory_write was not run: no one can approve memory writes: hare chat reads from a pipe, ...`
 
